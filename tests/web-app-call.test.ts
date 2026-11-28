@@ -8,6 +8,7 @@
 // Antippen unterbricht, Stumm, Hinweis, Auflegen bei Gesprächswechsel,
 // Abmelden, Verlassen, Einstellungen und Neuladen, die Risiko-Zeile, der
 // gegenseitige Ausschluss mit Aufnahme und Sprechmodus.
+import { clickDeviceLogout } from "./settings-device-fixture";
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -75,6 +76,8 @@ class FakeEventSource {
 }
 
 interface Options extends CallHarnessOptions {
+  narrow?: boolean;
+  postGate?: Promise<void>;
   /** settings.js mitladen (Einstellungen öffnen) */
   settingsView?: boolean;
   /** modes.call: bereit (Server-Stimme), bereit mit Browser-Stimme, nicht bereit oder fehlt */
@@ -141,6 +144,15 @@ function setup(options: Options = {}) {
     stop() { this.state = "inactive"; }
   }
   const windowListeners: Record<string, ((e: any) => void)[]> = {};
+  const mediaListeners: (() => void)[] = [];
+  const drawerMedia = {
+    matches: !!options.narrow,
+    addEventListener(type: string, fn: () => void) { if (type === "change") mediaListeners.push(fn); },
+  };
+  const setNarrow = (narrow: boolean) => {
+    drawerMedia.matches = narrow;
+    mediaListeners.forEach(fn => fn());
+  };
   const store: Record<string, string> = { "tybo-last-conversation": options.stored ?? WEB };
   if (options.device) store["tybo-speech-device"] = JSON.stringify(options.device);
   let reloads = 0;
@@ -155,10 +167,11 @@ function setup(options: Options = {}) {
       setItem: (key: string, value: string) => { store[key] = value; },
       removeItem: (key: string) => { delete store[key]; },
     },
-    matchMedia: () => ({ matches: false }),
+    matchMedia: (query: string) => query === "(max-width: 55.99rem)" ? drawerMedia : { matches: false },
     getComputedStyle: () => ({ lineHeight: "22", paddingTop: "0", paddingBottom: "0", borderTopWidth: "0", borderBottomWidth: "0" }),
     addEventListener(type: string, fn: (e: any) => void) { (windowListeners[type] ??= []).push(fn); },
     location,
+    history: { replaceState(_state: unknown, _title: string, url: string) { location.hash = new URL(url, "https://tybo.example").hash; } },
   };
 
   const topics = [
@@ -218,6 +231,7 @@ function setup(options: Options = {}) {
     if (speech) return Response.json({ busy: server.running });
     const m = path.match(/^\/api\/conversations\/([^/?]+)\/messages$/);
     if (m && method === "POST") {
+      if (options.postGate) await options.postGate;
       const body = JSON.parse(init!.body as string);
       return Response.json({ message: { id: `u${++counter}`, role: "user", text: body.text, createdAt: new Date().toISOString() } }, { status: 202 });
     }
@@ -233,6 +247,9 @@ function setup(options: Options = {}) {
   new Function("document", "window", "fetch", "EventSource", "setTimeout", "clearTimeout", `${SPEECH_SOURCE}\n${CALL_SOURCE}\n${options.settingsView ? settingsSource : ""}\n${appSource}`)(
     document, window, fetch, FakeEventSource, setTimeout, clearTimeout
   );
+  for (const element of Object.values(elements)) {
+    element.focus = () => { element.focused++; document.activeElement = element; };
+  }
 
   const talk = elements["talk"];
   const panel = elements["talk-panel"];
@@ -252,7 +269,7 @@ function setup(options: Options = {}) {
   const outside = { target: { closest: () => null } };
   const onButton = { target: { closest: (sel: string) => (sel === "button" ? {} : null) } };
   return {
-    elements, talk, panel, box, entry, events, sse, state, note, server, fakes, recorders, windowListeners, docListeners, document, window, advance, timers,
+    elements, talk, panel, box, entry, events, sse, state, note, server, fakes, recorders, windowListeners, docListeners, document, window, advance, timers, setNarrow,
     reloads: () => reloads,
     tapTalk: () => talk.dispatch("click"),
     tapPanel: () => panel.dispatch("click", outside),
@@ -317,6 +334,113 @@ async function calling(options: Options = {}) {
   expect(app.callState()).toBe("Hört zu");
   return app;
 }
+
+describe("Platz zum Tippen am Handy (Issue #593)", () => {
+  const hidden = (app: Awaited<ReturnType<typeof started>>) => ["record", "talk", "call"].map(id => app.elements[id].hidden);
+
+  test("leer und nur Leerraum: drei Startknöpfe; mit Text: nur Büroklammer und Senden, Fokus bleibt im Feld", async () => {
+    const app = await started({ narrow: true, recorder: true });
+    const input = app.elements["input"];
+    input.focus();
+    for (const value of ["", " \n\t", "Fasse mir bitte die drei wichtigsten Termine dieser Woche zusammen.", ""]) {
+      input.value = value;
+      input.dispatch("input");
+      expect(hidden(app)).toEqual(value.trim() ? [true, true, true] : [false, false, false]);
+      expect(app.elements["attach"].hidden).toBe(false);
+      expect(app.elements["send"].hidden).toBe(false);
+      expect(app.elements["send"].disabled).toBe(!value.trim());
+      expect(app.document.activeElement).toBe(input);
+    }
+    expect(input.focused).toBe(1);
+  });
+
+  test("Desktop behält die Knöpfe; schmaler und breiter schalten live um und messen danach die Höhe", async () => {
+    const app = await started({ recorder: true });
+    const input = app.elements["input"];
+    // Die Messung hängt wie im Browser von der freien Breite ab.
+    Object.defineProperty(input, "scrollHeight", { get: () => app.call.hidden ? 66 : 132 });
+    input.value = "Ein längerer Entwurf";
+    input.dispatch("input");
+    expect(hidden(app)).toEqual([false, false, false]);
+    expect(input.style.height).toBe("132px");
+    expect(input.getAttribute("placeholder")).toBe("Nachricht an tybo");
+    app.call.focus();
+    app.setNarrow(true);
+    expect(hidden(app)).toEqual([true, true, true]);
+    expect(input.style.height).toBe("66px");
+    expect(input.getAttribute("placeholder")).toBe("Nachricht");
+    expect(app.document.activeElement).toBe(input);
+    app.setNarrow(false);
+    expect(hidden(app)).toEqual([false, false, false]);
+    expect(input.style.height).toBe("132px");
+    expect(input.getAttribute("placeholder")).toBe("Nachricht an tybo");
+    expect(app.document.activeElement).toBe(input);
+  });
+
+  test.each(["record", "talk", "call"])("Entwurf ohne input-Ereignis: Fokus von %s geht ins Feld, Höhe nach dem Ausblenden", async id => {
+    const app = await started({ narrow: true, recorder: true });
+    const input = app.elements["input"];
+    Object.defineProperty(input, "scrollHeight", { get: () => app.call.hidden ? 66 : 132 });
+    input.value = "Ein längerer Entwurf";
+    input.dispatch("input");
+    expect(input.style.height).toBe("66px");
+    app.entry("topic-9").dispatch("click");
+    await settle();
+    expect(hidden(app)).toEqual([false, false, false]);
+    app.elements[id].focus();
+    app.entry(WEB).dispatch("click");
+    await settle();
+    expect(input.value).toBe("Ein längerer Entwurf");
+    expect(hidden(app)).toEqual([true, true, true]);
+    expect(app.document.activeElement).toBe(input);
+    expect(input.style.height).toBe("66px");
+  });
+
+  test("beim Senden bleiben Startknöpfe versteckt, nach dem Leeren kommen sie zurück", async () => {
+    let finish!: () => void;
+    const postGate = new Promise<void>(resolve => { finish = resolve; });
+    const app = await started({ narrow: true, recorder: true, postGate });
+    const input = app.elements["input"];
+    input.value = "Hallo";
+    input.dispatch("input");
+    app.elements["composer"].dispatch("submit", { preventDefault() {} });
+    await settle();
+    expect(hidden(app)).toEqual([true, true, true]);
+    expect(app.elements["send"].disabled).toBe(true);
+    finish();
+    await settle();
+    expect(input.value).toBe("");
+    expect(hidden(app)).toEqual([false, false, false]);
+    expect(app.server.of("POST", "/messages")).toHaveLength(1);
+  });
+
+  test("fehlende Fähigkeiten bleiben auch nach dem Leeren verborgen", async () => {
+    const app = await started({ narrow: true, recorder: false, voice: "not-ready", call: "not-ready" });
+    for (const value of ["Text", ""]) {
+      app.elements["input"].value = value;
+      app.elements["input"].dispatch("input");
+      expect(hidden(app)).toEqual([true, true, true]);
+    }
+  });
+
+  test("laufender Telefonhörer bleibt mit eingesetztem Text bedienbar; Auflegen fokussiert das Feld", async () => {
+    const app = await calling({ narrow: true, recorder: true });
+    const input = app.elements["input"];
+    input.value = "Entwurf während des Gesprächs";
+    input.dispatch("input");
+    expect(hidden(app)).toEqual([true, true, true]);
+    expect(app.callPanel.hidden).toBe(false);
+    expect(app.document.activeElement).toBe(app.callPanel);
+    app.elements["call-mute"].dispatch("click");
+    expect(app.callState()).toBe("Stumm");
+    app.elements["call-hangup"].dispatch("click");
+    expect(app.callPanel.hidden).toBe(true);
+    expect(app.box.hidden).toBe(false);
+    expect(app.tracksStopped()).toBe(true);
+    expect(input.value).toBe("Entwurf während des Gesprächs");
+    expect(app.document.activeElement).toBe(input);
+  });
+});
 
 describe("Knopf „Telefonhörer“: Sichtbarkeit und Sperren", () => {
   test("modes.call bereit in einem Browser, der ihn kann: Knopf sichtbar und frei; Mikrofon und Verbindung erst nach dem Tipp", async () => {
@@ -669,8 +793,8 @@ describe("Auflegen", () => {
   });
 
   test("Abmelden, pagehide und das Öffnen der Einstellungen legen auf", async () => {
-    const logout = await calling();
-    logout.elements["logout"].dispatch("click");
+    const logout = await calling({ settingsView: true });
+    clickDeviceLogout(logout.elements);
     await settle();
     expect(logout.tracksStopped()).toBe(true);
     expect(logout.ws().readyState).toBe(3);

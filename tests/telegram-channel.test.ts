@@ -37,6 +37,7 @@ function setup(overrides: Partial<TelegramChannelDeps> = {}) {
   };
   const deps: TelegramChannelDeps = {
     owner: String(OWNER),
+    agentBotUsernames: () => ["research_bot"],
     scope: async (ctx, run) => {
       events.push(`scope:${ctx.chat?.id}`);
       await run();
@@ -60,6 +61,14 @@ function setup(overrides: Partial<TelegramChannelDeps> = {}) {
 }
 
 describe("createTelegramChannel", () => {
+  test("fremder Botname: weder Bereich noch Wartehinweis, Speicherung oder Turn", async () => {
+    const s = setup();
+    for (const text of ["/stop@anderer_bot", "/GOAL@ANDERER_BOT pause", "/unknown@anderer_bot"]) {
+      await s.handle(textUpdate(text, OWNER, 9));
+    }
+    expect(s.events).toEqual([]);
+  });
+
   test("Text des Besitzers: im Bereich gespeichert und beantwortet", async () => {
     const s = setup();
     await s.handle(textUpdate("hallo"));

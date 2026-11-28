@@ -20,6 +20,7 @@
  * Budget je Antwort (AGENT_INVOKE_BUDGET) und die Reihenfolge der Stufen
  * regelt der gemeinsame Abschluss (src/lib/turn-finish.ts).
  */
+import { CONSULT_TAG, findActiveTags } from "./tag-protocol";
 import { mayConsult } from "../agents/catalog";
 import { formatConversationContext } from "./conversation-context";
 import { storeOr } from "./store";
@@ -41,20 +42,23 @@ export const CONSULT_EXCERPT_MAX_CHARS = 6_000;
 /** Steht im Prompt, wenn es keinen Verlauf gibt */
 export const CONSULT_NO_HISTORY = "(No earlier messages of this conversation are available.)";
 
-// Kennung aus Buchstaben, Ziffern, Unterstrich und Bindestrich (Issue #49), Frage bis zur Klammer
-const TAG_SOURCE = String.raw`\[INVOKE:([\w-]+)\|([^\]]+)\]`;
-
-/** Alle [INVOKE:agent|Frage] einer Antwort, in ihrer Reihenfolge; Kennung klein */
+/** Wirksame [INVOKE:agent|Frage] einer Antwort, in ihrer Reihenfolge; Kennung klein */
 export function extractConsults(text: string): ConsultRequest[] {
-  return Array.from(text.matchAll(new RegExp(TAG_SOURCE, "g")), ([, agent, question]) => ({
+  return Array.from(findActiveTags(text, [CONSULT_TAG]), ([, agent, question]) => ({
     targetAgent: agent.toLowerCase(),
     question: question.trim(),
   }));
 }
 
-/** Text ohne [INVOKE:]-Tags, außen ohne Leerraum */
+/** Text ohne wirksame [INVOKE:]-Tags; Beispiele bleiben, außen ohne Leerraum. */
 export function stripConsultTags(text: string): string {
-  return text.replace(new RegExp(TAG_SOURCE, "g"), "").trim();
+  let out = "";
+  let from = 0;
+  for (const match of findActiveTags(text, [CONSULT_TAG])) {
+    out += text.slice(from, match.index);
+    from = match.index + match[0].length;
+  }
+  return (out + text.slice(from)).trim();
 }
 
 /** Höchstens budget Konsultationen; was darüber liegt, entfällt mit einer Log-Zeile */
@@ -115,7 +119,9 @@ export function buildConsultExcerpt(messages: ExcerptInput[], topicId: number | 
   const lines = [head + (newest.content.length <= room ? newest.content : `...${newest.content.slice(-(room - 3))}`)];
   let size = lines[0].length;
   for (let i = kept.length - 2; i >= 0; i--) {
-    const line = formatConversationContext([kept[i]], now);
+    // Ältere Antworten dürfen jetzt 6.000 Zeichen tragen. Ins kleinere
+    // Konsultationsbudget passen dadurch bewusst weniger, aber vollständigere Zeilen.
+    const line = formatConversationContext([kept[i]], now, { preserveLatestAssistant: false });
     if (size + 1 + line.length > CONSULT_EXCERPT_MAX_CHARS) break;
     lines.unshift(line);
     size += 1 + line.length;

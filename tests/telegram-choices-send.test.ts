@@ -153,7 +153,7 @@ describe("sendChoice", () => {
   });
 
   test("source je Art", () => {
-    expect(CHOICE_SOURCES).toEqual({ tool: "freigabe", review: "review", goal: "ziel", topicmap: "topic", routine: "routine", thread: "faeden", memory: "gedaechtnis", reminder: "erinnerung", proactive: "checkin", ask: "rueckfrage", call: "anruf", cleanup: "gedaechtnis", core: "gedaechtnis", secret: "gedaechtnis", sprachagent: "sprachagent", job: "job" });
+    expect(CHOICE_SOURCES).toEqual({ tool: "freigabe", review: "review", goal: "ziel", topicmap: "topic", routine: "routine", thread: "faeden", memory: "gedaechtnis", reminder: "erinnerung", proactive: "checkin", ask: "rueckfrage", call: "anruf", cleanup: "gedaechtnis", core: "gedaechtnis", secret: "gedaechtnis", sprachagent: "sprachagent", job: "job", knowledge: "wissen" });
   });
 
   test("viele Optionen: höchstens drei Knöpfe je Zeile", async () => {
@@ -192,10 +192,14 @@ describe("sendChoice", () => {
   });
 
   test("Frist lief während des Sendens ab: Ablauf wird gespeichert und gemeldet, mit der Nachricht", async () => {
+    // Ablauf erst im Versand auslösen, unabhängig von der Geschwindigkeit des Dateisystems.
+    let now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    cleanup.push(() => clock.mockRestore());
     const c = await createChoice(input({ expiresAt: Date.now() + 40 }));
     const events: { type: ChoiceChangeType; choice: Choice }[] = [];
     cleanup.push(onChoiceChange(e => { events.push(e); }));
-    const h = harness({ before: () => new Promise(r => setTimeout(r, 60)) });
+    const h = harness({ before: async () => { now += 60; } });
     await sendChoice(c, h.deps);
     const expired = events.filter(e => e.type === "expired");
     expect(expired).toHaveLength(1);

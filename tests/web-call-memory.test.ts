@@ -8,7 +8,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { IntentGateDeps } from "../src/lib/intent-gate";
+import { processTurnIntents, type IntentGateDeps } from "../src/lib/intent-gate";
 import type { ProcessedIntents } from "../src/lib/memory";
 import { createSpeech } from "../src/lib/speech/chain";
 import type { SttProvider, WarmStt } from "../src/lib/speech/types";
@@ -186,7 +186,7 @@ describe("Merk-Tags aus dem Gespräch", () => {
     await c.utter();
     await c.playAll();
     expect(targets).toEqual([{ chatId: "-100123", topicId: 9, origin: "Telefonhörer" }]);
-    expect(g.applied).toEqual(["Mache ich, ich merke mir das. [REMEMBER: Frau Müller ruft Dienstag an]"]);
+    expect(g.applied).toEqual(["[REMEMBER: Frau Müller ruft Dienstag an]"]);
     expect(w.saved).toEqual([]);
     c.send({ type: "hangup" });
     await flush(20);
@@ -248,6 +248,26 @@ describe("Merk-Tags aus dem Gespräch", () => {
       if (before === undefined) delete process.env.DISTILL_AUTO_APPLY;
       else process.env.DISTILL_AUTO_APPLY = before;
     }
+  });
+
+  test("Denkauftrag-Ergebnis ohne Merk-Tags schützt auch den nächsten getippten Turn", async () => {
+    const g = gateWorld();
+    const w = botWorld({ rounds: [["[DENKAUFTRAG: Vergleiche drei Wärmepumpen]"], ["Ich habe den Vergleich gelesen."]],
+      intents: callIntents(g.gateDeps) });
+    const c = callWith(w);
+    await c.ready();
+    await c.utter();
+    await c.playAll();
+    c.deep.calls[0]!.onResult("Ergebnis: Modell B ist am günstigsten.");
+    await c.clock.advance(CALL_QUIET_MS);
+    await c.playAll();
+    await c.utter();
+    await c.playAll();
+    c.send({ type: "hangup" });
+    await flush(20);
+    expect(await processTurnIntents("[REMEMBER: Modell B]", { uses: [] },
+      { chatId: "-100123", topicId: 9, origin: "WebUI" }, g.gateDeps)).toBe("staged");
+    expect(g.applied).toEqual([]);
   });
 
   test("unterbrochener Turn: der verworfene Rest samt Merk-Tag wird nicht angewendet", async () => {
@@ -350,6 +370,13 @@ describe("Merk-Tags aus dem Gespräch", () => {
     expect(text).toContain("- Neues Ziel: Steuer bis Mai");
     expect(text).toContain("- Vergessen: alte Adresse");
     expect(text).toContain("schreib einfach, was korrigiert werden soll");
+  });
+
+  test("Meldung nach dem Telefonat nennt Serie und Wiederholung", () => {
+    const text = callMemoryNotice([{ ...empty(), remindersAdded: [{ text: "Wochenplan", dueAt: "2026-10-19T06:00:00.000Z", recurrence: "weekly mon 08:00" }] }], 0)!;
+    expect(text).toContain("1 Serie(n)");
+    expect(text).toContain("- Serie: Wochenplan");
+    expect(text).toContain("jeden Montag 08:00");
   });
 });
 

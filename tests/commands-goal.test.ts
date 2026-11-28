@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { commandRegistry } from "../src/lib/commands/builtin";
+import { telegramCommandText } from "../src/channels/telegram/command-address";
 import { runTelegramCommand } from "../src/lib/commands/telegram";
 import type { CommandServices, GoalCommandServices } from "../src/lib/commands/types";
 import { runGoalAction } from "../src/lib/goal-actions";
@@ -66,7 +67,8 @@ type Sent = { text: string; other?: Record<string, unknown> };
 
 async function run(text: string, topicId: number, opts: { htmlFails?: boolean } = {}): Promise<Sent[]> {
   const sent: Sent[] = [];
-  const match = commandRegistry.match(text, "telegram");
+  const normalized = telegramCommandText(text, ["tybo_bot", "research_bot"]);
+  const match = normalized === null ? null : commandRegistry.match(normalized, "telegram");
   if (!match) throw new Error(`kein Befehl: ${text}`);
   await runTelegramCommand({
     chat: {
@@ -93,20 +95,29 @@ async function run(text: string, topicId: number, opts: { htmlFails?: boolean } 
 const html = (md: string) => ({ text: markdownToTelegramHTML(md), other: { parse_mode: "HTML" } });
 
 describe("/goal in Telegram, wortgleich mit der früheren if-Kette", () => {
+  test("/goal mit Haupt- oder Agenten-Botnamen pausiert ein aktives Ziel", async () => {
+    for (const name of ["tybo_bot", "RESEARCH_BOT"]) {
+      const t = ++topic;
+      await run("/goal Bericht schreiben", t);
+      expect(await run(`/goal@${name} pause`, t)).toEqual([{ text: "⏸️ Ziel pausiert. /goal weiter setzt fort." }]);
+      expect((await getGoal(`topic:-1001:${t}`))?.status).toBe("paused");
+    }
+  });
+
   test("ohne Ziel: Status, pause, weiter, stop, gate, max", async () => {
     const t = ++topic;
     const none =
-      "Kein aktives Ziel in diesem Topic.\n\nSo geht's: `/goal <was erreicht werden soll>`: ich arbeite dann selbststaendig weiter, bis es erreicht ist (oder das Turn-Budget aufgebraucht ist und ich nachfrage).";
+      "Kein aktives Ziel in diesem Gespräch.\n\nSo geht's: `/goal <was erreicht werden soll>`: ich arbeite dann selbststaendig weiter, bis es erreicht ist (oder das Turn-Budget aufgebraucht ist und ich nachfrage).";
     expect(await run("/goal", t)).toEqual([html(none)]);
     expect(await run("/goal status", t)).toEqual([html(none)]);
     expect(await run("/goal", t, { htmlFails: true })).toEqual([{ text: none }]);
-    expect(await run("/goal pause", t)).toEqual([{ text: "Kein aktives Ziel in diesem Topic." }]);
-    expect(await run("/goal weiter", t)).toEqual([{ text: "Kein Ziel in diesem Topic. Neu setzen: /goal <text>" }]);
-    expect(await run("/goal stop", t)).toEqual([{ text: "Kein Ziel in diesem Topic." }]);
+    expect(await run("/goal pause", t)).toEqual([{ text: "Kein aktives Ziel in diesem Gespräch." }]);
+    expect(await run("/goal weiter", t)).toEqual([{ text: "Kein Ziel in diesem Gespräch. Neu setzen: /goal <text>" }]);
+    expect(await run("/goal stop", t)).toEqual([{ text: "Kein Ziel in diesem Gespräch." }]);
     // Wie bisher bricht /goal stop auch ohne Ziel laufende Aufrufe ab
     expect(aborts).toEqual([`topic:-1001:${t}`]);
     expect(await run("/goal gate add bun test", t)).toEqual([{ text: "Erst ein Ziel setzen (/goal <text>), dann Gates hinzufuegen." }]);
-    expect(await run("/goal max 5", t)).toEqual([{ text: "Kein Ziel in diesem Topic. Neu setzen: /goal <text>" }]);
+    expect(await run("/goal max 5", t)).toEqual([{ text: "Kein Ziel in diesem Gespräch. Neu setzen: /goal <text>" }]);
     expect(await run("/goal max 0", t)).toEqual([{ text: "Nutzung: /goal max <1-100>" }]);
   });
 
@@ -205,13 +216,13 @@ describe("Erkennung in allen Kanälen", () => {
     for (const args of ["", "status", "weiter", "Bericht schreiben", "max 3"]) expect(goal.unscoped?.(args)).toBe(false);
   });
 
-  test("ältere Web-Gespräche: kein Ziel, verständliche Antwort", async () => {
+  test("frisches Web-Gespräch: Ziel mit eigener Session und neutraler Bestätigung", async () => {
     const replies: string[] = [];
     const match = commandRegistry.match("/goal X", "web")!;
     await match.command.run({
       channel: "web",
-      chatId: "web:abc",
-      sessionKey: "web:abc",
+      chatId: "web:11111111-2222-4333-8444-555555555555",
+      sessionKey: "web:11111111-2222-4333-8444-555555555555",
       agent: "general",
       name: "goal",
       args: match.args,
@@ -225,8 +236,9 @@ describe("Erkennung in allen Kanälen", () => {
       boardMeeting: async () => {},
       services: services(),
     });
-    expect(replies).toEqual(["Ziele gehen nur im Direktchat und in Telegram-Topics, nicht in älteren Web-Gesprächen."]);
-    expect(await getGoal("web:abc")).toBeUndefined();
+    expect(replies[0]).toContain("Ziel gesetzt");
+    expect(replies[0]).not.toMatch(/Telegram|älteren Web-Gesprächen/);
+    expect(await getGoal("web:11111111-2222-4333-8444-555555555555")).toMatchObject({ goal: "X", chatId: "web:11111111-2222-4333-8444-555555555555" });
   });
 
   test("offene Budget-Frage (Issue #118): /goal stop, neues /goal, /goal weiter, /goal max und /goal pause lassen sie ablaufen", async () => {

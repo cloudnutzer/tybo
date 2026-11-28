@@ -20,6 +20,7 @@ import {
 import { runExecution } from "../src/lib/execution-context";
 import { filterSubprocessEnv, setMcpReaderForTests, setSubprocessEnvLoggerForTests, subprocessEnv } from "../src/lib/subprocess-env";
 import { snapshotEnv } from "./env-snapshot";
+import { resetEngineChoiceForTests } from "../src/lib/engine-choice";
 
 const KEY = "sk-ant-test-nur-attrappe-0349";
 const OTHER = "sk-ant-anderer-wert-0349";
@@ -232,7 +233,7 @@ describe("Spawn-Attrappen", () => {
       useEnv({ CLAUDE_AUTH: "apiKey" });
       const r = await call();
       expect(spawned).toHaveLength(0);
-      expect(r).toEqual({ text: CLAUDE_API_KEY_MISSING, isError: true });
+      expect(r).toEqual({ text: CLAUDE_API_KEY_MISSING, isError: true, errorKind: "auth" });
       expectEnvUnchanged();
     });
 
@@ -265,8 +266,10 @@ describe("Spawn-Attrappen", () => {
   });
 
   test("Chat-Kern: fehlender Schlüssel ist ein reguläres Fehlerergebnis, der Fallback antwortet", async () => {
+    resetEngineChoiceForTests();
     useEnv({ CLAUDE_AUTH: "apiKey" });
     let fallbacks = 0;
+    const notices: string[] = [];
     const deps: Partial<ChatTurnDeps> = {
       runFallbackChain: async () => {
         fallbacks++;
@@ -288,11 +291,13 @@ describe("Spawn-Attrappen", () => {
       reportSecrets: () => [],
     };
     const reply = await runExecution("dm:349", "general", () =>
-      runStreamingTurn({ userMessage: "x", chatId: "349", agentName: "general", sink: { progress() {}, notice() {} }, deps })
+      runStreamingTurn({ userMessage: "x", chatId: "349", agentName: "general", sink: { progress() {}, notice: text => { notices.push(text); } }, deps })
     );
     expect(spawned).toHaveLength(0);
     expect(fallbacks).toBe(1);
     expect(JSON.stringify(reply)).toContain("Antwort vom Ersatzmodell");
+    expect(notices).toEqual([claudeAuthProblem()!]);
+    expect(notices[0]).not.toContain("/login");
     expectEnvUnchanged();
   });
 });

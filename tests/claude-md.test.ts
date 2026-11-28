@@ -23,7 +23,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { BRAND } from "../src/brand";
 import { SETUP_STEPS } from "../src/setup/steps";
 
@@ -276,6 +276,88 @@ describe("keine Verweise auf Phasen der CLAUDE.md", () => {
 });
 
 describe("docs/erweiterungen.md", () => {
+  // Issue #600: Der normale Motor braucht einen eigenen Einrichtungs- und Prüfweg.
+  const mcp = sectionLines(read(EXTENSIONS), "## MCP-Server").join("\n");
+  const claude = sectionLines(mcp, "### Für Claude Code (Normalfall)").join("\n");
+
+  test("MCP erklärt zuerst Claude Code und erhält die Anker für Codex und Ersatzmodelle", () => {
+    expect(mcp.match(/^### .+$/gm)).toEqual([
+      "### Für Claude Code (Normalfall)", "### Codex", "### Ersatzmodelle",
+    ]);
+    for (const text of ["~/.claude.json", "projects[<absoluter Projektpfad>]", ".mcp.json", "--scope user", "--scope local", "--scope project"]) {
+      expect(claude).toContain(text);
+    }
+    const normalized = claude.replace(/\s+/g, " ");
+    expect(normalized).toContain("dem gewünschten Server ausdrücklich zustimmen");
+    expect(normalized).toContain("`config/mcp-servers.json` und `MCP_CONFIG_PATH` richten für Claude Code keinen Server ein");
+  });
+
+  test("das erfundene MCP-Beispiel ist gültiges JSON und enthält nur einen Schlüsselverweis", () => {
+    const blocks = [...claude.matchAll(/```json\n([\s\S]*?)\n```/g)];
+    expect(blocks).toHaveLength(1);
+    expect(JSON.parse(blocks[0][1])).toEqual({
+      mcpServers: { notizen: { type: "http", url: "https://notizen.example/mcp", headers: { Authorization: "Bearer ${NOTIZEN_API_KEY}" } } },
+    });
+    expect(claude).toContain("--header 'Authorization: Bearer ${NOTIZEN_API_KEY}'");
+    expect(read(".env.example")).not.toMatch(/^#?\s*NOTIZEN_API_KEY=/m);
+  });
+
+  test("Claude-Weg nennt Schlüsselregel, Ausnahmen, Neustart und eine echte Werkzeugprüfung", () => {
+    for (const text of [
+      "${NOTIZEN_API_KEY}", "${NAME:-vorgabe}", "$NAME", "TYBO_SUBPROCESS_ENV_ALLOW=NOTIZEN_API_KEY",
+      "ANTHROPIC_API_KEY", "CLAUDE_AUTH", "WEB_PASSWORD", "WEB_PUSH_PRIVATE_KEY", "Bash",
+      "Neustart anfordern", "bun run restart:request", "einmal je Bot-Start", "/motor claude", "/motor werkzeuge",
+      '[subprocess-env] Claude-Subprozesse erben N Geheimnis-Variablen nicht:',
+      'grep "\\[subprocess-env\\]" logs/telegram-relay.log | tail -n 3',
+      "Lies mit dem MCP-Werkzeug von notizen", "claude mcp list",
+    ]) expect(claude).toContain(text);
+    const normalized = claude.replace(/\s+/g, " ");
+    expect(normalized).toContain("die Antwort muss von Claude Code kommen");
+    expect(normalized).toContain("Das allein belegt weder einen gesetzten Wert noch eine Verbindung zum Server");
+    expect(normalized).toContain("Die `.env` des Bots wird von diesem CLI-Befehl nicht automatisch geladen");
+    const fallback = sectionLines(mcp, "### Ersatzmodelle").join(" ").replace(/\s+/g, " ");
+    expect(fallback).toContain("`bun run test:tools`");
+    expect(fallback).toContain("Der Befehl prüft weder Claude Code noch Codex oder OpenCode");
+  });
+
+  test("MCP verlinkt die gemeinsame Tabelle, Schlüsselhilfe und die anderen Motoren mit gültigen Ankern", () => {
+    for (const target of [
+      "troubleshooting.md#mcp-werkzeuge-fehlen-in-einer-antwort", "troubleshooting.md#subprozess-vermisst-eine-variable",
+      "troubleshooting.md#codex-als-motor", "troubleshooting.md#opencode-als-motor", "#codex", "#ersatzmodelle",
+      "../CLAUDE.md#anmeldung-von-claude-code",
+    ]) expect(mcp).toContain(`](${target})`);
+    for (const [, file, anchor] of mcp.matchAll(/\]\(([^#\s]*)#([^\s)]+)\)/g)) {
+      if (/^https?:/.test(file)) continue;
+      const target = file ? join(dirname(EXTENSIONS), file) : EXTENSIONS;
+      expect({ target, anchor, exists: githubAnchors(read(target)).has(anchor) }).toEqual({ target, anchor, exists: true });
+    }
+  });
+
+  test.each(["CLAUDE.md", "docs/einrichtung.md"])("%s trennt im Kurzverweis Claude-Prüfung und Ersatzmodell-Test", file => {
+    const item = read(file).match(/^- MCP-Server:.*\n(?: +.*\n)*/m)?.[0].replace(/\s+/g, " ") ?? "";
+    expect(item).toContain("Claude Code in `~/.claude.json` oder `.mcp.json`, Test im Chat");
+    expect(item).toContain("Ersatzmodelle: `bun run test:tools`");
+  });
+
+  test.each([
+    "CLAUDE.md", "docs/einrichtung.md", "docs/troubleshooting.md", "docs/server.md", "docs/webui/README.md", "docs/hintergrund-jobs.md",
+  ])("%s erreicht weiterhin die MCP-Anker", file => {
+    const links = [...read(file).matchAll(/\]\(([^\s)#]*erweiterungen\.md)#([^\s)]+)\)/g)];
+    expect(links.length).toBeGreaterThan(0);
+    for (const [, path, anchor] of links) {
+      expect(resolve(ROOT, dirname(file), path)).toBe(join(ROOT, EXTENSIONS));
+      expect(githubAnchors(read(EXTENSIONS)).has(anchor)).toBe(true);
+    }
+  });
+
+  test("beide MCP-Störungshinweise führen zum Claude-Beispiel zurück", () => {
+    const troubleshooting = read("docs/troubleshooting.md");
+    for (const heading of ["### MCP-Werkzeuge fehlen in einer Antwort", "### Subprozess vermisst eine Variable"]) {
+      expect(sectionLines(troubleshooting, heading).join("\n")).toContain("](erweiterungen.md#für-claude-code-normalfall)");
+    }
+    expect(troubleshooting).toContain("](../CLAUDE.md#anmeldung-von-claude-code)");
+  });
+
   test("Schlüssel-, Token-, ID- und Modellnamen stehen in .env.example", () => {
     const doc = read(EXTENSIONS);
     const example = read(".env.example");

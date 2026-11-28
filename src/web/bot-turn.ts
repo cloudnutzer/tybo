@@ -67,6 +67,8 @@ export interface WebSavedMessage {
 }
 
 export interface BotChatDeps {
+  /** Nach einer Antwort: Gates und Judge des aktiven Ziels prüfen. */
+  onAgentTurn?(sessionKey: string, agent: string, response: string): void;
   /** Chat-Kern, in bot.ts runStreamingTurn aus src/lib/chat-turn.ts */
   runStreamingTurn(opts: TurnOptions): Promise<string>;
   /** Gemeinsames Gedächtnis (Store: Supabase oder Datei); false heißt nicht gespeichert */
@@ -430,7 +432,7 @@ export function createBotChat(deps: BotChatDeps): BotChat {
     }
   }
 
-  async function runTurn({ conversationId, agent, text, sink, ask, endAsk, title, attachments = [], speech = false, reservation, noTelegram = false, jobReport }: RunTurnOptions): Promise<TurnResult> {
+  async function runTurn({ conversationId, agent, text, messageId, sink, ask, endAsk, title, attachments = [], speech = false, reservation, noTelegram = false, jobReport }: RunTurnOptions): Promise<TurnResult> {
     const turnStartedAt = Date.now();
     const chatId = webChatId(conversationId);
     // Sprech-Turn (Issue #249): im Speicher markiert, nie im Text der Nachricht
@@ -499,7 +501,8 @@ export function createBotChat(deps: BotChatDeps): BotChat {
               })),
             }
           : {};
-        const saveUser = () => save({ chat_id: chatId, role: "user", content, metadata: { channel: WEB_CHANNEL, ...speechMeta, ...mediaMeta, ...(jobReport ? jobReportMetadata(jobReport) : {}) } }, conversationId);
+        const currentMessageId = jobReport ? jobReportMetadata(jobReport).msgId : messageId ?? newWebMessageId();
+        const saveUser = () => save({ chat_id: chatId, role: "user", content, metadata: { msgId: currentMessageId, channel: WEB_CHANNEL, ...speechMeta, ...mediaMeta, ...(jobReport ? jobReportMetadata(jobReport) : {}) } }, conversationId);
         if (!jobReport) await saveUser();
         if (wasAborted()) return aborted();
 
@@ -521,6 +524,8 @@ export function createBotChat(deps: BotChatDeps): BotChat {
               }
               return deps.runStreamingTurn({
                 userMessage: prepared.length ? buildMediaPrompt(prepared, text) : text,
+                currentMessageId,
+                foreignInput: jobReport ? "Job-Bericht" : foreignInputOf(prepared),
                 chatId,
                 agentName: agent,
                 // Antwort erscheint im Browser: Kanalregeln der WebUI (Issue #358)
@@ -569,9 +574,9 @@ export function createBotChat(deps: BotChatDeps): BotChat {
         entry.committed = true;
         const info = replyInfoFrom(agent, turnInfo);
         const where = `Gespräch ${conversationId}`;
-        // Gemeinsamer Abschluss (Issue #340): reine Web-Gespräche ohne /goal und ohne Konsultationen
+        // Gemeinsamer Abschluss: Web-Gespräche mit Ziel-Prüfung, ohne Konsultationen
         const commit = (deps.finishStages ?? createTurnStages)(
-          webFinishDeps(deps, log, { where, save: message => save(message, conversationId), invokeBudget: 0 })
+          webFinishDeps(deps, log, { where, save: message => save(message, conversationId), invokeBudget: 0, onGoal: deps.onAgentTurn })
         );
         const foreignInput = jobReport ? "Job-Bericht" : foreignInputOf(prepared);
         const threads = threadsFor(deps, { chatId, userText: threadsUserText(text, prepared), turnStartedAt, noTelegram: noTelegram || !!jobReport });
@@ -617,6 +622,8 @@ export function createBotChat(deps: BotChatDeps): BotChat {
   }
 
   return {
+    // Erst der Chat-Kern unter runExecution öffnet das Turn-Budget.
+    // Medien und Warten zählen nicht mit; Speichern hat seine eigene Frist.
     runTurn,
     withApprovals,
     /** false, wenn die Antwort schon gespeichert wird: dann gibt es nichts mehr abzubrechen */
@@ -694,8 +701,6 @@ export interface TelegramChatDeps extends BotChatDeps {
   recentMessages?: RecentMessages;
   /** Tippt-Anzeige des gefragten Agenten in Telegram */
   sendTypingAsAgent?(agent: string, chatId: string, threadId?: number): Promise<void>;
-  /** Nach einer Antwort im Browser: aktives /goal prüfen und ggf. weiterarbeiten (onAgentTurnForGoal) */
-  onAgentTurn?(sessionKey: string, agent: string, response: string): void;
   /**
    * Anhänge (Issue #72): dieselbe Ablage wie im Web-Server. read liefert die
    * Datei, unclaim gibt sie wieder frei, wenn die Nachricht nicht gespeichert
@@ -1282,6 +1287,7 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
               })),
             }
           : {};
+        const savedMessageId = jobReport ? jobReportMetadata(jobReport).msgId : messageId ?? newWebMessageId();
         const saveUser = () => {
           if (userSaved) return Promise.resolve();
           userSaved = true;
@@ -1290,7 +1296,7 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
               chat_id: chatId,
               role: "user",
               content,
-              metadata: { ...metaBase, msgId: messageId ?? newWebMessageId(), ...speechMeta, ...mediaMeta, ...(jobReport ? jobReportMetadata(jobReport) : {}) },
+              metadata: { ...metaBase, msgId: savedMessageId, ...speechMeta, ...mediaMeta, ...(jobReport ? jobReportMetadata(jobReport) : {}) },
               created_at: createdAt,
             },
             conversationId
@@ -1315,6 +1321,9 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
               }
               return deps.runStreamingTurn({
                 userMessage: prepared.length ? buildMediaPrompt(prepared, text) : text,
+                // Gespiegelte Nutzernachrichten werden erst danach gespeichert, Job-Berichte davor.
+                ...(jobReport ? { currentMessageId: savedMessageId } : {}),
+                foreignInput: jobReport ? "Job-Bericht" : foreignInputOf(prepared),
                 chatId,
                 agentName: agent,
                 topicId,
@@ -1393,9 +1402,9 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
           ...(webOnly() ? { noTelegram: { conversationId } } : {}),
           ...(asked.question ? { question: asked.question } : {}),
           ...(threads ? { threads } : {}),
-          // Telegram bekommt die Antwort ohne Steuer-Tags, der Browser über den ChatHub.
-          // Bereinigt wird die unveränderte Antwort: stripConsultTags im Abschluss
-          // hinterließe eine Leerzeile und zerlegte so Tabellen um ein [INVOKE:]
+          // Telegram bekommt die Antwort ohne wirksame Steuer-Tags, der Browser über den ChatHub.
+          // Die unveränderte Antwort bestimmt den Schutz: [INVOKE:] zwischen oder
+          // direkt unter Tabellenzeilen bleibt ohne trennende Leerzeile sichtbar und wirkungslos.
           send: async () => {
             const visible = stripControlTags(response);
             if (!visible.trim() || !mirror) return;

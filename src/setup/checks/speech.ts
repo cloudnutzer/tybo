@@ -56,7 +56,7 @@ export function speechFindings(ctx: SpeechCheckContext, env: Env): Finding[] {
 }
 
 function billingNote(active: Pick<CallModelResolution, "billing" | "costsMoney">): string {
-  if (active.billing === "subscription") return ", zählt gegen das Guthaben des Abos";
+  if (active.billing === "subscription") return ", zählt gegen die Limits des Abos";
   return active.costsMoney ? ", kostet pro Turn" : "";
 }
 

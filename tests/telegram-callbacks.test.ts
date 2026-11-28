@@ -506,6 +506,10 @@ describe("atask: alter Auftrag", () => {
     await click("atask:t-1:Ja");
     expect(errors.map(e => e.message)).toEqual(["API resume error:"]);
     expect(sends().map(s => s.text)).toEqual([CALLBACK_TEXT.resumeFailed]);
+    expect(sends()[0].text).toContain("Der Auftrag konnte nicht fortgesetzt werden.");
+    expect(sends()[0].text).toContain("Prüfe den Stand im Gespräch, bevor du ihn erneut schickst.");
+    expect(sends()[0].text).toContain("tybo pruefen");
+    expect(sends()[0].text).toContain("Einstellungen, Status");
     expect(log).toContain(`update t-1 ${JSON.stringify({ status: "failed", result: "Error: API weg" })}`);
     expect(log.at(-1)).toBe("typing stop");
   });

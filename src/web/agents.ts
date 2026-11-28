@@ -1,9 +1,13 @@
 /**
  * Agentenliste der WebUI (Issue #21): welche Agenten ein neues Web-Gespräch
  * bekommen kann. Die echte Liste kommt aus dem Agenten-Katalog
- * (src/agents/catalog.ts) und wird in src/bot.ts als Funktion übergeben; diese Datei importiert nichts aus src/agents oder
- * src/lib, damit der Web-Server und web:dev ohne sie auskommen.
+ * (src/agents/catalog.ts) und wird in src/bot.ts als Funktion übergeben.
+ * Aus src/agents sind nur names.ts (ohne Importe) und token-names.ts
+ * (importiert nur names.ts) erlaubt, aus src/lib nichts, damit der
+ * Web-Server und web:dev ohne den Bot auskommen.
  */
+
+import { AGENT_NAMES } from "../agents/names";
 
 export interface AgentInfo {
   name: string;
@@ -15,10 +19,10 @@ export const AGENT_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 export const DEFAULT_AGENT = "general";
 
 /**
- * Ersatzliste, wenn keine übergeben wird (web:dev, Demo, Tests). Muss zu
- * AGENTS in src/agents/index.ts passen; tests/web-agents.test.ts prüft das.
+ * Ersatzliste aus AGENT_NAMES, wenn keine übergeben wird (web:dev, Demo, Tests).
+ * Den Abgleich mit AGENTS prüft tests/web-conversation-manage.test.ts.
  */
-export const FALLBACK_AGENT_NAMES = ["general", "research", "content", "finance", "strategy", "critic", "cto", "coo"];
+export const FALLBACK_AGENT_NAMES: string[] = [...AGENT_NAMES];
 
 /** Abkürzungen, die groß geschrieben werden */
 const ACRONYMS: Record<string, string> = { cto: "CTO", coo: "COO", cfo: "CFO", ceo: "CEO", cmo: "CMO" };

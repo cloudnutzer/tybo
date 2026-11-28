@@ -19,10 +19,13 @@ import type { CommandServices } from "../src/lib/commands/types";
 import type { Choice } from "../src/lib/choices";
 import { createReminderChoices, occurrenceAction, REMINDER_CHOICE_TEXT } from "../src/lib/reminder-choices";
 import { fileScheduleStore } from "../src/lib/schedule/file";
+import { DELIVERY_NOTICE_PREFIX } from "../src/lib/schedule/delivery-notice";
+import { PLANNER_ERRORS } from "../src/lib/schedule/planner";
 import {
   cancelReminder,
   formatReminderList,
   listOpenReminders,
+  listUnconfirmedReminders,
   parseReminderRef,
   recurrenceText,
   reminderPlace,
@@ -212,6 +215,50 @@ for (const adapter of ADAPTERS) {
       expect(await webOrTerminal("terminal", "/reminders", services)).toEqual([REMINDERS_TEXT.none]);
     });
 
+    test("unbestätigte Zustellungen: höchstens fünf aus sieben Tagen, getrennt von offenen Erinnerungen", async () => {
+      setSystemTime(new Date(NOW - 8 * 24 * HOUR));
+      const old = await add("Alte Ablehnung", -9 * 24 * HOUR);
+      await store.update(old.id, { status: "failed" });
+      const ids: string[] = [];
+      for (let i = 0; i < 7; i++) {
+        setSystemTime(new Date(NOW - (7 - i) * HOUR));
+        const t = await add(`Nachmeldung ${i}`, -HOUR, { lastError: DELIVERY_NOTICE_PREFIX + "Ursprüngliche Zustellung unbestätigt" });
+        ids.unshift(t.id);
+      }
+      setSystemTime(new Date(NOW));
+      await add("Offen", HOUR);
+      const tasks = (await listUnconfirmedReminders(store, NOW))!;
+      expect(tasks.map(t => t.id)).toEqual(ids.slice(0, 5));
+      expect((await listOpenReminders(store))!.map(t => t.text)).toEqual(["Offen"]);
+      const expected = await telegram("/erinnerungen", services);
+      expect(expected.join("\n")).toContain("Offene Erinnerungen (1)");
+      expect(expected.join("\n")).toContain("Unbestätigte Zustellungen:");
+      expect(expected.join("\n")).not.toContain("Alte Ablehnung");
+      expect(expected.join("\n")).not.toContain("Nachmeldung 0");
+      expect(expected.join("\n")).toContain("Nachmeldung wartet auf Zustellung.");
+      expect(await webOrTerminal("web", "/erinnerungen", services)).toEqual(expected);
+      expect(await webOrTerminal("terminal", "/erinnerungen", services)).toEqual(expected);
+      expect(await cancelReminder(store, tasks[0].id, { exact: true })).toEqual({ status: "unknown" });
+    });
+
+    test("Lesefehler der zweiten Abfrage wird nicht als leere Übersicht ausgegeben", async () => {
+      const broken = { ...store, recentUnconfirmed: async () => null };
+      expect(await telegram("/erinnerungen", { ...services, reminders: () => broken })).toEqual([REMINDERS_TEXT.unreadable]);
+    });
+
+    test("alte unklare Abschlüsse bleiben sichtbar; erfolgreiche und abgesagte Erinnerungen fehlen", async () => {
+      for (const lastError of [PLANNER_ERRORS.unclear, PLANNER_ERRORS.orphaned, null]) {
+        const t = await add(`Alt ${lastError ?? "erfolgreich"}`, -HOUR);
+        await store.update(t.id, { status: "done", lastError });
+      }
+      const cancelled = await add("Abgesagt", -HOUR);
+      await store.update(cancelled.id, { status: "cancelled", lastError: PLANNER_ERRORS.unclear });
+      const tasks = (await listUnconfirmedReminders(store, NOW))!;
+      expect(tasks).toHaveLength(2);
+      expect(tasks.every(t => t.status === "done" && t.lastError)).toBe(true);
+      expect((await telegram("/erinnerungen", services)).join("\n")).toContain("Zustellung unklar. Die Erinnerung wird nicht wiederholt.");
+    });
+
     test("dieselbe Liste in Telegram, Browser, Terminal und ohne Telegram; nur offene Erinnerungen", async () => {
       const zahnarzt = await add("Zahnarzt anrufen", 2 * HOUR);
       const serie = await add("Tabletten", 22 * HOUR, { chatId: GROUP, topicId: 7, recurrence: "daily 08:05" });
@@ -242,6 +289,11 @@ for (const adapter of ADAPTERS) {
           `• 19.10. 10:00 · Tabletten\n   Kennung ${reminderRef(serie.id)} · Topic Reisen · täglich 08:05`,
           "",
           REMINDERS_TEXT.cancelHint,
+          "",
+          "Unbestätigte Zustellungen:",
+          REMINDERS_TEXT.unconfirmedHint,
+          "",
+          "• Fehlgeschlagen\n   Direktchat · Stand 18.10. 12:00\n   Nach drei Ablehnungen nicht zugestellt. Es gibt keinen weiteren Versuch.",
         ].join("\n"),
       ];
       const tg = await telegram("/erinnerungen", services);
@@ -439,6 +491,18 @@ function buttonChoice(task: ScheduledTask): Choice {
 }
 
 describe("Supabase: kleinere max_rows", () => {
+  test("zweite Abfrage filtert und begrenzt in der Datenbank statt die Historie zu laden", async () => {
+    const tables = useTaskTables();
+    try {
+      expect(await listUnconfirmedReminders(supabaseScheduleStore(getSupabase), NOW)).toEqual([]);
+      const [request] = tables.requestsTo("scheduled_tasks");
+      expect(tables.requestsTo("scheduled_tasks")).toHaveLength(1);
+      expect(request.url.searchParams.get("limit")).toBe("10");
+      expect(request.url.searchParams.get("kind")).toBe("eq.reminder");
+      expect(request.url.searchParams.get("updated_at")).toBe("gte.2026-10-11T10:00:00.000Z");
+      expect(request.url.searchParams.get("or")).toContain("status.eq.failed");
+    } finally { tables.restore(); }
+  });
   test("listAll liest weiter, bis eine leere Seite kommt", async () => {
     const seed = bulkTasks(620, { start: NOW, status: "pending", chatId: USER, text: "Offen" });
     const tables = useTaskTables({ rows: { scheduled_tasks: seed.map(asRow) }, maxRows: 250 });

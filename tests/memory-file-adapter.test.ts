@@ -55,6 +55,7 @@ const LEGACY = {
 describe("Ort der Ablage", () => {
   test("MEMORY_FILE_PATH, sonst memory.json in GO_PROJECT_ROOT bzw. im Arbeitsordner", () => {
     expect(memoryFilePath({ MEMORY_FILE_PATH: "/x/m.json", GO_PROJECT_ROOT: "/p" })).toBe("/x/m.json");
+    expect(memoryFilePath({ MEMORY_FILE_PATH: "eigenes/m.json", GO_PROJECT_ROOT: "/p" })).toBe("/p/eigenes/m.json");
     expect(memoryFilePath({ GO_PROJECT_ROOT: "/p" })).toBe("/p/memory.json");
     expect(memoryFilePath({ MEMORY_FILE_PATH: "" })).toBe(join(process.cwd(), "memory.json"));
   });

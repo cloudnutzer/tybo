@@ -19,6 +19,7 @@ import type { ActiveGoal } from "../goal-engine";
 import type { MemoryItem, Message } from "../store/types";
 import type { TaskStore } from "../store/ports";
 import type { PhoneAccess } from "../phone/access";
+import type { KnowledgeChoices } from "../knowledge-choices";
 import type { CoreChoices } from "../memory/core-choices";
 import type { VoiceAgentManager } from "../voice-agents/manage";
 import type { DraftService } from "../voice-agents/drafts";
@@ -159,6 +160,7 @@ export interface CommandServices {
   phone?: PhoneAccess;
   /** /kern entwurf (Issue #522): Entwurf über das Rückfragen-Register; fehlt, meldet /kern das, alles andere geht trotzdem */
   core?: Pick<CoreChoices, "offerDraft">;
+  knowledge?: Pick<KnowledgeChoices, "list" | "offerDelete">;
   /** /sprachagent (Issue #492): Sprachagenten aus Rezepten (src/lib/voice-agents/manage.ts); fehlt, meldet der Befehl das */
   voiceAgents?: Pick<VoiceAgentManager, "overview" | "startTest" | "offerDelete" | "link">;
   /** /sprachagent neu und aendern (Issue #493): Entwürfe per Hintergrund-Job (src/lib/voice-agents/drafts.ts); fehlt, meldet der Befehl das */
@@ -167,16 +169,14 @@ export interface CommandServices {
 
 /**
  * Gedächtnis für die Textbefehle (Issue #333): src/lib/memory/service.ts
- * und die Suche im Nachrichtenspeicher. Suchtexte treffen per Teiltext den
- * ersten passenden Eintrag; true heißt gespeichert bzw. gefunden.
+ * und die Suche im Nachrichtenspeicher. Suchbefehle verwenden denselben Weg
+ * wie Merk-Tags: genau ein Treffer oder eine Rückfrage, nie der erste von mehreren.
  */
 export interface MemoryCommandServices {
   addFact(text: string): Promise<boolean>;
-  deleteFact(search: string): Promise<boolean>;
+  resolveSearch: typeof import("../memory/service").resolveSearch;
   /** deadline in Worten („morgen", „2026-12-01"); wirft bei einer unbrauchbaren Frist, dann ist nichts gespeichert */
   addGoal(text: string, deadline?: string): Promise<boolean>;
-  completeGoal(search: string): Promise<boolean>;
-  cancelGoal(search: string): Promise<boolean>;
   facts(): Promise<MemoryItem[]>;
   /** Treffer im Verlauf eines Chats, ohne Meldungen (display_only), beste zuerst */
   searchMessages(chatId: string, query: string, limit: number): Promise<Message[]>;
@@ -263,7 +263,7 @@ export interface AgentTurnOptions {
 
 export interface CommandContext {
   channel: CommandChannel;
-  /** Telegram-Chat (Direktchat oder Forum-Gruppe), bei älteren Web-Gesprächen web:<id> */
+  /** Telegram-Chat (Direktchat oder Forum-Gruppe), bei Web-Gesprächen web:<id> */
   chatId: string;
   /** Topic-ID (Telegram message_thread_id), fehlt bei Direktchat und General */
   topicId?: number;

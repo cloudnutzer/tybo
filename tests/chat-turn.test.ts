@@ -204,6 +204,51 @@ function turnOpts(s: ReturnType<typeof setup>, userMessage = "Frage?") {
 const ok = (text: string, sessionId = "sid-1"): ClaudeResult => ({ text, sessionId, isError: false });
 const fail = (sessionId?: string): ClaudeResult => ({ text: "", sessionId, isError: true });
 
+test.each([undefined, "telegram", "web"] as const)("Motorfehler: Agent und Kanal %s erreichen die Ersatzkette in Streaming und JSON", async channel => {
+  for (const run of [runStreamingTurn, runJsonTurn]) {
+    const s = setup({ results: [fail()] });
+    let fallbackCalls = 0;
+    s.deps.runFallbackChain = async req => {
+      fallbackCalls++;
+      expect(req).toMatchObject({ agentName: "research", channel });
+      return { text: "Ersatz", source: "ollama" };
+    };
+    expect(await run({ ...turnOpts(s), agentName: "research", channel })).toBe("Ersatz\n\n_(Antwort über ollama)_");
+    expect(fallbackCalls).toBe(1);
+  }
+});
+
+describe("Merk-Hinweis nach Motorfehler", () => {
+  for (const run of [runStreamingTurn, runJsonTurn]) {
+    test.each([
+      { userMessage: "merk dir das", text: "Mache ich.", source: "ollama", notice: true },
+      { userMessage: "erinnere mich um 17 Uhr", text: "Mache ich.", source: "openrouter", notice: true },
+      { userMessage: "[Voice message transcription]: erinnere mich um 17 Uhr", text: "Mache ich.", source: "openrouter", notice: true },
+      { userMessage: "[Image attached: /tmp/photo.jpg]\n\nUser says: merk dir das", text: "Mache ich.", source: "ollama", notice: true },
+      { userMessage: "was hast du dir gemerkt?", text: "Antwort", source: "openrouter", notice: false },
+      { userMessage: "[Voice message transcription]: was hast du dir gemerkt?", text: "Antwort", source: "openrouter", notice: false },
+      { userMessage: "[Image attached: /tmp/photo.jpg]\n\nUser says: was hast du dir gemerkt?", text: "Antwort", source: "ollama", notice: false },
+      { userMessage: "merk dir das", text: "Antwort\n[REMEMBER: prefers | Tee]", source: "openrouter", notice: false },
+      { userMessage: "merk dir das", text: "Kein Ersatzmodell erreichbar", source: "none", notice: false },
+      { userMessage: "Hallo", text: "Antwort", source: "openrouter", notice: false },
+    ] as const)(`${run.name}: %j`, async ({ userMessage, text, source, notice }) => {
+      const s = setup({ results: [fail()], fallback: async () => ({ text, source }) });
+      // Der Turn-Hinweis darf allein keinen Speicherhinweis auslösen.
+      const reply = await run({ ...turnOpts(s, userMessage), turnHint: "merk dir das" });
+      expect(s.r.fallbackCalls[0][0]).toContain("merk dir das");
+      const expected = text + (notice ? "\n\nHinweis: Das Ersatzmodell hat nichts gespeichert." : "")
+        + (source === "none" ? "" : `\n\n_(Antwort über ${source})_`);
+      expect(reply).toBe(expected);
+    });
+
+    test(`${run.name}: erfolgreicher Hauptmotor erhält bei einem Merkauftrag keinen Ersatzhinweis`, async () => {
+      const s = setup({ results: [ok("Antwort")] });
+      expect(await run(turnOpts(s, "merk dir das"))).toBe("Antwort");
+      expect(s.r.fallbackCalls).toHaveLength(0);
+    });
+  }
+});
+
 test("Claude-Verbrauch erst nach Turnabschluss anfordern; Antwort wartet nicht auf die Messung", async () => {
   const s = setup({ results: [ok("Antwort")] });
   let requested = 0;
@@ -479,7 +524,7 @@ describe("runStreamingTurn", () => {
     expect(s.r.timers[0]!.cleared).toBe(true);
   });
 
-  test("Fallback scheitert: feste Entschuldigung", async () => {
+  test("Fallback scheitert: deutscher Hinweis auf Status und Motorprüfung", async () => {
     const s = setup({
       results: [fail()],
       fallback: async () => {
@@ -487,6 +532,10 @@ describe("runStreamingTurn", () => {
       },
     });
     expect(await runStreamingTurn(turnOpts(s))).toBe(FALLBACK_FAILED_REPLY);
+    expect(FALLBACK_FAILED_REPLY).toContain("Der Hauptmotor und die Ersatzmodelle konnten nicht antworten.");
+    expect(FALLBACK_FAILED_REPLY).toContain("Einstellungen, Status");
+    expect(FALLBACK_FAILED_REPLY).toContain("/motor");
+    expect(FALLBACK_FAILED_REPLY).toContain("tybo pruefen");
   });
 
   test("/stop während der Fallback-Kette (AbortError): ABORT_REPLY statt Entschuldigung, kein Modell", async () => {
@@ -990,7 +1039,7 @@ describe("Zeitlimit im Streaming-Turn (Issue #179)", () => {
     expect(s.r.logs[0]!.slice(0, 3)).toEqual(["warn", "bot", "Claude streaming timeout, kein Fallback"]);
     expect(s.r.logs[0]![3]).toEqual({ timedOut: true, timeoutKind: "idle", stoppedAfterMs: 40 * 60_000, idleForMs: 15 * 60_000 });
     // Werkzeuge des Laufs gehen wie sonst an onTools (fremde Inhalte, Issue #53)
-    expect(toolReports).toEqual([{ uses: [{ name: "Bash", input: { command: "ls" } }], cwd: "/tmp" }]);
+    expect(toolReports).toMatchObject([{ uses: [{ name: "Bash", input: { command: "ls" } }], cwd: "/tmp" }]);
     expect(s.infos).toHaveLength(1);
     expect(s.r.events).toEqual(["start", "claude", "record", "sessionId", "finish", "info"]);
   });

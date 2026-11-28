@@ -241,6 +241,7 @@ describe("Tags", () => {
       "[FORGET: partial match]",
       "[KNOWLEDGE: category | title | content | project]",
       "[REMIND: when | text]",
+      "[REMIND: when | text | rule]",
     ]) {
       expect(MEMORY_TAGS_SECTION).toContain(syntax);
     }

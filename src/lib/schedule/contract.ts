@@ -43,6 +43,8 @@ export interface NewScheduledTask {
   text: string;
   dueAt: Date;
   recurrence?: string | null;
+  /** Interner Merker für eine Nachmeldung, atomar mit dem Eintrag angelegt (Issue #572) */
+  lastError?: string;
 }
 
 /** Felder, die sich ändern lassen; was fehlt, bleibt */
@@ -114,11 +116,14 @@ export interface ScheduleStore {
    * „Ablage nicht lesbar", eine leere Liste heißt wirklich leer.
    */
   listAll(filter?: ScheduleFilter): Promise<ScheduledTask[] | null>;
+  /** Unbestätigte Zustellungen seit der letzten Änderung, neueste zuerst, begrenzt; null bei Lesefehlern. */
+  recentUnconfirmed(since: Date, limit: number): Promise<ScheduledTask[] | null>;
   /**
    * Wartende Einträge mit dueAt bis einschließlich now, älteste zuerst,
-   * höchstens limit; mit kind nur Einträge dieser Art (gefiltert vor dem Limit)
+   * höchstens limit; mit kind nur Einträge dieser Art. retryNotSentBefore
+   * überspringt neuere Verbindungsfehler. Beide Filter gelten vor dem Limit.
    */
-  due(now: Date, limit: number, kind?: ScheduleKind): Promise<ScheduledTask[]>;
+  due(now: Date, limit: number, kind?: ScheduleKind, retryNotSentBefore?: Date): Promise<ScheduledTask[]>;
   /** Der geänderte Eintrag; null, wenn es ihn nicht gibt oder ein Wert ungültig ist */
   update(id: string, changes: ScheduleChanges): Promise<ScheduledTask | null>;
   /** Setzt einen wartenden Eintrag auf cancelled; false, wenn er nicht (mehr) wartet */
@@ -143,6 +148,7 @@ export interface NewRow {
   text: string;
   due_at: string;
   recurrence: string | null;
+  last_error?: string;
 }
 
 /** Änderung in Spaltenform; nur die gesetzten Felder */
@@ -179,8 +185,10 @@ export function newRow(task: NewScheduledTask): NewRow | null {
   const kind = task?.kind ?? "reminder";
   const recurrence = recurrenceOf(task?.recurrence);
   if (!filledText(task?.chatId) || !filledText(task?.text) || !due || !isKind(kind) || recurrence === undefined) return null;
+  if (task.lastError !== undefined && !filledText(task.lastError)) return null;
   if (topic !== null && !Number.isSafeInteger(topic)) return null;
-  return { chat_id: task.chatId, topic_id: topic, kind, text: task.text, due_at: due, recurrence };
+  return { chat_id: task.chatId, topic_id: topic, kind, text: task.text, due_at: due, recurrence,
+    ...(task.lastError !== undefined ? { last_error: task.lastError } : {}) };
 }
 
 /** Spalten einer Änderung oder null, wenn ein Wert nicht passt */

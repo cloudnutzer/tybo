@@ -57,7 +57,13 @@ export function createJobsApi(port: JobsPort, title: (id: string) => Promise<str
   return {
     async get(): Promise<ApiResult> {
       try {
-        const jobs = (await port.list(title)).map(item);
+        // Viele Jobs gehören zum selben Gespräch: je Abruf jeden Titel nur einmal nachschlagen (Issue #738)
+        const names = new Map<string, Promise<string>>();
+        const once = (id: string) => {
+          if (!names.has(id)) names.set(id, title(id));
+          return names.get(id)!;
+        };
+        const jobs = (await port.list(once)).map(item);
         return { status: 200, body: scrubHome({ jobs, waiting: jobs.filter(j => j.phase === "waiting").length,
           running: jobs.filter(j => j.phase === "running" || j.phase === "starting").length }, port.home) };
       } catch { return error(500, JOBS_API_TEXT.failed); }

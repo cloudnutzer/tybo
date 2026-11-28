@@ -15,6 +15,8 @@ export const ENGINE_IDS: readonly EngineId[] = ["claude", "codex", "opencode", "
 
 export interface EngineRequest {
   prompt: string;
+  /** Nur api: stabiler Systemtext einer neuen Sitzung, beim Fortsetzen aus deren Datei. */
+  system?: string;
   /** true: Fortschritt während des Laufs (Rückrufe, Leerlauf-Grenze); false: Ergebnis am Ende */
   streaming: boolean;
   /** Modell des Motors; fehlt: Standard des Motors */
@@ -33,8 +35,8 @@ export interface EngineRequest {
   answersQuestion?: boolean;
   /**
    * Der Aufrufer legt eine Rückfrage aus der Antwort im Register an (Chat-Kern
-   * mit onQuestion). Nur dann bietet der Motor api ask_user an, und nur dann
-   * beantwortet der Prompt eine offene Pause. Ohne Angabe (Konsultation,
+   * mit onQuestion). Nur dann darf ask_user im Motor api eine Pause erzeugen,
+   * und nur dann beantwortet der Prompt eine offene Pause. Ohne Angabe (Konsultation,
    * Denkauftrag, Befehl, Anruf, jeder künftige Aufrufer) bleibt eine offene
    * Pause offen und es entsteht keine neue: die Freigabe muss ausdrücklich
    * kommen, nicht das Verbot (Issue #348).
@@ -96,6 +98,7 @@ export type EngineErrorKind =
   | "capacity"
   | "auth"
   | "context"
+  | "prefix_mismatch"
   | "not_installed"
   | "other";
 

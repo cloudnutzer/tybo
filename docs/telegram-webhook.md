@@ -83,11 +83,18 @@ keinen Telegram-Eingang, nie Polling.
 
 `deploy.sh` (gestartet über `POST /deploy` oder von Hand) packt den neuen
 Stand als eigenes Verzeichnis unter `.releases/` aus, installiert und prüft
-ihn mit `bun run check` und fasst erst danach den laufenden PM2-Prozess an:
+ihn mit `bun --no-env-file run typecheck` und `bun --no-env-file run test:rauch`.
+Der Rauchtest umfasst `tests/web-config.test.ts` und `tests/server-routes.test.ts`,
+ohne `.env`, Netz oder Bot-Start. Erst danach wird der laufende PM2-Prozess angefasst:
 alten Prozess anhalten, neuen als `src/bot.ts --profile server` starten,
 auf `/health` mit der neuen Revision warten, sonst zurück zur vorigen
 Einstellung. Höchstens ein Deploy läuft zur Zeit. Ein Protokoll je Lauf
 liegt unter `.releases/deploy-*.log`.
+
+`/deploy` beginnt beim Push auf `DEPLOY_BRANCH`, gleichzeitig mit der CI,
+und wartet nicht auf deren Ergebnis. Der volle `bun run check` gehört in die
+CI. Beim Ausrollen schützen Typprüfung, Rauchtest, `/health` mit Revision
+und der Rückweg zur vorigen Fassung.
 
 | Variable | Bedeutung |
 |----------|-----------|

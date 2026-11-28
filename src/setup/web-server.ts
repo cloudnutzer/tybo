@@ -348,7 +348,7 @@ function withDefaults(step: SetupStep, values: SetupValues, base: SetupValues): 
 async function viewJson(step: SetupStep, ctx: SetupContext, setNames: Set<string>, inputs: SetupValues, clean: (s: string) => string, present = new Set<string>()) {
   const base = await visibilityBase(step, ctx);
   const merged = { ...base, ...resolveValues(step.fields, viewInputs(step, inputs, present), base) };
-  const fields = step.fields.map(f => fieldJson(f, f.visible ? f.visible(merged) : true, setNames.has(f.name)));
+  const fields = (step.describeFields?.(ctx) ?? step.fields).map(f => fieldJson(f, f.visible ? f.visible(merged) : true, setNames.has(f.name)));
   const flow = runsAsFlow(step, merged);
   return {
     fields,
@@ -443,6 +443,7 @@ function parseValues(step: SetupStep, body: string): ParsedValues {
   const raw = (parsed as Record<string, unknown>).values ?? {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "Ungültige Anfrage" };
   const names = new Set(step.fields.map(f => f.name));
+  if (step.confirmation) names.add(step.confirmation.input);
   const values: SetupValues = {};
   for (const [name, value] of Object.entries(raw)) {
     // Nie den Namen oder Wert zurückgeben: nur „unbekannt“
@@ -697,9 +698,10 @@ export async function createSetupServer(options: SetupServerOptions): Promise<Se
       items: status.items ?? [],
       fields: view.fields,
       canTest: !!step.test,
-      canApply: !!step.apply && step.id !== "autostart",
+      canApply: !!step.apply && step.id !== "autostart" && (!step.confirmation || !!status.canConfirm),
       applyAtFinish: step.id === "autostart",
     };
+    if (step.confirmation) out.confirmation = status.canConfirm ? step.confirmation : null;
     // Nur bei Schritten mit Ablauf, damit die bisherigen Antworten gleich bleiben
     if (step.run) Object.assign(out, { canRun: true, mode: view.mode, plan: view.plan });
     return out;

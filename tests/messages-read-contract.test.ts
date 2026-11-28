@@ -107,10 +107,17 @@ const NOT_NOTICE = `(${NOT_DISPLAY_ONLY_FILTER})`;
 
 /** Prüft die Abfrage der eigenen Textsuche */
 function expectTextSearch(params: URLSearchParams, pattern: string, limit: number) {
-  expect(params.get("select")).toBe("*");
+  // Nie "*": die Zeile trägt auch embedding, rund 19 KB je Nachricht (Issue #738)
+  expect(params.get("select")).toBe("id,chat_id,role,content,created_at,metadata");
   expect(params.get("chat_id")).toBe(`eq.${DM}`);
-  expect(params.get("content")).toBe(`ilike.${pattern}`);
-  expect(params.get("or")).toBe(NOT_NOTICE);
+  if (pattern === "%Issue%") {
+    expect(params.getAll("or")).toContain("(content.ilike.*Issue*)");
+    expect(params.has("content")).toBe(false);
+  } else {
+    expect(params.get("content")).toBe(`ilike.${pattern}`);
+  }
+  expect(params.getAll("or")).toContain(NOT_NOTICE);
+  expect(params.getAll("or")).toContain("(metadata->>job_report.is.null)");
   expect(params.get("order")).toBe("created_at.desc");
   expect(params.get("limit")).toBe(String(limit));
 }
@@ -160,11 +167,11 @@ for (const reader of READERS) {
     }
 
     test("Textsuche maskiert %, _ und \\, die Function bekommt den Suchtext roh", async () => {
-      const raw = "100%_sicher\\C:";
+      const raw = "100%_PIN\\C:";
       const f = fake({ rows: () => [] });
       expect(await reader.open().search(DM, raw, 3)).toEqual([]);
       expect(JSON.parse(edgeCalls(f.requests)[0].body).query).toBe(raw);
-      expectTextSearch(onlyRead(f.requests), "%100\\%\\_sicher\\\\C:%", 3);
+      expectTextSearch(onlyRead(f.requests), "%100\\%\\_PIN\\\\C:%", 3);
     });
 
     test("Stern bleibt unverändert im Muster (PostgREST liest ihn als %, siehe Pull Request)", async () => {

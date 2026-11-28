@@ -64,14 +64,14 @@ describe("Schrittliste", () => {
       expect(step.description.length).toBeGreaterThan(0);
       for (const f of step.fields) {
         expect(f.help.length).toBeGreaterThan(0);
-        expect(["text", "secret", "choice", "yesno"]).toContain(f.kind);
+        expect(["text", "secret", "choice", "yesno", "confirm"]).toContain(f.kind);
         if (f.kind === "choice" && !f.choicesFrom) expect(f.choices?.length).toBeGreaterThan(0);
       }
     }
   });
 
   test("Schritte ohne Schreiben und ohne Test sind die erwarteten", () => {
-    expect(SETUP_STEPS.filter(s => !s.apply).map(s => s.id)).toEqual(["voraussetzungen", "suche", "sprache", "google", "pruefung"]);
+    expect(SETUP_STEPS.filter(s => !s.apply).map(s => s.id)).toEqual(["suche", "sprache", "google", "pruefung"]);
     expect(SETUP_STEPS.filter(s => !s.test).map(s => s.id)).toEqual(["profil", "webui"]);
   });
 

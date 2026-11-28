@@ -9,10 +9,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { readFile, stat } from "node:fs/promises";
 import type { HttpFetch, HttpRequest } from "../src/setup/context";
+import { LOCAL_SUPABASE_URL } from "../src/setup/local-supabase";
 import { createProviders } from "../src/setup/providers";
 import { databaseStep } from "../src/setup/steps/database";
 import { groupStep, telegramStep } from "../src/setup/steps/telegram";
-import { backupsOf, cleanup, FAKE, fakeRun, leakedSecrets, makeCtx } from "./setup-fixture";
+import { backupsOf, cleanup, FAKE, fakeRun, leakedSecrets, makeCtx, SELF_DB_URL } from "./setup-fixture";
 
 afterAll(cleanup);
 
@@ -128,14 +129,95 @@ describe("Supabase-Port", () => {
     expect(denied.message).toContain("service_role");
     expect(leakedSecrets(denied)).toEqual([]);
     const missing = await providersWith(fakeFetch(() => json(404, {}))).supabaseQuery(FAKE.supabaseUrl, FAKE.serviceKey);
-    expect(missing.message).toContain("db/schema.sql");
+    expect(missing.message).toContain("alle SQL-Dateien");
+    expect(missing.message).toContain("docs/einrichtung.md#sql-dateien-in-reihenfolge");
     const down = await providersWith(
       fakeFetch(() => {
         throw new Error(`boom ${FAKE.serviceKey}`);
       }),
     ).supabaseQuery(FAKE.supabaseUrl, FAKE.serviceKey);
     expect(down.message).toContain("nicht erreichbar");
+    expect(down.message).toContain("Adresse prüfen");
+    for (const r of [denied, missing, down]) {
+      expect(r.ok).toBe(false);
+      expect(r.message).not.toContain("pausiert");
+      expect(r.message).not.toContain("Restore project");
+    }
     expect(leakedSecrets(down)).toEqual([]);
+  });
+
+  test("Cloud: HTTP 540 benennt die Pause, ohne Rohantwort und ohne das Projekt selbst fortzusetzen", async () => {
+    const fetch = fakeFetch(() => new Response(`Rohantwort ${FAKE.serviceKey}`, { status: 540 }));
+    const r = await providersWith(fetch).supabaseQuery(FAKE.supabaseUrl, FAKE.serviceKey);
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain("ist pausiert (HTTP 540)");
+    expect(r.message).not.toContain("Ist es pausiert?");
+    expect(r.message).toContain("Restore project");
+    expect(r.message).toContain("Resume project");
+    expect(r.message).not.toContain("Rohantwort");
+    expect(leakedSecrets(r)).toEqual([]);
+    expect(fetch.hits).toHaveLength(1);
+    expect(fetch.hits[0].url).toBe(`${FAKE.supabaseUrl}/rest/v1/messages?select=id&limit=1`);
+    expect(fetch.hits[0].request?.method ?? "GET").toBe("GET");
+  });
+
+  test.each([500, 503, 504, 544, 599])("Cloud: HTTP %i fragt nach einer Pause, behauptet sie aber nicht", async status => {
+    const fetch = fakeFetch(() => new Response(`Rohantwort ${FAKE.serviceKey}`, { status }));
+    const r = await providersWith(fetch).supabaseQuery(FAKE.supabaseUrl, FAKE.serviceKey);
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain(`HTTP ${status}`);
+    expect(r.message).toContain("Ist es pausiert?");
+    expect(r.message).toContain("Restore project");
+    expect(r.message).not.toContain("ist pausiert");
+    expect(r.message).not.toContain("Rohantwort");
+    expect(r.message.length).toBeLessThanOrEqual(300);
+    expect(leakedSecrets(r)).toEqual([]);
+  });
+
+  test.each([401, 403, 404, 406, 429])("Cloud: HTTP %i bleibt ein Schlüssel-, Schema- oder sonstiger Fehler", async status => {
+    const r = await providersWith(fakeFetch(() => json(status, {}))).supabaseQuery(FAKE.supabaseUrl, FAKE.serviceKey);
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain(status === 401 || status === 403 ? "lehnt den Schlüssel ab" : status === 404 || status === 406 ? "Tabelle messages fehlt" : "HTTP 429");
+    expect(r.message).not.toContain("pausiert");
+    expect(r.message).not.toContain("Restore project");
+  });
+
+  test.each([500, 540, 544])("Lokal und selbst gehostet: HTTP %i nennt weder Pause noch Restore", async status => {
+    for (const url of [LOCAL_SUPABASE_URL, "http://127.0.0.1:54321", "http://localhost:54321", SELF_DB_URL, "https://abcdefgh.supabase.co.example.org"]) {
+      const r = await providersWith(fakeFetch(() => json(status, {}))).supabaseQuery(url, FAKE.serviceKey);
+      expect(r).toEqual({ ok: false, message: `Supabase antwortet mit einem Fehler (HTTP ${status}).` });
+    }
+  });
+
+  test("Zeitüberschreitung: Cloud fragt nach Pause, lokale und eigene Server bekommen keinen Restore-Hinweis", async () => {
+    for (const url of [FAKE.supabaseUrl, LOCAL_SUPABASE_URL, SELF_DB_URL]) {
+      const fetch = fakeFetch(() => { throw new DOMException(`Zeitlimit ${FAKE.serviceKey}`, "TimeoutError"); });
+      const r = await providersWith(fetch).supabaseQuery(url, FAKE.serviceKey);
+      expect(r.ok).toBe(false);
+      expect(r.message).toContain("Zeitüberschreitung");
+      expect(r.message).not.toContain("Adresse prüfen");
+      if (url === FAKE.supabaseUrl) {
+        expect(r.message).toContain("Ist es pausiert?");
+        expect(r.message).toContain("Restore project");
+      } else {
+        expect(r.message).not.toContain("pausiert");
+        expect(r.message).not.toContain("Restore project");
+      }
+      expect(r.message.length).toBeLessThanOrEqual(300);
+      expect(leakedSecrets(r)).toEqual([]);
+    }
+  });
+
+  test.each(["ENOTFOUND", "ECONNREFUSED"])("Netzfehler %s bleibt von der Zeitüberschreitung getrennt und schwärzt den Schlüssel", async code => {
+    const fetch = fakeFetch(() => { throw new TypeError(`${code}: ${FAKE.serviceKey}`); });
+    const r = await providersWith(fetch).supabaseQuery(FAKE.supabaseUrl, FAKE.serviceKey);
+    expect(r.ok).toBe(false);
+    expect(r.message).toContain(code);
+    expect(r.message).toContain("Adresse prüfen");
+    expect(r.message).not.toContain("Zeitüberschreitung");
+    expect(r.message).not.toContain("pausiert");
+    expect(r.message).not.toContain("Restore project");
+    expect(leakedSecrets(r)).toEqual([]);
   });
 });
 
@@ -332,7 +414,9 @@ describe("Schritt datenbank", () => {
     await databaseStep.test!({ DB_BACKEND: "supabase", SUPABASE_URL: FAKE.supabaseUrl, SUPABASE_SERVICE_ROLE_KEY: FAKE.serviceKey }, ctx);
     expect(ctx.providers.calls).toEqual([
       { method: "supabaseQuery", args: [FAKE.supabaseUrl, FAKE.serviceKey] },
+      { method: "supabaseSchemaProbe", args: [FAKE.supabaseUrl, FAKE.serviceKey] },
       { method: "supabaseWriteProbe", args: [FAKE.supabaseUrl, FAKE.serviceKey] },
+      { method: "supabaseMessageWriteProbe", args: [FAKE.supabaseUrl, FAKE.serviceKey] },
     ]);
   });
 

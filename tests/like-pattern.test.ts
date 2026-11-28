@@ -92,7 +92,7 @@ afterAll(() => {
 describe("search-memory, Textrückfall", () => {
   test("maskiert den Suchtext mit derselben Funktion und filtert Meldungen vor order und limit", async () => {
     calls.length = 0;
-    const query = "50%_Rabatt\\Aktion";
+    const query = "50%_\\PIN";
     const response = await handler(
       new Request("http://edge.test/functions/v1/search-memory", {
         method: "POST",
@@ -104,10 +104,33 @@ describe("search-memory, Textrückfall", () => {
     expect(await response.json()).toEqual([]);
     const ilike = calls.filter(c => c.method === "ilike");
     expect(ilike).toEqual([{ method: "ilike", args: ["content", containsPattern(query)] }]);
-    expect(ilike[0].args[1]).toBe("%50\\%\\_Rabatt\\\\Aktion%");
+    expect(ilike[0].args[1]).toBe("%50\\%\\_\\\\PIN%");
     const order = calls.map(c => c.method);
     expect(order.indexOf("or")).toBeLessThan(order.indexOf("order"));
     expect(order.indexOf("order")).toBeLessThan(order.indexOf("limit"));
     expect(calls.find(c => c.method === "limit")?.args).toEqual([4]);
+  });
+
+  test("sucht Rabatt und Aktion als Stichwörter und holt vor der Gewichtung 50 Kandidaten", async () => {
+    calls.length = 0;
+    const response = await handler(
+      new Request("http://edge.test/functions/v1/search-memory", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${SERVICE_KEY}` },
+        body: JSON.stringify({ chat_id: "4711", query: "50%_Rabatt\\Aktion", limit: 4 }),
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual([]);
+    expect(calls.filter(c => c.method === "ilike")).toEqual([]);
+    expect(calls.filter(c => c.method === "or")).toEqual([
+      { method: "or", args: ["content.ilike.*Rabatt*,content.ilike.*Aktion*"] },
+      { method: "or", args: ["metadata->>display_only.is.null,metadata->>display_only.neq.true"] },
+      { method: "or", args: ["metadata->>job_report.is.null"] },
+    ]);
+    const order = calls.map(c => c.method);
+    expect(order.lastIndexOf("or")).toBeLessThan(order.indexOf("order"));
+    expect(order.indexOf("order")).toBeLessThan(order.indexOf("limit"));
+    expect(calls.find(c => c.method === "limit")?.args).toEqual([50]);
   });
 });

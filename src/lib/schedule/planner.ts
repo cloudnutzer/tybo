@@ -14,18 +14,22 @@
  *    Planer Besitzer ist und noch kein Versand begonnen hat.
  * 3. Versand, dann Abschluss, nur solange der Planer noch Besitzer ist.
  *
- * Festlegung zur Zustellung (verbindlich, im Issue #322 dokumentiert):
+ * Festlegung zur Zustellung (Issues #322 und #572):
  * - Nicht gesendet heißt nachholen. Endet eine Übernahme ohne Versandbeginn
  *   (Absturz zwischen 1. und 2., Frist abgelaufen), geht der Eintrag zurück
  *   auf pending und kommt im selben Durchlauf, mit Hinweis auf die
  *   Verspätung. Beim Beenden (stop) ebenso, sofort.
  * - Ausgang unbekannt heißt nicht wiederholen. Hat der Versand begonnen und
  *   es fehlt der Abschluss (Absturz während oder nach dem Versand), oder
- *   meldet der Versand „unklar" (Ausnahme, Netzfehler, Festhalten für die
- *   WebUI gescheitert), gilt die Erinnerung als zugestellt: einmalige werden
- *   done, Serien bekommen den nächsten Termin, lastError hält es fest. Eine
- *   doppelte Erinnerung samt zweiter Rückfrage wiegt hier schwerer als eine
- *   verlorene; das Log nennt die ID.
+ *   meldet der Versand „unklar", wird die Erinnerung nicht erneut gesendet:
+ *   einmalige werden done, Serien bekommen den nächsten Termin. Davor wird
+ *   eine eigene Nachmeldung dauerhaft angelegt, mit fester ID je Termin.
+ *   Sie kommt im nächsten Takt ohne Knöpfe; ihr unklarer Ausgang endet ohne
+ *   weitere Nachmeldung. lastError und die Übersicht halten den Vorfall fest.
+ * - Sicher keine Verbindung: zurück auf pending, der Versuch zählt nicht
+ *   gegen MAX_SEND_ATTEMPTS. Nach NOT_SENT_RETRY_MS wird erneut versucht,
+ *   mit Verspätungshinweis. Scheitert auch die Ablage, merkt der Prozess
+ *   diesen sicheren Ausgang bis zur Freigabe der Übernahme.
  * - zugestellt (auch Teilerfolg: Telegram angekommen, Festhalten
  *   gescheitert): einmalige done, Serien der nächste Termin (nextDue,
  *   verpasste Termine werden nicht nachgeholt).
@@ -53,6 +57,8 @@ import { hostname } from "node:os";
 import { nextDue, parseRecurrence } from "../recurrence";
 import { clockAt, effectiveTimeZone } from "../when";
 import type { ScheduleChanges, ScheduledTask, ScheduleStore } from "./contract";
+import { deliveryError, deliveryNoticeId, deliveryNoticeMessage, DELIVERY_NOTICE_PREFIX, isDeliveryNotice, PLANNER_ERRORS } from "./delivery-notice";
+export { PLANNER_ERRORS } from "./delivery-notice";
 
 export const PLANNER_INTERVAL_MS = 30_000;
 /** Erster Durchlauf kurz nach dem Start: Verpasstes kommt gleich */
@@ -62,6 +68,8 @@ export const LEASE_MS = 2 * 60_000;
 /** Höchstens so viele Zustellungen je Durchlauf */
 export const PLANNER_BATCH_MAX = 10;
 export const MAX_SEND_ATTEMPTS = 3;
+/** Ohne Verbindung nur alle fünf Minuten, damit erfolglose Rückfragen nicht alle 30 s wachsen. */
+export const NOT_SENT_RETRY_MS = 5 * 60_000;
 /** Ab dieser Verspätung steht im Text, wann die Erinnerung fällig war (auch ohne Neustart) */
 export const LATE_AFTER_MS = 5 * 60_000;
 /** So lange wartet das Beenden höchstens auf einen laufenden Durchlauf */
@@ -70,14 +78,8 @@ export const PLANNER_STOP_GRACE_MS = 5_000;
 export const PLANNER_CLAIM_WARNING =
   "[erinnerung] Übernahme scheitert an der Ablage, keine Zustellung (Supabase: Migration 20261018_scheduled_tasks_lease.sql eingespielt? tybo setup datenbank)";
 
-export const PLANNER_ERRORS = {
-  unclear: "Zustellung unklar, nicht wiederholt",
-  orphaned: "Übernahme abgelaufen, Ausgang unbekannt, nicht wiederholt",
-  rejected: "Zustellung abgelehnt",
-} as const;
-
 /** Ausgang eines Versands, siehe Kopf */
-export type SendOutcome = "delivered" | "rejected" | "unclear";
+export type SendOutcome = "delivered" | "rejected" | "not-sent" | "unclear";
 
 export interface ReminderPlannerDeps {
   /** Die Ablage, bei jedem Durchlauf gefragt */
@@ -93,9 +95,9 @@ export interface ReminderPlannerDeps {
 }
 
 export interface PlannerTickResult {
-  /** Zugestellt oder unklar (beides gilt als zugestellt) */
+  /** Versand abgeschlossen (zugestellt oder unklar mit Nachmeldung) */
   sent: number;
-  /** Sicher abgelehnt, später neuer Versuch */
+  /** Sicher abgelehnt oder ohne Verbindung, später neuer Versuch */
   retry: number;
   failed: number;
   /** Abgelaufene Übernahmen mit begonnenem Versand, abgeschlossen ohne neuen Versand */
@@ -122,10 +124,10 @@ export function shortStamp(ms: number, timeZone: string): string {
  * (Start des Planers, also während der Bot aus war) fällig war oder
  * mindestens LATE_AFTER_MS zu spät kommt
  */
-export function reminderMessage(task: Pick<ScheduledTask, "text" | "dueAt">, now: number, timeZone: string, startedAt?: number): string {
+export function reminderMessage(task: Pick<ScheduledTask, "text" | "dueAt"> & Partial<Pick<ScheduledTask, "lastError">>, now: number, timeZone: string, startedAt?: number): string {
   const due = Date.parse(task.dueAt);
   const lines = [`⏰ Erinnerung: ${task.text}`];
-  const missed = startedAt !== undefined && due < startedAt;
+  const missed = task.lastError === PLANNER_ERRORS.notSent || (startedAt !== undefined && due < startedAt);
   if (missed || now - due >= LATE_AFTER_MS) lines.push(`(verspätet, fällig war ${shortStamp(due, timeZone)})`);
   return lines.join("\n");
 }
@@ -135,7 +137,7 @@ export function reminderMessage(task: Pick<ScheduledTask, "text" | "dueAt">, now
  * done. Die Übernahme wird freigegeben.
  */
 export function completion(task: ScheduledTask, now: number, timeZone: string, lastError: string | null): ScheduleChanges {
-  const free = { leaseOwner: null, leaseUntil: null, sendStartedAt: null, lastError } as const;
+  const free = { leaseOwner: null, leaseUntil: null, sendStartedAt: null, lastError: deliveryError(task, lastError) } as const;
   const rule = task.recurrence ? parseRecurrence(task.recurrence) : null;
   const next = rule ? nextDue(rule, new Date(task.dueAt), { now: new Date(now), timeZone }) : undefined;
   if (next) return { ...free, status: "pending", dueAt: next, attempts: 0 };
@@ -158,9 +160,24 @@ export function createReminderPlanner(deps: ReminderPlannerDeps): ReminderPlanne
   const startedAt = deps.now();
   let stopped = false;
   let claimWarned = false;
+  // Termin und Versandbeginn verhindern, dass ein alter Merker eine spätere Zustellung freigibt.
+  const notSent = new Map<string, ScheduledTask>();
 
   /** Übernahme freigeben, ohne gesendet zu haben */
   const release = { status: "pending", leaseOwner: null, leaseUntil: null, sendStartedAt: null } as const;
+
+  const unsentChanges = (task: ScheduledTask): ScheduleChanges => ({ ...release,
+    attempts: Math.max(0, task.attempts - 1), lastError: deliveryError(task, PLANNER_ERRORS.notSent) });
+
+  async function rememberUnclear(store: ScheduleStore, task: ScheduledTask, now: number): Promise<void> {
+    if (isDeliveryNotice(task)) return;
+    const saved = await store.addOnce(deliveryNoticeId(task), {
+      chatId: task.chatId, topicId: task.topicId, kind: "reminder",
+      text: deliveryNoticeMessage(task, zone()), dueAt: new Date(now + PLANNER_INTERVAL_MS),
+      lastError: DELIVERY_NOTICE_PREFIX + "Ursprüngliche Zustellung unbestätigt",
+    });
+    if (saved === "failed") throw new Error("Nachmeldung nicht angelegt");
+  }
 
   /** Abgelaufene Übernahmen: ohne Versandbeginn nachholen, sonst abschließen ohne neuen Versand */
   async function recover(store: ScheduleStore, now: number, result: PlannerTickResult): Promise<void> {
@@ -171,13 +188,24 @@ export function createReminderPlanner(deps: ReminderPlannerDeps): ReminderPlanne
         task.leaseUntil === null
           ? { status: "running" as const, leaseOwner: task.leaseOwner }
           : { status: "running" as const, leaseOwner: task.leaseOwner, leaseUntilBefore: new Date(now) };
+      const known = notSent.get(task.id);
+      if (known && (known.leaseOwner !== task.leaseOwner || known.dueAt !== task.dueAt || known.sendStartedAt !== task.sendStartedAt)) notSent.delete(task.id);
+      if (notSent.has(task.id)) {
+        if (await store.updateIf(task.id, { ...lease, dueAt: new Date(task.dueAt), notSending: false }, unsentChanges(task))) {
+          notSent.delete(task.id);
+          result.resumed++;
+          log(`[erinnerung] ${task.id}: nicht gesendet, Übernahme freigegeben`);
+        }
+        continue;
+      }
       if (task.sendStartedAt === null) {
         if (!(await store.updateIf(task.id, { ...lease, notSending: true }, release))) continue;
         result.resumed++;
         log(`[erinnerung] ${task.id}: Übernahme abgelaufen, nicht gesendet, wird nachgeholt`);
         continue;
       }
-      const done = await store.updateIf(task.id, { ...lease, notSending: false }, completion(task, now, zone(), PLANNER_ERRORS.orphaned));
+      await rememberUnclear(store, task, now);
+      const done = await store.updateIf(task.id, { ...lease, dueAt: new Date(task.dueAt), notSending: false }, completion(task, now, zone(), PLANNER_ERRORS.orphaned));
       if (!done) continue;
       result.recovered++;
       log(`[erinnerung] ${task.id}: Übernahme abgelaufen, Ausgang unbekannt, nicht wiederholt`);
@@ -215,7 +243,8 @@ export function createReminderPlanner(deps: ReminderPlannerDeps): ReminderPlanne
 
     let outcome: SendOutcome;
     try {
-      outcome = await deps.send(sending, reminderMessage(sending, deps.now(), zone(), startedAt));
+      const text = isDeliveryNotice(sending) ? sending.text : reminderMessage(sending, deps.now(), zone(), startedAt);
+      outcome = await deps.send(sending, text);
     } catch {
       outcome = "unclear";
     }
@@ -224,15 +253,21 @@ export function createReminderPlanner(deps: ReminderPlannerDeps): ReminderPlanne
     const free = { leaseOwner: null, leaseUntil: null, sendStartedAt: null } as const;
     let changes: ScheduleChanges;
     if (outcome === "delivered") changes = completion(sending, now, zone(), null);
-    else if (outcome === "unclear") changes = completion(sending, now, zone(), PLANNER_ERRORS.unclear);
-    else if (sending.attempts >= MAX_SEND_ATTEMPTS) changes = { ...free, status: "failed", lastError: PLANNER_ERRORS.rejected };
-    else changes = { ...free, status: "pending", lastError: PLANNER_ERRORS.rejected };
+    else if (outcome === "unclear") {
+      await rememberUnclear(store, sending, now);
+      changes = completion(sending, now, zone(), PLANNER_ERRORS.unclear);
+    } else if (outcome === "not-sent") {
+      notSent.set(task.id, sending);
+      changes = unsentChanges(sending);
+    } else if (sending.attempts >= MAX_SEND_ATTEMPTS) changes = { ...free, status: "failed", lastError: deliveryError(sending, PLANNER_ERRORS.rejected) };
+    else changes = { ...free, status: "pending", lastError: deliveryError(sending, PLANNER_ERRORS.rejected) };
 
-    const finished = await store.updateIf(task.id, mine, changes);
+    const finished = await store.updateIf(task.id, { ...mine, dueAt: new Date(sending.dueAt) }, changes);
+    if (finished) notSent.delete(task.id);
     if (!finished) {
       log(`[erinnerung] ${task.id}: Eintrag inzwischen geändert (Knopf oder abgelaufene Übernahme), nichts überschrieben`);
     }
-    if (outcome === "rejected") {
+    if (outcome === "rejected" || outcome === "not-sent") {
       if (changes.status === "failed") {
         result.failed++;
         log(`[erinnerung] ${task.id}: nach ${sending.attempts} Versuchen nicht zugestellt`);
@@ -254,7 +289,8 @@ export function createReminderPlanner(deps: ReminderPlannerDeps): ReminderPlanne
     }
     let due: ScheduledTask[];
     try {
-      due = await store.due(new Date(deps.now()), PLANNER_BATCH_MAX, "reminder");
+      const now = deps.now();
+      due = await store.due(new Date(now), PLANNER_BATCH_MAX, "reminder", new Date(now - NOT_SENT_RETRY_MS));
     } catch {
       log("[erinnerung] Ablage nicht lesbar, keine Zustellung");
       return result;

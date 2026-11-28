@@ -18,7 +18,7 @@ import { storeEngineRun } from "../src/lib/spend/engine-runs";
 import { creditReport, planReport, subscriptionMetering } from "../src/lib/spend/credit";
 import { addCycleSpend, resetSubscriptionStateForTests, setObservedCeiling } from "../src/lib/spend/subscription";
 
-const KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_AUTH", "BUDGET_DB_PATH", "CREDIT_CEILING_USD", "CREDIT_GUARD", "CREDIT_RESET_DAY", "CREDIT_WARN_PCT", "GO_PROJECT_ROOT"] as const;
+const KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_AUTH", "BUDGET_DB_PATH", "CREDIT_CEILING_USD", "CREDIT_GUARD", "CREDIT_PLAN", "CREDIT_RESET_DAY", "CREDIT_WARN_PCT", "GO_PROJECT_ROOT"] as const;
 let saved: Record<string, string | undefined> = {};
 let dir = "";
 
@@ -43,43 +43,59 @@ afterEach(() => {
 });
 
 const ENGINES_EMPTY = "⚙️ **Motoren seit 15.05.2026**\nNoch keine Läufe in diesem Zyklus.";
+const HELP_URL = "https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan";
+
+test.each([{}, { CLAUDE_AUTH: "apiKey" }, { CREDIT_GUARD: "off" }, { CREDIT_RESET_DAY: "abc" }])(
+  "Berichte verlinken die Abrechnungsquelle auch bei deaktiviertem Zähler: %j",
+  (env) => {
+    Object.assign(process.env, env);
+    for (const report of [creditReport(), planReport()]) {
+      expect(report).toContain(HELP_URL);
+      expect(report).toContain("Abo-Anmeldung (claude -p) zählt gegen die Limits des Abos");
+      expect(report).not.toMatch(/Guthaben|Richtwerte|Pro 20 \$/);
+    }
+  },
+);
 
 describe("/credit: Abschnitt Claude-Abo", () => {
   test("mit eingestelltem Limit: Stand, Limit, Prozent und Tage bis zum Reset", () => {
     process.env.CREDIT_CEILING_USD = "20";
     addCycleSpend(12.4, 15);
-    expect(creditReport()).toBe(`💳 **Claude-Abo**\n12,40 $ von 20 $ (62 %). Noch 26 Tage bis zum Reset.\n\n${ENGINES_EMPTY}`);
+    expect(creditReport()).toContain("12,40 $ von 20 $ (62 %), selbst gesetzte Obergrenze. Noch 26 Tage bis zum Zurücksetzen des Zählers.");
+    expect(creditReport()).toContain("rechnerische Kostenmeldungen, keine Abbuchungen vom Abo");
+    expect(creditReport()).toContain("/motor oder Einstellungen → Status");
+    expect(creditReport()).toEndWith(ENGINES_EMPTY);
   });
 
-  test("gemessenes Limit gilt vor dem eingestellten und wird so benannt", () => {
+  test("Stand beim Limit-Fehler gilt vor der eigenen Obergrenze und ist kein Monatslimit", () => {
     process.env.CREDIT_CEILING_USD = "100";
     addCycleSpend(10.5, 15);
     setObservedCeiling(15, 10.5);
-    expect(creditReport()).toContain("10,50 $ von 10,50 $ (100 %), Limit in diesem Zyklus gemessen. Noch 26 Tage bis zum Reset.");
+    expect(creditReport()).toContain("10,50 $ von 10,50 $ (100 %), Obergrenze: Stand beim Limit-Fehler, kein nachgewiesenes Monatslimit.");
+    // Ein späterer Lauf kann den einmal gelernten Stand überschreiten.
+    addCycleSpend(10.5, 15);
+    expect(creditReport()).toContain("21,00 $ von 10,50 $ (200 %), Obergrenze: Stand beim Limit-Fehler");
   });
 
   test("ohne Limit: Stand und Hinweis auf /plan", () => {
     addCycleSpend(1.25, 15);
-    expect(creditReport()).toBe(
-      "💳 **Claude-Abo**\n1,25 $ in diesem Zyklus. Noch 26 Tage bis zum Reset.\n" +
-        "Kein Limit eingestellt, darum keine Warnung. Wie du es setzt, steht unter /plan; sonst messe ich es, sobald das Guthaben einmal aufgebraucht ist.\n\n" +
-        ENGINES_EMPTY,
-    );
+    expect(creditReport()).toContain("1,25 $ in diesem Zählerzyklus. Noch 26 Tage bis zum Zurücksetzen des Zählers.");
+    expect(creditReport()).toContain("Keine Obergrenze gesetzt oder gelernt, darum keine Warnung.");
+    expect(creditReport()).toContain("Stand beim ersten Limit-Fehler für diesen Zählerzyklus");
+    expect(creditReport()).toEndWith(ENGINES_EMPTY);
   });
 
   test("ein Tag vor dem Reset: Einzahl", () => {
     process.env.CREDIT_CEILING_USD = "20";
     setSystemTime(new Date("2026-06-14T12:00:00Z"));
-    expect(creditReport()).toContain("Noch 1 Tag bis zum Reset.");
+    expect(creditReport()).toContain("Noch 1 Tag bis zum Zurücksetzen des Zählers.");
   });
 
-  test("mit API-Schlüssel: kein Abo-Guthaben, der Abschnitt Motoren bleibt", () => {
+  test("mit API-Schlüssel: kein Abo-Zähler, der Abschnitt Motoren bleibt", () => {
     process.env.ANTHROPIC_API_KEY = "sk-test-nur-attrappe";
     storeEngineRun({ engine: "claude", origin: "chat", costUsd: 0.5 });
-    expect(creditReport()).toBe(
-      "💳 **Claude-Abo**\nEigener API-Schlüssel (ANTHROPIC_API_KEY): kein Abo-Guthaben zu beobachten.\n\n" +
-        "⚙️ **Motoren seit 15.05.2026**\n- Claude Code: 1 Lauf, Tokens nicht gemeldet, 0,50 $",
-    );
+    expect(creditReport()).toContain("Eigener API-Schlüssel (ANTHROPIC_API_KEY): diese Läufe zählen nicht in den Abo-Zähler.");
+    expect(creditReport()).toEndWith("⚙️ **Motoren seit 15.05.2026**\n- Claude Code: 1 Lauf, Tokens nicht gemeldet, 0,50 $");
   });
 
   // Issue #349: die Messung folgt CLAUDE_AUTH, nicht der Anwesenheit des Schlüssels
@@ -89,7 +105,8 @@ describe("/credit: Abschnitt Claude-Abo", () => {
     process.env.CREDIT_CEILING_USD = "20";
     addCycleSpend(12.4, 15);
     expect(subscriptionMetering()).toBe(true);
-    expect(creditReport()).toBe(`💳 **Claude-Abo**\n12,40 $ von 20 $ (62 %). Noch 26 Tage bis zum Reset.\n\n${ENGINES_EMPTY}`);
+    expect(creditReport()).toContain("12,40 $ von 20 $ (62 %), selbst gesetzte Obergrenze.");
+    expect(creditReport()).toEndWith(ENGINES_EMPTY);
     expect(planReport()).not.toContain("eigenen API-Schlüssel");
     // CREDIT_GUARD=off schaltet auch dann jede Messung aus
     process.env.CREDIT_GUARD = "off";
@@ -100,19 +117,18 @@ describe("/credit: Abschnitt Claude-Abo", () => {
     process.env.CLAUDE_AUTH = "apiKey";
     process.env.ANTHROPIC_API_KEY = "sk-test-nur-attrappe";
     expect(subscriptionMetering()).toBe(false);
-    expect(creditReport()).toStartWith("💳 **Claude-Abo**\nEigener API-Schlüssel (ANTHROPIC_API_KEY): kein Abo-Guthaben zu beobachten.");
+    expect(creditReport()).toStartWith("💳 **Claude-Abo**\nEigener API-Schlüssel (ANTHROPIC_API_KEY): diese Läufe zählen nicht in den Abo-Zähler.");
     delete process.env.ANTHROPIC_API_KEY;
     expect(subscriptionMetering()).toBe(false);
     expect(planReport()).toContain("eigenen API-Schlüssel");
   });
 
-  test("mit CREDIT_GUARD=off: Hinweis auf claude.ai, der Abschnitt Motoren bleibt", () => {
+  test("mit CREDIT_GUARD=off: echte Limit-Fenster bleiben auffindbar, der Abschnitt Motoren bleibt", () => {
     process.env.CREDIT_GUARD = "off";
     storeEngineRun({ engine: "codex", origin: "chat", usage: { inputTokens: 1200, outputTokens: 34 } });
-    expect(creditReport()).toBe(
-      "💳 **Claude-Abo**\nMessung ist aus (CREDIT_GUARD). Deine echten Limits siehst du auf claude.ai → Settings → Usage.\n\n" +
-        "⚙️ **Motoren seit 15.05.2026**\n- Codex: 1 Lauf, 1.234 Tokens (1.200 ein, 34 aus), Kosten nicht gemeldet",
-    );
+    expect(creditReport()).toContain("Messung ist aus (CREDIT_GUARD): kein Abo-Zähler, keine Warnung.");
+    expect(creditReport()).toContain("https://claude.ai/settings/usage");
+    expect(creditReport()).toEndWith("⚙️ **Motoren seit 15.05.2026**\n- Codex: 1 Lauf, 1.234 Tokens (1.200 ein, 34 aus), Kosten nicht gemeldet");
   });
 
   test("Speicherfehler: kein Wurf, ehrlicher Hinweis", async () => {
@@ -164,19 +180,23 @@ describe("/credit: Abschnitt Motoren", () => {
 });
 
 describe("/plan", () => {
-  test("Limit, gemessenes Limit, Reset-Tag und wie man sie setzt; ohne Modellwechsel-Versprechen", () => {
+  test.each(["pro", "max-5x", "max-20x", "mein-zaehler"])("Bezeichnung %s gibt keine Obergrenze vor", (label) => {
+    process.env.CREDIT_PLAN = label;
+    expect(planReport()).toContain("Eigene Obergrenze: keine (CREDIT_CEILING_USD nicht gesetzt)");
+    expect(creditReport()).toContain("Keine Obergrenze gesetzt oder gelernt, darum keine Warnung.");
+  });
+
+  test("eigene Obergrenze, Stand beim Limit-Fehler und Zähler-Reset; ohne Modellwechsel-Versprechen", () => {
     process.env.CREDIT_CEILING_USD = "100";
     addCycleSpend(20, 15);
     setObservedCeiling(15, 20);
     const text = planReport();
-    expect(text).toBe(
-      "💳 **Claude-Abo: Limit und Zyklus**\n" +
-        "Eingestelltes Limit: 100 $ (CREDIT_CEILING_USD)\n" +
-        "Gemessenes Limit in diesem Zyklus: 20,00 $ (gilt vor dem eingestellten)\n" +
-        "Reset-Tag: 15. des Monats (CREDIT_RESET_DAY)\n\n" +
-        "So stellst du es ein: CREDIT_CEILING_USD (monatliches Guthaben deines Plans in Dollar) und CREDIT_RESET_DAY (Tag 1 bis 28, an dem dein Abrechnungszyklus beginnt) in die .env schreiben, dann tybo neu starten. Richtwerte: Pro 20 $, Max 5x 100 $, Max 20x 200 $.\n" +
-        "Ist das Guthaben einmal aufgebraucht, merke ich mir den Stand als Limit für diesen Zyklus. Die Warnung kommt ab 80 %.",
-    );
+    expect(text).toContain("Eigene Obergrenze: 100 $ (CREDIT_CEILING_USD)");
+    expect(text).toContain("Stand beim Limit-Fehler: 20,00 $ (gilt in diesem Zählerzyklus vor der eigenen Obergrenze, kein nachgewiesenes Monatslimit)");
+    expect(text).toContain("Zähler-Reset: 15. des Monats (CREDIT_RESET_DAY), unabhängig von den Limit-Fenstern des Abos");
+    expect(text).toContain("CREDIT_CEILING_USD (Dollarwert für deinen Verbrauchszähler)");
+    expect(text).toContain("Es gibt keinen vorgegebenen Betrag je Abo.");
+    expect(text).toContain("Ohne eigene oder gelernte Obergrenze gibt es keine Warnung; mit ihr kommt die Warnung ab 80 %.");
     expect(text).not.toMatch(/CREDIT_MODE|Modell|model|lowcost/i);
   });
 
@@ -184,18 +204,17 @@ describe("/plan", () => {
     process.env.CREDIT_GUARD = "off";
     process.env.CREDIT_RESET_DAY = "31";
     const text = planReport();
-    expect(text).toContain("Eingestelltes Limit: keins (CREDIT_CEILING_USD nicht gesetzt)\n");
-    expect(text).toContain("Reset-Tag: 28. des Monats (CREDIT_RESET_DAY)\n");
+    expect(text).toContain("Eigene Obergrenze: keine (CREDIT_CEILING_USD nicht gesetzt)\n");
+    expect(text).toContain("Zähler-Reset: 28. des Monats (CREDIT_RESET_DAY)");
     expect(text).toContain("Messung ist aus (CREDIT_GUARD): kein Abo-Zähler, keine Warnung.");
   });
 
   test("ungültiger Reset-Tag und eigener API-Schlüssel", () => {
     process.env.CREDIT_RESET_DAY = "abc";
-    expect(planReport()).toContain("Reset-Tag: ungültig (CREDIT_RESET_DAY), darum kein Zyklus");
+    expect(planReport()).toContain("Zähler-Reset: ungültig (CREDIT_RESET_DAY), darum kein Zyklus");
     process.env.ANTHROPIC_API_KEY = "sk-test-nur-attrappe";
-    expect(planReport()).toBe(
-      "💳 **Claude-Abo: Limit und Zyklus**\nDu nutzt einen eigenen API-Schlüssel (ANTHROPIC_API_KEY). Es gibt kein Abo-Guthaben, also nichts einzustellen.",
-    );
+    expect(planReport()).toContain("Du nutzt einen eigenen API-Schlüssel (ANTHROPIC_API_KEY). Der Abo-Zähler gilt für diese Läufe nicht.");
+    expect(planReport()).toContain("https://platform.claude.com/docs/en/about-claude/pricing");
   });
 });
 

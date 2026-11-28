@@ -1,18 +1,30 @@
+// @ts-check
 /* Jobs (Issue #626): gemeinsame Rückfragen, laufgebundene Aktionen und Abgleich bei offener Ansicht. */
 (function () {
   "use strict";
+  /** @param {BrowserJobsDeps} deps */
   function createJobsView(deps) {
-    const byId = id => document.getElementById(id);
+    /** @param {string} id */
+    const byId = id => /** @type {HTMLElement} */ (document.getElementById(id));
     const el = { view: byId("jobs-view"), body: byId("jobs-body"), title: byId("jobs-title"), status: byId("jobs-status"), count: byId("jobs-count"), entry: byId("open-jobs") };
     if (!el.view || !el.entry) return null;
-    const state = { open: false, data: null, error: "", seq: 0, timer: null, pending: new Set(), requests: new Map(), confirm: null, file: null, questions: new Set(), signature: "" };
+    /** @type {{open: boolean, data: BrowserJobsData | null, error: string, seq: number, timer: number,
+     * pending: Set<string>, requests: Map<string, string>, confirm: {id: string, run: number} | null,
+     * file: BrowserJobFile | null, questions: Set<string>, signature: string}} */
+    const state = { open: false, data: null, error: "", seq: 0, timer: 0, pending: new Set(), requests: new Map(), confirm: null, file: null, questions: new Set(), signature: "" };
+    /** @param {Promise<unknown>} promise */
+    function background(promise) { promise.catch(() => { console.error("Ansicht konnte nicht aktualisiert werden."); }); }
     const visible = () => document.visibilityState !== "hidden";
+    /** @template {keyof HTMLElementTagNameMap} T
+     * @param {T} tag @param {string} [cls] @param {string} [text]
+     * @returns {HTMLElementTagNameMap[T]} */
     function node(tag, cls, text) {
       const n = document.createElement(tag);
       if (cls) n.className = cls;
       if (text !== undefined) n.textContent = text;
       return n;
     }
+    /** @param {string} text @param {string} key @param {() => void} click @param {boolean} [disabled] */
     function button(text, key, click, disabled) {
       const b = node("button", "quiet-button", text);
       b.type = "button";
@@ -22,8 +34,9 @@
       b.addEventListener("click", click);
       return b;
     }
+    /** @param {string} key */
     function focus(key) {
-      const target = [...el.body.querySelectorAll("[data-job-focus]")].find(n => n.getAttribute("data-job-focus") === key);
+      const target = [.../** @type {NodeListOf<HTMLElement>} */ (el.body.querySelectorAll("[data-job-focus]"))].find(n => n.getAttribute("data-job-focus") === key);
       if (target) target.focus();
     }
     function entry() {
@@ -36,8 +49,8 @@
     }
     function schedule() {
       clearTimeout(state.timer);
-      state.timer = null;
-      if (state.open && visible()) state.timer = setTimeout(() => void load(), 10_000);
+      state.timer = 0;
+      if (state.open && visible()) state.timer = setTimeout(() => background(load()), 10_000);
     }
     async function load() {
       const seq = ++state.seq;
@@ -46,10 +59,10 @@
         if (seq !== state.seq) return;
         if (!res.ok || !res.data || !Array.isArray(res.data.jobs)) throw new Error(res.data && res.data.error || "Jobs konnten nicht geladen werden.");
         const recovered = !!state.error;
-        state.data = res.data;
+        state.data = /** @type {BrowserJobsData} */ (res.data);
         state.error = "";
         // Inhalte eines älteren Laufs und dessen Bestätigung sofort verwerfen.
-        for (const key of ["file", "confirm"]) {
+        for (const key of /** @type {const} */ (["file", "confirm"])) {
           const current = state[key];
           if (current && !state.data.jobs.some(j => j.id === current.id && j.run === current.run)) state[key] = null;
         }
@@ -58,10 +71,11 @@
         if (recovered || signature !== state.signature) { state.signature = signature; render(); }
       } catch (e) {
         if (seq !== state.seq) return;
-        state.error = e.message || "Verbindung unterbrochen. Bitte erneut versuchen.";
+        state.error = (e instanceof Error ? e.message : "") || "Verbindung unterbrochen. Bitte erneut versuchen.";
         render();
       } finally { if (seq === state.seq) schedule(); }
     }
+    /** @param {BrowserJob} j */
     function row(j) {
       const li = node("li", "job-item");
       li.setAttribute("data-job-id", j.id);
@@ -85,8 +99,9 @@
         if (q.context) details.appendChild(node("p", "thread-context", q.context));
         const choice = q.choice && deps.settledChoice(q.choice);
         if (choice && q.conversationId) {
+          /** @type {BrowserChoiceUi} */
           const ui = { pending: deps.choicePending, errors: deps.choiceErrors, notices: deps.choiceNotices,
-            pick: (id, option) => void answer(j, id, option), open: deps.openConversation };
+            pick: (id, option) => background(answer(j, id, option)), open: deps.openConversation };
           const box = deps.choiceElement(choice, ui);
           for (const b of box.querySelectorAll("button")) {
             b.setAttribute("data-job-focus", j.id + ":choice:" + b.getAttribute("data-key"));
@@ -103,14 +118,15 @@
         li.appendChild(details);
       }
       const actions = node("div", "settings-actions job-actions");
-      if (j.conversation.id) actions.appendChild(button("Zum Gespräch", j.id + ":open", () => deps.openConversation(j.conversation.id)));
+      const conversationId = j.conversation.id;
+      if (conversationId) actions.appendChild(button("Zum Gespräch", j.id + ":open", () => deps.openConversation(conversationId)));
       const names = { resume: "Fortsetzen", stop: "Stoppen", log: "Log", report: "Bericht" };
       for (const action of j.actions) {
         if (!names[action]) continue;
         const b = button(names[action], j.id + ":" + action, () => {
-          if (action === "log" || action === "report") void content(j, action);
+          if (action === "log" || action === "report") background(content(j, action));
           else if (action === "stop") { state.confirm = { id: j.id, run: j.run }; render(); focus(j.id + ":cancel"); }
-          else void act(j, action);
+          else background(act(j, action));
         }, busy);
         if (action === "log" || action === "report") b.setAttribute("aria-expanded", String(!!state.file && state.file.id === j.id && state.file.kind === action));
         actions.appendChild(b);
@@ -123,7 +139,7 @@
         confirm.appendChild(node("p", "", "„" + j.title + "“ stoppen? Dieser Job kann danach nicht fortgesetzt werden."));
         const buttons = node("div", "settings-actions job-actions");
         buttons.appendChild(button("Abbrechen", j.id + ":cancel", () => { state.confirm = null; render(); focus(j.id + ":stop"); }, busy));
-        buttons.appendChild(button(busy ? "Wird gestoppt…" : "Job stoppen", j.id + ":confirm", () => void act(j, "stop"), busy));
+        buttons.appendChild(button(busy ? "Wird gestoppt…" : "Job stoppen", j.id + ":confirm", () => background(act(j, "stop")), busy));
         confirm.appendChild(buttons);
         li.appendChild(confirm);
       }
@@ -136,7 +152,7 @@
         else {
           const markdown = node("div", "content");
           // Nur das serverseitig maskierte und gegen HTML gesicherte Markdown.
-          markdown.innerHTML = f.html;
+          markdown.innerHTML = f.html || "";
           section.appendChild(markdown);
         }
         section.appendChild(button("Schließen", j.id + ":file-close", () => { state.file = null; render(); focus(j.id + ":" + f.kind); }));
@@ -153,11 +169,12 @@
         const error = node("p", "actions-error", state.error + (state.data ? " Der letzte bekannte Stand bleibt sichtbar." : ""));
         error.setAttribute("role", "alert");
         el.body.appendChild(error);
-        el.body.appendChild(button("Erneut laden", "retry", () => { state.signature = ""; void load(); }));
+        el.body.appendChild(button("Erneut laden", "retry", () => { state.signature = ""; background(load()); }));
       }
       if (!state.data) el.body.appendChild(node("p", "settings-empty", state.error ? "Noch kein verlässlicher Stand." : "Jobs werden geladen…"));
       else if (!state.data.jobs.length) el.body.appendChild(node("p", "settings-empty", "Keine Hintergrund-Jobs. Lange Aufträge kannst du im Gespräch beauftragen."));
       else {
+        /** @type {[string, (job: BrowserJob) => boolean][]} */
         const groups = [ ["Warten auf dich", j => j.phase === "waiting"], ["In Arbeit", j => j.phase === "starting" || j.phase === "running"], ["Zuletzt beendet", j => j.phase === "ended"] ];
         for (const [label, matches] of groups) {
           const jobs = state.data.jobs.filter(matches);
@@ -172,6 +189,7 @@
       }
       if (focusKey) focus(focusKey);
     }
+    /** @param {BrowserJob} j @param {"stop" | "resume"} action */
     async function act(j, action) {
       if (state.pending.has(j.id)) return;
       state.pending.add(j.id);
@@ -190,7 +208,9 @@
         await load(); render(); if (state.open) el.title.focus();
       }
     }
+    /** @param {BrowserJob} j @param {string} id @param {string} option */
     async function answer(j, id, option) {
+      if (!j.question || !j.question.conversationId) return;
       if (deps.choicePending.has(id)) return;
       deps.choicePending.add(id); deps.choiceErrors.delete(id); render();
       try {
@@ -200,23 +220,25 @@
       } catch { deps.choiceErrors.set(id, "Antwort nicht bestätigt. Bitte den aktuellen Stand prüfen."); }
       finally { deps.choicePending.delete(id); state.signature = ""; await load(); render(); }
     }
+    /** @param {BrowserJob} j @param {"log" | "report"} kind */
     async function content(j, kind) {
       if (state.file && state.file.id === j.id && state.file.kind === kind) { state.file = null; render(); return; }
+      /** @type {BrowserJobFile} */
       const current = { id: j.id, run: j.run, kind, loading: true };
       state.file = current; render();
       try {
         const res = await deps.api("GET", "/api/jobs/" + j.id + "/" + kind + "?run=" + j.run);
         if (state.file !== current) return;
-        if (!res.ok) current.error = res.data && res.data.error || "Die Datei konnte nicht geladen werden.";
+        if (!res.ok || !res.data) current.error = res.data && res.data.error || "Die Datei konnte nicht geladen werden.";
         else { current.text = res.data.text; current.html = res.data.html; }
       } catch { current.error = "Verbindung unterbrochen. Bitte die Datei erneut öffnen."; }
       finally { current.loading = false; render(); }
     }
     return {
       load, isOpen: () => state.open,
-      show() { state.open = true; el.view.hidden = false; el.entry.setAttribute("aria-current", "page"); render(); el.title.focus(); void load(); },
-      hide() { state.open = false; el.view.hidden = true; el.entry.removeAttribute("aria-current"); clearTimeout(state.timer); state.timer = null; },
-      visibility() { if (visible()) void load(); else { clearTimeout(state.timer); state.timer = null; } },
+      show() { state.open = true; el.view.hidden = false; el.entry.setAttribute("aria-current", "page"); render(); el.title.focus(); background(load()); },
+      hide() { state.open = false; el.view.hidden = true; el.entry.removeAttribute("aria-current"); clearTimeout(state.timer); state.timer = 0; },
+      visibility() { if (visible()) background(load()); else { clearTimeout(state.timer); state.timer = 0; } },
     };
   }
   window.TyboJobs = { create: createJobsView };

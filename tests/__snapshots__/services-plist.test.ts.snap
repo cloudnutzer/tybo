@@ -322,3 +322,52 @@ exports[`Snapshot je Dienst wartung 1`] = `
 </plist>
 "
 `;
+
+exports[`Snapshot je Dienst datenbank-sicherung 1`] = `
+"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Erzeugt von tybo aus src/lib/services/catalog.ts; die nächste Einrichtung überschreibt Änderungen -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>ai.tybo.datenbank-sicherung</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/bun/bin/bun</string>
+		<string>--no-env-file</string>
+		<string>src/routine-run.ts</string>
+		<string>--id</string>
+		<string>ai.tybo.datenbank-sicherung</string>
+		<string>--</string>
+		<string>/opt/bun/bin/bun</string>
+		<string>run</string>
+		<string>src/database-backup.ts</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/home/test/tybo</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/home/test/.local/bin:/home/test/.bun/bin:/opt/bun/bin:/opt/homebrew/bin:/usr/local/bin:/home/test/.orbstack/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+		<key>HOME</key>
+		<string>/home/test</string>
+		<key>GO_PROJECT_ROOT</key>
+		<string>/home/test/tybo</string>
+	</dict>
+	<key>StartCalendarInterval</key>
+	<dict>
+		<key>Hour</key>
+		<integer>4</integer>
+		<key>Minute</key>
+		<integer>15</integer>
+		<key>Weekday</key>
+		<integer>6</integer>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/home/test/tybo/logs/datenbank-sicherung.log</string>
+	<key>StandardErrorPath</key>
+	<string>/home/test/tybo/logs/datenbank-sicherung.error.log</string>
+</dict>
+</plist>
+"
+`;

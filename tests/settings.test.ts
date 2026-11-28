@@ -214,8 +214,8 @@ describe("Laden", () => {
     expect(getSettings()).toEqual({});
     put(JSON.stringify({ agents: { research: { effort: "low" } } }));
     expect(getSettings()).toEqual({ agents: { research: { effort: "low" } } });
-    put(JSON.stringify({ fallback: { offlineOnly: false } }));
-    expect(getSettings()).toEqual({ fallback: { offlineOnly: false } });
+    put(JSON.stringify({ fallback: { k3: false, offlineOnly: false } }));
+    expect(getSettings()).toEqual({ fallback: { k3: false, offlineOnly: false } });
   });
 
   test("volle Datei wird gelesen", () => {
@@ -223,7 +223,7 @@ describe("Laden", () => {
       defaults: { model: "claude-opus-5", effort: "high" },
       agents: { finance: { model: "claude-sonnet-5", effort: "medium" }, general: {} },
       aux: { judge: "claude:claude-opus-5", distill: "ollama:qwen3:8b", review: "openrouter:minimax/minimax-m2.7" },
-      fallback: { openrouterModel: "x/y", ollamaModel: "qwen3:8b", offlineOnly: true },
+      fallback: { k3: true, openrouterModel: "x/y", ollamaModel: "qwen3:8b", offlineOnly: true },
     };
     put(JSON.stringify(full));
     expect(getSettings()).toEqual(full);
@@ -353,6 +353,7 @@ describe("ungültige Datei", () => {
     ["Aux ohne Doppelpunkt", JSON.stringify({ aux: { judge: "claude-opus-5" } })],
     ["Aux mit unbekannter Art", JSON.stringify({ aux: { judge: "gpt:modell" } })],
     ["Aux ohne Modell", JSON.stringify({ aux: { review: "ollama:" } })],
+    ["k3 als Text", JSON.stringify({ fallback: { k3: "false" } })],
     ["offlineOnly als Text", JSON.stringify({ fallback: { offlineOnly: "true" } })],
     ["Array statt Objekt", "[]"],
   ];

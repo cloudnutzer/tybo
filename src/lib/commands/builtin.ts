@@ -19,7 +19,7 @@ import { noteHandover } from "../session-manager";
 import { hasToolGaps, motorToolsText, MOTOR_TOOL_TEXT, toolSummary, type MotorToolsEntry } from "../engines/tool-display";
 import { formatRoutineHistory, formatRoutineList } from "../routines/format";
 import { routineLogLine } from "../routines/log";
-import { cancelReminder, cancelText, formatReminderList, listOpenReminders, parseReminderRef, REMINDERS_TEXT } from "../schedule/overview";
+import { cancelReminder, cancelText, formatReminderList, listOpenReminders, listUnconfirmedReminders, parseReminderRef, REMINDERS_TEXT } from "../schedule/overview";
 import { getScheduleStore } from "../schedule/store";
 import type { RoutineHistory, RoutineList } from "../routines/types";
 import { chunkForTelegram } from "../telegram";
@@ -38,6 +38,7 @@ import {
 import { MEMORY_COMMAND_TEXT, MEMORY_COMMANDS } from "./memory";
 import { TASKS_COMMAND } from "./tasks";
 import { CALL_COMMAND } from "./phone";
+import { KNOWLEDGE_COMMAND } from "./knowledge";
 import { CORE_COMMAND } from "./core";
 import { VOICE_AGENT_COMMAND, VOICE_AGENTS_LIST_COMMAND } from "./voice-agents";
 import { createCommandRegistry } from "./registry";
@@ -48,7 +49,7 @@ export const SESSION_MODE_OFF_TEXT =
 
 export const COMMAND_TEXT = {
   resetDone: "Session zurueckgesetzt. Die naechste Nachricht startet mit frischem Kontext.",
-  resetNone: "Keine aktive Session in diesem Topic. Die naechste Nachricht startet ohnehin frisch.",
+  resetNone: "Keine aktive Session in diesem Gespräch. Die naechste Nachricht startet ohnehin frisch.",
   resetOff: SESSION_MODE_OFF_TEXT,
   // Nur Browser und Terminal (Telegram setzt ohne Sperre zurück)
   resetBusy: "In diesem Gespräch läuft gerade eine Antwort. Erst /stop, dann /new.",
@@ -64,7 +65,7 @@ export const COMMAND_TEXT = {
 
 export const HELP_TEXT = `🤖 **${BRAND.name} Spickzettel**
 
-**Einfach schreiben.** Normale Sprache reicht, der Agent dieses Topics antwortet. "Merk dir: ..." speichert einen Fakt, Ziele erkenne ich im Gespraech.
+**Einfach schreiben.** Normale Sprache reicht, der Agent dieses Gesprächs antwortet. "Merk dir: ..." speichert einen Fakt, Ziele erkenne ich im Gespraech.
 
 **Ziele (ich arbeite selbststaendig weiter):**
 /goal <text> - Ziel setzen, ich arbeite dran bis fertig (und frage bei Budget-Ende nach)
@@ -73,7 +74,7 @@ export const HELP_TEXT = `🤖 **${BRAND.name} Spickzettel**
 /stop - laufende Antwort oder Ziel-Arbeit sofort abbrechen
 
 **Sessions & Routinen:**
-/new - Gespraech in diesem Topic frisch starten
+/new - Dieses Gespraech frisch starten
 /motor - Motor und Stand dieses Gespraechs · /motor werkzeuge · /motor codex · /motor opencode · /motor claude · /motor api · /motor standard
 /motor pruefen - neu messen · /motor auto an · /motor auto aus
 /routine [Hinweis] - den hier gezeigten Ablauf als Routine einfrieren
@@ -97,12 +98,13 @@ goals · memory · /tasks - gespeicherte Ziele, Fakten, offene Fragen
 /erinnerungen - offene Erinnerungen aller Gespraeche · /erinnerungen absagen <kennung>
 /recall <frage> - alte Gespraeche durchsuchen (auch /search, /find)
 /learn <URL oder Text> - Quelle in die Knowledge Base destillieren
+/wissen [Seite] - aktive Einträge · /wissen loeschen <Kennung> - nach Rückfrage löschen
 
 **Sonstiges:**
 /jobs - Hintergrund-Jobs: laufende und zuletzt beendete
 /voice <text> - Antwort als Sprachnachricht · /anruf [anlass] - ich rufe dich an
 /sprachagent - Sprachagenten aus Rezepten: liste (auch /sprachagenten) · testen <kennung> · loeschen <kennung> · link <kennung>
-/credit - Verbrauch (Claude-Abo, Motoren) · /plan - Limit und Reset-Tag`;
+/credit - Verbrauch (Claude-Abo, Motoren) · /plan - Eigene Obergrenze und Zählerzyklus`;
 
 const markdown = { format: "markdown" } as const;
 
@@ -114,7 +116,7 @@ async function runGoals(ctx: CommandContext): Promise<void> {
     console.log(`[gedaechtnis] /goals fehlgeschlagen (${e instanceof Error ? e.name : typeof e}, ${ctx.channel})`);
     return ctx.reply(MEMORY_COMMAND_TEXT.goalsUnreadable);
   }
-  await ctx.reply(`**Active Goals:**\n${goals}`, { format: "markdown", plainFallback: `Active Goals:\n${goals}` });
+  await ctx.reply(`**Offene Ziele:**\n${goals}`, { format: "markdown", plainFallback: `Offene Ziele:\n${goals}` });
 }
 
 async function runTopics(ctx: CommandContext): Promise<void> {
@@ -156,7 +158,7 @@ async function runRoutine(ctx: CommandContext): Promise<void> {
     .filter(s => s.engineSessionId)
     .sort((a, b) => b.lastActivity - a.lastActivity)[0];
   if (!session) {
-    await ctx.reply("Keine aktive Session in diesem Topic. Erst den Ablauf einmal im Chat durchspielen, dann /routine.");
+    await ctx.reply("Keine aktive Session in diesem Gespräch. Erst den Ablauf einmal im Chat durchspielen, dann /routine.");
     return;
   }
   await ctx.notice("Ich friere den Ablauf dieser Session als Routine ein. Das kann ein paar Minuten dauern...");
@@ -322,25 +324,30 @@ async function runReminders(ctx: CommandContext): Promise<void> {
     return;
   }
   const tasks = await listOpenReminders(store);
-  if (!tasks) {
+  const unconfirmed = await listUnconfirmedReminders(store, Date.now());
+  if (!tasks || !unconfirmed) {
     console.log(`[erinnerung] /erinnerungen: Ablage nicht lesbar (${ctx.channel})`);
     await ctx.reply(REMINDERS_TEXT.unreadable);
     return;
   }
   let topicNames: Record<string, string> = {};
-  if (tasks.some(t => t.topicId !== null && t.topicId !== 1)) {
+  if ([...tasks, ...unconfirmed].some(t => t.topicId !== null && t.topicId !== 1)) {
     try {
       topicNames = await ctx.services.topicNames();
     } catch {
       topicNames = {};
     }
   }
-  const text = formatReminderList(tasks, { now: Date.now(), topicNames });
+  const text = formatReminderList(tasks, { now: Date.now(), topicNames }, unconfirmed);
   await replyThreadsText(ctx, text);
 }
 
 async function runHelp(ctx: CommandContext): Promise<void> {
   await ctx.reply(HELP_TEXT, markdown);
+}
+
+async function runStart(ctx: CommandContext): Promise<void> {
+  await ctx.reply(`Hallo! Ich bin ${BRAND.name}. Schreib mir, wobei ich dir helfen kann.\n\n/help zeigt alle Befehle.\n/new startet das Gespräch mit frischem Kontext.\n/stop bricht die laufende Antwort oder Ziel-Arbeit ab.`);
 }
 
 async function runStop(ctx: CommandContext): Promise<void> {
@@ -368,13 +375,12 @@ async function runStop(ctx: CommandContext): Promise<void> {
 
 export const GOAL_TEXT = {
   unavailable: "Ziele sind hier nicht eingerichtet.",
-  webOnly: "Ziele gehen nur im Direktchat und in Telegram-Topics, nicht in älteren Web-Gesprächen.",
   paused: "⏸️ Ziel pausiert. /goal weiter setzt fort.",
-  noActive: "Kein aktives Ziel in diesem Topic.",
+  noActive: "Kein aktives Ziel in diesem Gespräch.",
   resumed: "▶️ Weiter geht's, ich arbeite am Ziel.",
-  noGoalSet: "Kein Ziel in diesem Topic. Neu setzen: /goal <text>",
+  noGoalSet: "Kein Ziel in diesem Gespräch. Neu setzen: /goal <text>",
   stopped: (goal: string | undefined) => `🛑 Ziel beendet: "${goal?.substring(0, 120)}"`,
-  noGoal: "Kein Ziel in diesem Topic.",
+  noGoal: "Kein Ziel in diesem Gespräch.",
   gateFirst: "Erst ein Ziel setzen (/goal <text>), dann Gates hinzufuegen.",
   noGates: "Keine Gates gesetzt. Hinzufuegen: /goal gate add <shell-kommando>",
   gatesCleared: "Alle Gates entfernt.",
@@ -399,8 +405,6 @@ function goalUnscoped(args: string): boolean {
 async function runGoal(ctx: CommandContext): Promise<void> {
   const goals = ctx.services.goals;
   if (!goals) return ctx.reply(GOAL_TEXT.unavailable);
-  // Ältere reine Web-Gespräche haben keinen Telegram-Chat für Statusmeldungen und Agenten-Antworten
-  if (ctx.chatId.startsWith("web:")) return ctx.reply(GOAL_TEXT.webOnly);
   const rest = ctx.args;
   const sessionKey = ctx.sessionKey;
   const sub = rest.toLowerCase();
@@ -735,6 +739,7 @@ async function runVoice(ctx: CommandContext): Promise<void> {
 
 export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
   { name: "help", aliases: ["hilfe"], description: "Spickzettel aller Befehle", args: "none", channels: ALL_CHANNELS, run: runHelp },
+  { name: "start", aliases: [], description: "Begrüßung und die wichtigsten Befehle", args: "optional", channels: ["telegram"], run: runStart },
   {
     name: "stop",
     aliases: ["abbruch"],
@@ -780,6 +785,7 @@ export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
   ...MEMORY_COMMANDS,
   // Fester Kern im Prompt (Issue #522)
   CORE_COMMAND,
+  KNOWLEDGE_COMMAND,
   {
     name: "learn",
     aliases: [],
@@ -798,7 +804,7 @@ export const BUILTIN_COMMANDS: readonly CommandDefinition[] = [
     channels: ALL_CHANNELS,
     run: runCredit,
   },
-  { name: "plan", aliases: [], description: "Plan-Obergrenze für das Guthaben anzeigen", args: "optional", channels: ALL_CHANNELS, run: runPlan },
+  { name: "plan", aliases: [], description: "Eigene Obergrenze und Verbrauchszähler anzeigen", args: "optional", channels: ALL_CHANNELS, run: runPlan },
   {
     name: "critic",
     aliases: [],

@@ -5,6 +5,8 @@
  * (src/lib/media-turn.ts) exportiert alles hier weiter.
  */
 
+import { isOfficeDocument, OFFICE_DOCUMENTS, type OfficeExtension } from "./office-document";
+
 export type MediaKind = "image" | "document" | "audio" | "video";
 
 export interface DetectedMedia {
@@ -18,8 +20,8 @@ export type MediaCheck =
   | { ok: false; reason: string };
 
 // ---------------------------------------------------------------------------
-// Typprüfung und Grenzen (nur Web-Pfad). Geprüft wird nur der Kopf der Datei,
-// Dateiname und angegebener MIME-Typ fließen nicht ein.
+// Typprüfung und Grenzen (nur Web-Pfad). Office und Text brauchen zusätzlich
+// die passende Endung. Dem angegebenen MIME-Typ wird nie vertraut.
 // ---------------------------------------------------------------------------
 
 export const MB = 1_048_576;
@@ -31,7 +33,7 @@ export const MEDIA_LIMITS: Record<MediaKind, number> = {
   video: 95 * MB,
 };
 
-export const MEDIA_KIND_LABEL: Record<MediaKind, string> = { image: "Bild", document: "PDF", audio: "Sprachdatei", video: "Video" };
+export const MEDIA_KIND_LABEL: Record<MediaKind, string> = { image: "Bild", document: "Dokument", audio: "Sprachdatei", video: "Video" };
 
 /** Ablehnung wegen Größe, für Videos mit Ausweg */
 export function mediaTooLargeText(kind: MediaKind): string {
@@ -345,8 +347,8 @@ function videoWebm(bytes: Uint8Array): DetectedMedia | null {
     : { kind: "video", mime: "video/x-matroska", ext: "mkv" };
 }
 
-/** Art, MIME-Typ und Endung nur aus den Bytes; null, wenn nicht erlaubt */
-export function detectMedia(bytes: Uint8Array): DetectedMedia | null {
+/** Bekannte Bild-, PDF-, Audio- und Videosignaturen, auch ohne Dateinamen. */
+function detectBinaryMedia(bytes: Uint8Array): DetectedMedia | null {
   if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return { kind: "image", mime: "image/png", ext: "png" };
   if (startsWith(bytes, [0xff, 0xd8, 0xff])) return { kind: "image", mime: "image/jpeg", ext: "jpg" };
   if (startsWith(bytes, "GIF87a") || startsWith(bytes, "GIF89a")) return { kind: "image", mime: "image/gif", ext: "gif" };
@@ -364,16 +366,46 @@ export function detectMedia(bytes: Uint8Array): DetectedMedia | null {
   return null;
 }
 
+/**
+ * Art, MIME-Typ und Ablage-Endung aus Inhalt und bei Office/Text aus dem Namen.
+ * Neue Dokumentendungen werden zuerst geprüft: Ein Widerspruch darf nicht
+ * als Bild, PDF oder Sprachdatei an einem anderen Verarbeitungsweg landen.
+ */
+export function detectMedia(bytes: Uint8Array, fileName?: string): DetectedMedia | null {
+  // UTF-16 ist kein MP3 (dessen großzügige Frame-Erkennung sonst FF FE trifft).
+  if (startsWith(bytes, [0xff, 0xfe]) || startsWith(bytes, [0xfe, 0xff])) return null;
+  const ext = /\.([a-z0-9]+)$/i.exec(fileName ?? "")?.[1].toLowerCase();
+  if (ext && Object.hasOwn(OFFICE_DOCUMENTS, ext)) {
+    const officeExt = ext as OfficeExtension;
+    return isOfficeDocument(bytes, officeExt)
+      ? { kind: "document", mime: OFFICE_DOCUMENTS[officeExt].mime, ext }
+      : null;
+  }
+  if (ext === "csv" || ext === "txt") {
+    if (!bytes.length || startsWith(bytes, "MZ") || detectBinaryMedia(bytes)) return null;
+    // Kein UTF-8-Zwang: auch Windows-1252 aus deutschem Excel ist Text.
+    // TAB, CR und LF sind erlaubt, NUL und andere Binärsteuerzeichen nicht.
+    for (let i = 0; i < bytes.length; i++) {
+      const b = bytes[i];
+      if ((b < 0x20 && b !== 9 && b !== 10 && b !== 13) || b === 0x7f) return null;
+    }
+    return { kind: "document", mime: ext === "csv" ? "text/csv" : "text/plain", ext };
+  }
+  return detectBinaryMedia(bytes);
+}
+
 /** detectMedia plus Größengrenze je Art */
-export function checkMediaUpload(bytes: Uint8Array): MediaCheck {
+export function checkMediaUpload(bytes: Uint8Array, fileName?: string): MediaCheck {
   if (bytes.length === 0) return { ok: false, reason: "Die Datei ist leer." };
-  const detected = detectMedia(bytes);
+  const detected = detectMedia(bytes, fileName);
   if (!detected) {
     return {
       ok: false,
       reason:
-        "Dateityp nicht erlaubt. Erlaubt sind Bilder (PNG, JPEG, GIF, WebP), PDF, Sprachdateien (OGG, MP3, M4A, WebM, WAV) " +
-        "und Videos (MP4, MOV, WebM, MKV).",
+        "Dateityp nicht erlaubt oder Dateiname und Inhalt passen nicht zusammen. Erlaubt sind Bilder (PNG, JPEG, GIF, WebP), " +
+        "Dokumente (PDF, DOCX, XLSX, PPTX, CSV, TXT), Sprachdateien (OGG, MP3, M4A, WebM, WAV) " +
+        "und Videos (MP4, MOV, WebM, MKV). Office und Text brauchen einen Dateinamen mit passender Endung " +
+        "(höchstens 120 Zeichen). Text bitte ohne Binärinhalt, bei UTF-16 erneut als UTF-8 speichern. Als PDF speichern.",
     };
   }
   if (bytes.length > MEDIA_LIMITS[detected.kind]) return { ok: false, reason: mediaTooLargeText(detected.kind) };

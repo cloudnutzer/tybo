@@ -1,5 +1,5 @@
 /**
- * Mitgelieferte Agenten-Namen und ihre Aliasse, ohne weitere Abhaengigkeiten.
+ * Mitgelieferte Agenten-Namen und Aliasse, ohne weitere Abhaengigkeiten.
  *
  * Welche Agenten aktiv sind (eigene dazu, geloeschte weg), weiss der Katalog
  * (src/agents/catalog.ts, Issue #49). Die Aliasse gelten dort weiter; ein Test

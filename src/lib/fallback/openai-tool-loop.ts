@@ -10,6 +10,7 @@
  * Abhängigkeiten (fetch, Werkzeugaufruf, Budget) kommen herein, damit Tests
  * ohne Netz, MCP-Server und echte Budgetdatei auskommen.
  */
+import type { ToolUse, TurnTools } from "../turn-tools";
 import { reserveBudget, settleBudget } from "../daily-budget";
 import { checkAborted, executionSignal } from "../execution-context";
 import { mcpManager, type OpenAITool } from "../mcp/manager";
@@ -42,6 +43,8 @@ export interface ToolLoopRequest {
   /** Zusätzliche Felder im Anfragekörper (Provider-Pinning bei K3) */
   extraBody?: Record<string, unknown>;
   maxRounds?: number;
+  /** Herkunft auch dann weitergeben, wenn eine spätere Runde wirft. */
+  onToolUse?(use: ToolUse): void | Promise<void>;
 }
 
 export const realToolLoopDeps: ToolLoopDeps = {
@@ -126,10 +129,14 @@ async function sendRound(
  * Scheitert Runde 1 mit Werkzeugen am HTTP-Status, folgt genau ein
  * Neuversuch ohne Werkzeuge (manche Modelle können keine).
  */
+export interface ToolLoopResult { text: string | null; tools: TurnTools }
+
 export async function runToolLoop(
   req: ToolLoopRequest,
   deps: ToolLoopDeps = realToolLoopDeps
-): Promise<string | null> {
+): Promise<ToolLoopResult> {
+  const used: ToolUse[] = [];
+  const result = (text: string | null): ToolLoopResult => ({ text, tools: { uses: used } });
   const rounds = req.maxRounds ?? MAX_TOOL_ROUNDS;
   const tools = req.tools?.length ? req.tools : undefined;
   const messages: ChatMessage[] = [
@@ -145,19 +152,22 @@ export async function runToolLoop(
         console.log(`[Fallback] ${req.model}: neuer Versuch ohne Werkzeuge (HTTP ${status})`);
         return runToolLoop({ ...req, tools: undefined, maxRounds: 1 }, deps);
       }
-      return null;
+      return result(null);
     }
 
     const reply: ChatMessage | undefined = data.choices?.[0]?.message;
-    if (!reply) return null;
+    if (!reply) return result(null);
     const calls = reply.tool_calls ?? [];
-    if (calls.length === 0) return reply.content || reply.reasoning || "";
+    if (calls.length === 0) return result(reply.content || reply.reasoning || "");
 
     console.log(`[Fallback] ${req.model} ruft Werkzeuge: ${calls.map((c) => c.function?.name).join(", ")}`);
     messages.push(reply);
     for (const call of calls) {
       checkAborted();
       const name = call.function?.name ?? "";
+      const use: ToolUse = { name, source: "fallback" };
+      used.push(use);
+      await req.onToolUse?.(use);
       const result = await deps.callTool(name, toolArguments(call.function?.arguments, name));
       messages.push({
         role: "tool",
@@ -168,5 +178,5 @@ export async function runToolLoop(
   }
 
   console.log(`[Fallback] ${req.model}: ${rounds} Runden ohne Antwort, gebe auf`);
-  return null;
+  return result(null);
 }

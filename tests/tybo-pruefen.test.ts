@@ -20,7 +20,7 @@ import { prerequisitesStep } from "../src/setup/steps/prerequisites";
 import type { SetupStep, StepId, StepStatus } from "../src/setup/model";
 import { CLI_REQUIRED_FLAGS } from "../src/lib/voice-brain/backends/claude-cli";
 import type { CallModelDeps } from "../src/lib/voice-brain/call-model";
-import { cleanup, FAKE, fakeRun, FULL_ENV, leakedSecrets, makeCtx } from "./setup-fixture";
+import { backupsOf, cleanup, FAKE, fakeRun, FULL_ENV, leakedSecrets, makeCtx } from "./setup-fixture";
 import { fakeDb, fakeFetch } from "./schema-probe-fixture";
 import { schemaFindings } from "../src/setup/checks/specials";
 import { SCHEMA_FILES } from "../src/setup/supabase-schema";
@@ -336,7 +336,7 @@ describe("Spezialprüfungen ohne Doppelprüfung", () => {
     const missing = [...SCHEMA_FILES];
     const lines = schemaFindings({ state: "missing", missing, unchecked: [{ file: "db/schema.sql", reason: "Zeitüberschreitung" }] });
     expect(lines[0].label).toBe("Schema");
-    expect(lines[0].detail.startsWith("Nachholen mit tybo setup datenbank. Es fehlen 12 Dateien: ")).toBe(true);
+    expect(lines[0].detail.startsWith(`Nachholen mit tybo setup datenbank. Es fehlen ${SCHEMA_FILES.length} Dateien: `)).toBe(true);
     const joined = lines.map(l => l.detail).join(" ");
     for (const file of missing) expect(joined).toContain(file.slice(file.lastIndexOf("/") + 1));
     expect(lines.at(-1)).toEqual({ label: "Schema (weiter)", status: "warn", detail: "außerdem nicht prüfbar: 1 Dateien (Zeitüberschreitung)" });
@@ -443,7 +443,7 @@ describe("Telefonhörer mit der Umgebung des Projekts", () => {
       const report = await collectReport({ ctx, steps: [], specials: [callCheck(NO_OLLAMA)] });
       expect(report.lines.find(l => l.label === "Telefonhörer")).toMatchObject({
         status: "pass",
-        detail: "bereit über cli mit claude-sonnet-5-5, zählt gegen das Guthaben des Abos",
+        detail: "bereit über cli mit claude-sonnet-5-5, zählt gegen die Limits des Abos",
       });
       expect(ctx.providers.calls.filter(c => c.method === "claudeVersion").map(c => c.args[0])).toEqual(["/projekt/bin/claude"]);
       expect(seen.map(s => s.cmd)).toEqual([
@@ -573,7 +573,8 @@ describe("tybo pruefen", () => {
     const r = await pruefen(FULL_ENV);
     const text = r.out.join("\n");
     expect(r.out[0]).toBe("tybo: Prüfbericht");
-    for (const section of ["Einrichtung", "Telegram", "Datenbank", "Dienste", "Zusatzfunktionen", "Sprache"]) expect(r.out).toContain(section);
+    for (const section of ["Einrichtung", "Gespräche", "Telegram", "Datenbank", "Dienste", "Zusatzfunktionen", "Sprache"]) expect(r.out).toContain(section);
+    expect(text).toContain("Session-Modus: aus. Stand aus der .env; gilt nach einem Neustart des Bots.");
     expect(r.out.some(l => l.includes(" Kanal: "))).toBe(true);
     expect(text).not.toContain("Gesamtprüfung");
     expect(r.code).toBe(text.includes("✗") ? 1 : 0);
@@ -585,6 +586,9 @@ describe("tybo pruefen", () => {
     expect(methods).not.toContain("claudeProbe");
     expect(r.commands.filter(c => c[0] === "launchctl").every(c => c[1] === "list")).toBe(true);
     expect(leakedSecrets(r.out)).toEqual([]);
+    // Auch der neue Vorschlag im Modellschritt wird durch Prüfen nie gespeichert.
+    expect(readFileSync(r.ctx.envPath, "utf8")).toBe(FULL_ENV);
+    expect(await backupsOf(r.ctx)).toEqual([]);
   });
 
   test("Issue #560: fehlt 20261018_scheduled_tasks_lease.sql, endet tybo pruefen mit Exit 1 und nennt Datei und Befehl", async () => {

@@ -278,6 +278,20 @@ describe("neu formulierte Prompts (Issue #360)", () => {
     const source: string = require("fs").readFileSync(require("path").join(import.meta.dir, "../src/agents/custom-agent.example.ts"), "utf8");
     expect(Object.values(BUILTIN_AGENTS).some(d => d.includes(example().name))).toBe(false);
     expect(listAgents().some(a => a.displayName === example().name)).toBe(false);
-    for (const hint of ["config/agents.json", "AGENT_NAMES", "BUILTIN_AGENTS", "BUILTIN_LOADERS"]) expect(source).toContain(hint);
+    const header = source.slice(0, source.indexOf("*/"));
+    for (const hint of [
+      "nur für Beiträge zum Projekt", "Update-Sperre", "Installer",
+      "config/agents.json", "docs/erweiterungen.md", "#eigenen-agenten-anlegen",
+      "src/agents/names.ts", "AGENT_NAMES", "src/agents/catalog.ts",
+      "BUILTIN_AGENTS", "BUILTIN_LOADERS", "CONSULTED_BY", "BUILTIN_BOARD_ORDER",
+      ".env.example", "src/agents/token-names.ts", "agentTokenEnvName", "src/web/public/style.css",
+      "src/web/agents.ts", "ACRONYMS", "FALLBACK_AGENT_NAMES", "AGENT_TOKEN_MAP",
+      "src/channels/telegram/identities.ts", "src/web/status.ts", "src/web/key-catalog.ts",
+      "tests/agent-prompts.test.ts", "tests/telegram-identities.test.ts",
+      "tests/agent-consult.test.ts", "tests/prompt-builder.test.ts",
+      "tests/agent-catalog.test.ts", "tests/agent-catalog-wiring.test.ts",
+      "src/web/demo.ts", "DEMO_BUILTIN_DESCRIPTIONS",
+      "tests/web-app-agents-manage.test.ts", "scripts/web-browser-check.ts",
+    ]) expect(header).toContain(hint);
   });
 });

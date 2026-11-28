@@ -8,6 +8,7 @@
  * Wie bot-telegram.ts bindet nur src/bot.ts diese Datei ein.
  */
 
+import { getStore } from "../lib/store";
 import { onMessageSaved } from "../lib/store/events";
 import { abortExecutions, blockExecutions, isExecutionActive, waitForExecutions } from "../lib/execution-context";
 import { resetSessionOrThrow } from "../lib/session-manager";
@@ -53,6 +54,7 @@ export function createBotTopics(env: Env, api: TelegramTopicApi, log?: (message:
     getName: getTopicName,
     resetSession: resetSessionOrThrow,
     executions: botExecutions,
+    deleteMessageHistory: (chatId, key) => getStore().messages.deleteSession(chatId, key),
     onMessageSaved,
     log,
   });

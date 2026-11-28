@@ -173,7 +173,7 @@ describe("applyMissingMigrations", () => {
   });
 
   test("Update: nur die neuen Dateien (Historie aus tybo setup)", async () => {
-    const neu = ["db/migrations/20261031_memory_archive.sql", "db/migrations/20261031_memory_facts_search.sql"];
+    const neu = ["db/migrations/20261031_memory_archive.sql", "db/migrations/20261031_memory_facts_search.sql", "db/migrations/20261119_message_identity.sql", "db/migrations/20261122_fact_similarities.sql", "db/migrations/20261125_message_search_scope.sql"];
     const db = fakeDb({ recorded: SCHEMA_FILES.filter(f => !neu.includes(f)) });
     expect(await applyMissingMigrations({ session: db.session, root: ROOT, now })).toEqual({ ok: true, applied: neu });
   });
@@ -209,14 +209,14 @@ describe("applyMissingMigrations", () => {
   });
 
   test("vergebene Zeitmarke aus der Historie: übergangen, die Datei bekommt die nächste freie", async () => {
-    const file = "db/migrations/20261031_memory_facts_search.sql";
+    const file = "db/migrations/20261125_message_search_scope.sql";
     const db = fakeDb({ recorded: SCHEMA_FILES.filter(f => f !== file), taken: [migrationVersion(now(), 0)] });
     expect(await applyMissingMigrations({ session: db.session, root: ROOT, now })).toEqual({ ok: true, applied: [file] });
     expect(db.ops).toContain(`query:insert into supabase_migrations.schema_migrations (version, name) values ('${migrationVersion(now(), 1)}', '${migrationName(file)}');`);
   });
 
   test("Zeitmarke gleichzeitig vergeben: Fehler statt stillem Übergehen, die Datei ist nicht eingespielt", async () => {
-    const file = "db/migrations/20261031_memory_facts_search.sql";
+    const file = "db/migrations/20261125_message_search_scope.sql";
     const db = fakeDb({ recorded: SCHEMA_FILES.filter(f => f !== file), racing: [migrationVersion(now(), 0)] });
     const r = await applyMissingMigrations({ session: db.session, root: ROOT, now });
     expect(r).toEqual({ ok: false, applied: [], failed: file });
@@ -613,11 +613,11 @@ describe("tybo datenbank start spielt fehlende Migrationen ein", () => {
 
   test("Nachzug: nach Start und Schutzprüfung, an DB_URL aus supabase status, Exit 0; zweiter Start spielt nichts mehr ein", async () => {
     const f = fakeLocal();
-    const db = fakeDb({ recorded: SCHEMA_FILES.filter(x => x !== "db/migrations/20261031_memory_facts_search.sql") });
+    const db = fakeDb({ recorded: SCHEMA_FILES.filter(x => x !== "db/migrations/20261125_message_search_scope.sql") });
     const first = await start(f, db);
     expect(first.code).toBe(0);
-    expect(db.files()).toEqual([join(first.ctx.root, "db/migrations/20261031_memory_facts_search.sql")]);
-    expect(first.out).toContain("Spiele Migration ein: 20261031_memory_facts_search.sql");
+    expect(db.files()).toEqual([join(first.ctx.root, "db/migrations/20261125_message_search_scope.sql")]);
+    expect(first.out).toContain("Spiele Migration ein: 20261125_message_search_scope.sql");
     expect(first.out).toContain("1 Migration eingespielt.");
     expect(first.out.at(-1)).toContain("Supabase läuft auf diesem Rechner");
     // Reihenfolge: erst start, dann die Schutzprüfung (docker ps), dann status

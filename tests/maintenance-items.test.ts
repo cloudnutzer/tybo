@@ -618,7 +618,7 @@ describe("Logs", () => {
 
 describe("Plattformen", () => {
   test("Linux ohne Xcode-Posten, macOS mit allen", () => {
-    expect(itemsFor("linux").map(i => i.id)).toEqual(["caches", "logs"]);
-    expect(itemsFor("darwin").map(i => i.id)).toEqual(["test-simulatoren", "nicht-verfuegbare-simulatoren", "simulator-laufzeiten", "caches", "logs"]);
+    expect(itemsFor("linux").map(i => i.id)).toEqual(["caches", "logs", "outbox", "jobs", "uploads", "web-uploads", "messages", "scheduled-tasks", "file-scheduled-tasks"]);
+    expect(itemsFor("darwin").map(i => i.id)).toEqual(["test-simulatoren", "nicht-verfuegbare-simulatoren", "simulator-laufzeiten", "caches", "logs", "outbox", "jobs", "uploads", "web-uploads", "messages", "scheduled-tasks", "file-scheduled-tasks"]);
   });
 });

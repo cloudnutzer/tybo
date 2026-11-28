@@ -24,13 +24,15 @@ import { turnInfoCollector } from "../src/lib/turn-collector";
 import { runJsonTurn, type ChatTurnDeps } from "../src/lib/chat-turn";
 import { sessionKeyFor } from "../src/lib/store/message-rules";
 import type { ProcessedIntents } from "../src/lib/memory";
+import { parseMemoryIntents, type MemoryIntent } from "../src/lib/memory/intents";
+import { decideReview } from "../src/lib/intent-gate";
 
 // Issue #122: Destillat, /routine und die Fortsetzung nach einem
 // Rückfrage-Knopf laufen über den Motor der Session. Motoren sind Attrappen
 // (setEngineForTests), die Session-Ablage ist echt (Temp-Datei).
 
 const CHAT = "-100123";
-const EMPTY: ProcessedIntents = { factsAdded: [], goalsAdded: [], goalsCompleted: [], goalsCancelled: [], factsForgotten: [] } as unknown as ProcessedIntents;
+const EMPTY: ProcessedIntents = { factsAdded: [], goalsAdded: [], goalsCompleted: [], goalsCancelled: [], factsRemoved: [] };
 
 interface Call extends EngineRequest {
   engine: EngineId;
@@ -65,6 +67,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  setReviewNotifier(null);
   setEngineForTests();
   setSessionsFileForTests(null);
   setPendingReviewsFileForTests(null);
@@ -87,6 +90,35 @@ function session(engine: EngineId, id: string, extra: Partial<BotSession> = {}):
 }
 
 describe("Destillat über den Motor der Session", () => {
+  for (const auto of [true, false]) {
+    test(`Destillat mit Codezaun wird übernommen (${auto ? "direkt" : "nach Knopfdruck"})`, async () => {
+      process.env.DISTILL_AUTO_APPLY = String(auto);
+      const tags = '```text\n[REMEMBER: Befehl `bun test` prüft Tests]\n[GOAL: Buch schreiben]\n```';
+      const applied: MemoryIntent[][] = [];
+      const proposals: string[] = [];
+      setReviewNotifier(async p => { proposals.push(p.reviewId); });
+      const processIntents = async (text: string) => {
+        applied.push(parseMemoryIntents(text));
+        return { goalsAdded: [], goalsCompleted: [], goalsCancelled: [], factsAdded: [], factsRemoved: [] };
+      };
+      await distillSession(session("claude", "S-Zaun", { foreignSeen: false }), {
+        callAux: async () => ({ text: tags, isError: false }),
+        processIntents,
+        getSettings: () => ({}),
+      });
+      if (auto) expect(proposals).toEqual([]);
+      else {
+        expect(applied).toEqual([]);
+        expect(proposals).toHaveLength(1);
+        expect(await decideReview("ok", proposals[0], { takePendingReview, processIntents })).toMatchObject({ kind: "applied" });
+      }
+      expect(applied).toEqual([[
+        { type: "goal", text: "Buch schreiben" },
+        { type: "fact", text: "Befehl `bun test` prüft Tests" },
+      ]]);
+    });
+  }
+
   test("Codex-Session: Codex-Motor mit deren Session-ID und Modell, kein Aux-Aufruf", async () => {
     setEngineForTests("codex", fakeEngine("codex", () => ({ text: "[REMEMBER: Codex merkt sich das]" })));
     process.env.DISTILL_AUTO_APPLY = "true";

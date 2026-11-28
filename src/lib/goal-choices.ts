@@ -50,6 +50,7 @@ import {
 } from "./choices";
 import { runGoalAction, type GoalActionResult } from "./goal-actions";
 import { GOAL_EXTEND_TURNS, type ActiveGoal, type GoalChange, type GoalTarget } from "./goal-engine";
+import { webConversationOf } from "./channels";
 import { sessionKeyFor } from "./store/message-rules";
 
 export const GOAL_CHOICE_MORE = "more";
@@ -85,11 +86,12 @@ export function goalIdOf(ref: unknown): number | null {
 const TELEGRAM_CHAT = /^(-?\d{1,20}|web)$/;
 
 /**
- * Gespräch der Frage: Chat und Topic des Ziels; null bei allem anderen (Ziele
- * gibt es nur im Direktchat und in Telegram-Topics; ohne Telegram ist der
- * Direktchat "web", der als type "telegram" wie der Telegram-Direktchat läuft)
+ * Gespräch der Frage: Web-Gespräch oder Chat und Topic des Ziels. Der
+ * Direktchat "web" läuft als type "telegram" wie der Telegram-Direktchat.
  */
 export function goalConversation(chatId: string, topicId?: number): ChoiceConversation | null {
+  const conversationId = webConversationOf(chatId);
+  if (conversationId) return topicId === undefined ? { type: "web", conversationId } : null;
   if (!TELEGRAM_CHAT.test(chatId)) return null;
   return Number.isInteger(topicId) ? { type: "telegram", chatId, topicId } : { type: "telegram", chatId };
 }

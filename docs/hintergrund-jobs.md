@@ -245,7 +245,7 @@ ohne Befehlsrechte. Eine Antwort ändert die Werkzeugrechte nicht:
   Werkzeugen ohne Rückfrage. Die Auswahl folgt `engine.codex.mcp`
   (`enabled`, `skip`, `public`), siehe [MCP-Server](erweiterungen.md#mcp-server).
   Eingeschränkte Codex-Jobs bilden diesen Plan nicht und behalten sämtliche
-  Werkzeug-Abschaltungen. Pipeline-Worker bekommen keine Server von tybo.
+  Werkzeug-Abschaltungen.
   Ein Planungsfehler oder eine ungültige MCP-Umgebung lässt den vollen Job
   ohne diese Server starten, mit einer festen Zeile in `watcher.log`.
   Volle Codex-Jobs bekommen außerdem die gekürzte, maskierte Übersicht der
@@ -253,7 +253,7 @@ ohne Befehlsrechte. Eine Antwort ändert die Werkzeugrechte nicht:
   der Projektordner des Jobs und sein `HOME`. Abschalten geht ohne Neustart
   nur in `config/settings.json` mit `engine.codex.claudeNotes: false`, nicht
   über die WebUI. Fehler beim Holen der Notizen lassen den Job ohne Abschnitt
-  starten. Eingeschränkte Jobs und Pipeline-Worker bekommen ihn nicht.
+  starten. Eingeschränkte Jobs bekommen ihn nicht.
   Einzelheiten: [Was Codex an Kontext bekommt](erweiterungen.md#was-codex-an-kontext-bekommt).
   Das ist nur für Aufträge gedacht, die tybo selbst formuliert hat. Inhalte aus
   Mails, Webseiten oder fremden Dateien gehören nie ungeprüft in einen solchen
@@ -432,8 +432,8 @@ Werkzeuggrenze erneut geprüft werden. Die volle Stufe bleibt unverändert.
      Meldung und als `leftovers` in `status.json`. Der Wächter hält dafür alle
      10 Sekunden fest, was unter dem Motor läuft (`ProcessTracker`, `ps -A`), und
      prüft nach dem Ende, was davon noch lebt (gleiche PID und Startzeit).
-     Beendet werden sie nicht, es kann Absicht sein (etwa eine neu gestartete
-     Pipeline).
+     Beendet werden sie nicht, es kann Absicht sein (etwa ein neu gestartetes
+     eigenes Skript).
 4. `job stop` beendet die Prozessgruppe auf dieselbe Weise und meldet
    „Job gestoppt". Der Wächter schweigt danach.
 5. Nach einem Abbruch oder Zeitlimit kann ein geeigneter Claude-Job ausdrücklich
@@ -721,7 +721,7 @@ Automatisierungen für Folgeaufträge und Prüfungen lesen den jeweils aktuellen
 Status. Ein bereits ausgelöster Folge-Job wird durch das
 Fortsetzen eines älteren Jobs nicht zurückgenommen. Die Doppelprüfung findet
 gleiche Titel oder Aufträge, sperrt aber nicht den gesamten Arbeitsbaum für
-verschiedene Jobs. Vor dem Fortsetzen eines älteren Pipeline-Jobs deshalb
+verschiedene Jobs. Vor dem Fortsetzen eines älteren Jobs deshalb
 prüfen, ob dort bereits ein anderer Auftrag arbeitet.
 
 Der reproduzierbare Nachweis `bun --no-env-file scripts/job-resume-proof.ts
@@ -733,6 +733,25 @@ dieselbe Session, ein Bericht mit einer Information aus dem ersten Turn
 und genau eine Abschlussmeldung je Lauf. Er braucht eine bestehende
 CLI-Anmeldung und verbraucht Modellnutzung; er gehört nicht zum automatischen
 Testlauf.
+
+## Aufbewahrung
+
+Die freiwillige Wartung (`tybo dienste wartung`, sonntags 03:15) entfernt
+Job-Ordner in `data/jobs/<ID>/`, deren `endedAt` mehr als 90 Tage zurückliegt.
+Das gilt unabhängig von „Verlauf behalten“, bereits beim ersten echten
+Lauf ohne Rückfrage. Vorher zeigt `tybo wartung --dry-run`, welche Ordner
+betroffen wären. Berichte und Logs in diesen Ordnern gehen endgültig mit.
+
+Gelöscht wird unter `status.lock` und erst bei `phase: ended`, einer
+Abschlussmeldung in `sent` oder `failed` und ohne offene `termination` oder
+`returnDelivery`. Laufende oder wartende Jobs, `data/jobs/start.lock`,
+Ordner ohne lesbaren Status und ein `workDir` außerhalb des Projekts
+bleiben unberührt. Verknüpfungen werden nicht verfolgt.
+
+Der Verlaufseintrag folgt seiner eigenen Frist. Ist eine als Datei
+verschickte Kopie in der Outbox ebenfalls abgelaufen, zeigt die WebUI
+„Datei abgelaufen“ statt Download. Alle Bestände und Ausnahmen stehen in
+[Was liegt wo, wie lange](aufbewahrung.md).
 
 ## Geheimnisse
 
@@ -810,7 +829,7 @@ abgebrochen.
 
 Tests: `tests/jobs-*.test.ts`, mit Attrappen für beide Motoren und ohne Telegram.
 
-Nicht vorgesehen: Rückfragen für die Pipeline oder für Codex und eigene
+Nicht vorgesehen: Rückfragen für Codex-Jobs und Jobs mit eigenem
 Arbeitsordner, eine Übersicht offener Entscheidungen quer über alle Dienste,
 Warteschlange für Job-Starts und Begrenzung paralleler Jobs.
 Eine Obergrenze für parallele Jobs und volle Testläufe ist

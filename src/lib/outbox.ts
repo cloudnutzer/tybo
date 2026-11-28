@@ -65,7 +65,9 @@
  *   Stück (Text oder Datei) mit einer Antwort ok: false und Status 4xx (auch
  *   429) abgelehnt hat. Dann ist sicher, dass dieses Stück nicht ankam.
  *   Netzfehler, Zeitüberschreitung, 5xx und unlesbare Antworten setzen es
- *   nicht: dort ist unklar, ob etwas ankam. Sonst ändert sich nichts.
+ *   nicht. Bei Text belegt error.notSent stattdessen einen fehlgeschlagenen
+ *   Verbindungsaufbau, wenn vorher kein Stück angenommen wurde oder unklar
+ *   blieb (Issue #572). Alle übrigen Netzfehler bleiben unklar.
  * - Telegram geht vor: Scheitert das Festhalten, bleibt der Versand gültig;
  *   ins Log kommt nur, dass es scheiterte, nie Inhalt oder Zugangsdaten.
  *   Festgehaltenes content ist der Text, bei Dateien die caption oder,
@@ -162,6 +164,8 @@ export interface SendAndRecordResult {
     message: string;
     /** Nur bei "send": Telegram hat das gescheiterte Stück sicher abgelehnt (4xx mit ok: false, Issue #292) */
     rejected?: true;
+    /** Nur bei Text: keine Verbindung aufgebaut, kein Stück möglicherweise angekommen (Issue #572) */
+    notSent?: true;
   };
   /** Ablage der Datei, wenn sie kopiert und gesendet wurde */
   file?: OutboxFile & { path: string };
@@ -289,6 +293,7 @@ async function messageIdOf(res: Response): Promise<number | undefined> {
 /** Ausgang eines gescheiterten Telegram-Aufrufs: sicher abgelehnt oder unklar */
 interface SendFailure {
   rejected: boolean;
+  notSent?: boolean;
 }
 
 /** Telegram hat sicher abgelehnt: Status 4xx (auch 429) und eine lesbare Antwort mit ok: false */
@@ -360,6 +365,9 @@ async function sendText(deps: OutboxDeps, target: Target, text: string, options:
     if (delivery.outcome !== "accepted") {
       deps.log(`[outbox] Text-Stück ${piece.index + 1}/${report.total} nicht gesendet (${deliveryReason(delivery)})`);
       failure.rejected = delivery.outcome === "rejected";
+      failure.notSent = delivery.outcome === "unclear" && delivery.notSent === true && piece.index === 0
+        && (!piece.htmlAttempt || piece.htmlAttempt.outcome === "rejected"
+          || (piece.htmlAttempt.outcome === "unclear" && piece.htmlAttempt.notSent === true));
       return false;
     }
     if (delivery.messageId !== undefined) sent.push({ chatId: target.chatId, messageId: delivery.messageId, part: "text", buttons: piece.keyboard });
@@ -537,7 +545,8 @@ export async function sendAndRecord(
   const done = (r: SendAndRecordResult): SendAndRecordResult => (sent.length > 0 ? { ...r, messages: sent } : r);
   const failure: SendFailure = { rejected: false };
   const sendError = (message: string): NonNullable<SendAndRecordResult["error"]> =>
-    failure.rejected ? { kind: "send", message, rejected: true } : { kind: "send", message };
+    failure.rejected ? { kind: "send", message, rejected: true }
+      : { kind: "send", message, ...(failure.notSent ? { notSent: true as const } : {}) };
 
   if (text) {
     if (!(await sendText(deps, target, text, { format, buttons: input.buttons }, sent, failure))) {

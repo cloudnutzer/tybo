@@ -1,3 +1,4 @@
+import { deferMemoryNotices, flushMemoryNotices, type MemoryNotices } from "./memory/notices";
 /**
  * Gemeinsamer Abschluss eines fertigen Turns. Telegram (Issue #339: Text in
  * src/channels/telegram/reply-turn.ts, Medien in
@@ -109,10 +110,10 @@ export interface TurnStages {
   consultations: ConsultRequest[];
   /** Stufe 2: Konsultationen nacheinander, mit run statt deps.invoke, wenn angegeben */
   consult(run?: ConsultRunner): Promise<void>;
-  /** true, wenn settle etwas zu tun hat (Rückfrage oder Fäden) */
+  /** true, wenn settle etwas zu tun hat (Quittung, Rückfrage oder Fäden) */
   settles: boolean;
   /**
-   * Stufe 3: erst die Rückfrage, dann die Fäden. Wirft nie wegen der
+   * Stufe 3: erst Quittungen, dann die Rückfrage und die Fäden. Wirft nie wegen der
    * Rückfrage; ein Fehler der Fäden-Erkennung kommt ohne Rückfrage sofort
    * (synchron), sonst als abgelehntes Promise
    */
@@ -130,8 +131,9 @@ export function createTurnStages(deps: TurnFinishDeps): (turn: FinishedTurn) => 
     const target: IntentTarget = { chatId, topicId, origin: turn.origin ?? "Telegram" };
     if (turn.foreignInput) target.foreignInput = turn.foreignInput;
     if (turn.noTelegram) target.noTelegram = turn.noTelegram;
+    const notices: MemoryNotices = [];
     const intents = async () => {
-      await deps.processIntents(reply, turn.tools, target);
+      await deferMemoryNotices(notices, () => deps.processIntents(reply, turn.tools, target));
       deps.onGoalTurn(sessionKeyFor(chatId, topicId ?? null), agentName, reply);
     };
 
@@ -144,6 +146,7 @@ export function createTurnStages(deps: TurnFinishDeps): (turn: FinishedTurn) => 
       await turn.send(reply);
     }
     if (deps.showBeforeIntents) await intents();
+    else await flushMemoryNotices(notices);
     const consultations = asked.length > 0 && deps.invokeBudget > 0 ? limitConsults(asked, deps.invokeBudget) : [];
     // Mit [INVOKE:] keine Rückfrage: erst antworten die befragten Agenten
     const question = asked.length > 0 ? undefined : turn.question;
@@ -174,23 +177,28 @@ export function createTurnStages(deps: TurnFinishDeps): (turn: FinishedTurn) => 
         if (!runner) return;
         for (const invocation of consultations) await runner(invocation, keep);
       },
-      settles: !!question || !!turn.threads,
+      settles: !!question || !!turn.threads || notices.length > 0,
       settle() {
-        const note = () => {
-          if (turn.threads) deps.noteThreads(chatId, topicId, turn.threads.userText, reply, turn.threads.startedAt);
-        };
-        // Ohne Rückfrage sofort: ein Fehler der Fäden-Erkennung kommt dann direkt beim Aufrufer an
-        if (!question) {
-          note();
-          return Promise.resolve();
-        }
-        // Vor den Fäden: die sehen die offene Rückfrage und legen keinen eigenen an
-        return question.offer().then(note, error => {
-          logError("[Rückfrage] nicht angeboten:", error);
-          if (!deps.skipThreadsAfterFailedOffer) note();
-        });
+        if (notices.length) return flushMemoryNotices(notices).then(settleRest);
+        return settleRest();
       },
     };
+
+    function settleRest(): Promise<void> {
+      const note = () => {
+        if (turn.threads) deps.noteThreads(chatId, topicId, turn.threads.userText, reply, turn.threads.startedAt);
+      };
+      // Ohne Rückfrage sofort: ein Fehler der Fäden-Erkennung kommt dann direkt beim Aufrufer an
+      if (!question) {
+        note();
+        return Promise.resolve();
+      }
+      // Vor den Fäden: die sehen die offene Rückfrage und legen keinen eigenen an
+      return question.offer().then(note, error => {
+        logError("[Rückfrage] nicht angeboten:", error);
+        if (!deps.skipThreadsAfterFailedOffer) note();
+      });
+    }
   };
 }
 

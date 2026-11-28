@@ -3,7 +3,8 @@
  * hinter der Fetch-Attrappe aus supabase-fixture.ts. Sie versteht, was die
  * Gedächtnis-Wege heute schicken: select, eq, ilike (mit `\`-Escape und
  * den Platzhaltern `%`, `_`, `*`), order, limit, Insert mit Rückgabe, Update und
- * Delete je id (auf Wunsch mit den getroffenen Zeilen). Dazu die RPCs der Anbieterkennung und embedding_fact_vectors
+ * Delete je id (auf Wunsch mit den getroffenen Zeilen). Dazu die RPCs der Anbieterkennung, embedding_fact_vectors
+ * und embedding_fact_similarities (Issue #742; ohne Angabe fehlt sie wie in einer Datenbank ohne die Migration)
  * sowie OpenAI-Embeddings (auf Wunsch zurückgehalten), alles zählbar über `requests`.
  */
 import { clearRegistryCache } from "../supabase/functions/_shared/embedding";
@@ -21,6 +22,11 @@ export interface MemoryTableOptions {
   rows?: Row[];
   /** Antwort der RPC embedding_fact_vectors; undefined heißt leere Liste */
   factVectors?: () => Response;
+  /**
+   * Antwort der RPC embedding_fact_similarities (Issue #742), mit dem Suchvektor
+   * der Anfrage; undefined heißt: Die Datenbank kennt die Funktion nicht (PGRST202)
+   */
+  factSimilarities?: (query: number[]) => Response;
   /** Vektor, den die OpenAI-Attrappe für einen Text liefert */
   embed?: (text: string) => number[];
   /** Hält die Antwort der OpenAI-Attrappe zurück, bis das Versprechen erfüllt ist */
@@ -153,6 +159,9 @@ export function useMemoryTable(options: MemoryTableOptions = {}) {
         return json({ state: "festgehalten", provider: body.p_provider, model: body.p_model });
       }
       if (pathname === "/rest/v1/rpc/embedding_fact_vectors") return options.factVectors?.() ?? json([]);
+      if (pathname === "/rest/v1/rpc/embedding_fact_similarities") {
+        return options.factSimilarities?.(JSON.parse(request.body).query_embedding) ?? json({ code: "PGRST202", message: "Could not find the function" }, 404);
+      }
       return undefined;
     },
   });
@@ -166,6 +175,7 @@ export function useMemoryTable(options: MemoryTableOptions = {}) {
     /** Anfragen an einen Embedding-Anbieter */
     embeddingRequests: () => fake.requests.filter(r => r.url.origin === "https://api.openai.com"),
     factVectorRequests: () => ofPath("/rest/v1/rpc/embedding_fact_vectors"),
+    factSimilarityRequests: () => ofPath("/rest/v1/rpc/embedding_fact_similarities"),
     /** Wartet, bis cond() wahr ist (asynchrones Embedding), höchstens eine Sekunde */
     async until(cond: () => boolean): Promise<void> {
       for (let i = 0; i < 100 && !cond(); i++) await Bun.sleep(10);

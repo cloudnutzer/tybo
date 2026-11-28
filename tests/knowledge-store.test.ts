@@ -9,7 +9,7 @@
  * globalThis.fetch. Das SQL selbst prüft tests/knowledge-context-pg.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { addKnowledge, CONTEXT_MAX_ENTRIES, getKnowledgeContext } from "../src/lib/knowledge-base";
+import { addKnowledge, CONTEXT_MAX_ENTRIES, getFollowUpKnowledge, getKnowledgeContext, getKnowledgeSelection } from "../src/lib/knowledge-base";
 import { getStore, resetStore } from "../src/lib/store";
 import { knowledgeTerms, mentions } from "../src/lib/store/knowledge-terms";
 import { supabaseKnowledge } from "../src/lib/store/supabase/knowledge";
@@ -173,6 +173,13 @@ describe("Suchwörter (knowledgeTerms)", () => {
 });
 
 describe("getKnowledgeContext", () => {
+  test("frischer Prompt: Text bleibt gleich, alle gezeigten IDs kommen einmal mit", async () => {
+    const selection = await getKnowledgeSelection("Umzug und Größe?");
+    expect(selection.context).toBe(await getKnowledgeContext("Umzug und Größe?"));
+    expect(selection.knowledgeIds).toEqual(["k-project", "k-pref", "k-size"]);
+    expect(dbCalls().every(call => call.body?.match_threshold === 0.7)).toBe(true);
+  });
+
   test("„Größe“ findet den Eintrag, ohne Embeddings, in genau einem Datenbankaufruf", async () => {
     const context = await getKnowledgeContext("Größe");
     expect(context).toContain("- [reference] Rahmen: Die Größe des Rahmens ist 56 cm.");
@@ -313,6 +320,76 @@ describe("getKnowledgeContext", () => {
   });
 });
 
+describe("Wissensabfrage für Folgenachrichten (#822)", () => {
+  const embedding = { vector: [0.1, 0.2], config: { provider: "openai" as const, model: "text-embedding-3-small" } };
+  const embed = async () => embedding;
+
+  test("ein Embedding, eine RPC: fünf Kandidaten bei 0,5 ohne Vorrang und Suchwörter", async () => {
+    // Auch ein Projekt darf als Bedeutungstreffer erscheinen, ohne Vorrangmarke.
+    semanticRows = [table[1], table[3]];
+    const inputs: string[] = [];
+    const hits = await getFollowUpKnowledge("  Eine passende Frage  ", { embed: async text => { inputs.push(text); return embedding; } });
+    expect(inputs).toEqual(["Eine passende Frage"]);
+    expect(hits.map(hit => [hit.id, hit.match])).toEqual([["k-project", "semantic"], ["k-other", "semantic"]]);
+    expect(dbCalls()).toHaveLength(1);
+    expect(dbCalls()[0].path).toBe("/rest/v1/rpc/knowledge_context");
+    expect(dbCalls()[0].body).toEqual({
+      p_terms: [], p_provider: "openai", p_model: "text-embedding-3-small", query_embedding: [0.1, 0.2],
+      p_per_category: 0, p_per_term: 0, p_matches: 5, match_threshold: 0.5,
+    });
+  });
+
+  test("ohne Bedeutungstreffer kein Text- oder Vorrang-Ersatz", async () => {
+    expect(await getFollowUpKnowledge("Größe Umzug", { embed })).toEqual([]);
+    expect(dbCalls().map(call => call.path)).toEqual(["/rest/v1/rpc/knowledge_context"]);
+  });
+
+  for (const mode of ["missing", "broken"] as const) {
+    test(`RPC ${mode}: keine zusätzlichen Tabellenabfragen, kein Abschnitt`, async () => {
+      rpcMode = mode;
+      expect(await getFollowUpKnowledge("Größe Umzug", { embed })).toEqual([]);
+      expect(dbCalls().map(call => call.path)).toEqual(["/rest/v1/rpc/knowledge_context"]);
+    });
+  }
+
+  test("Rückfall beachtet perTerm 0 auch mit übergebenen Suchwörtern", async () => {
+    rpcMode = "missing";
+    expect(await getStore().knowledge.context({ terms: ["Größe"], embedding, perCategory: 0, perTerm: 0, matches: 5 })).toEqual([]);
+    expect(dbCalls().map(call => call.path)).toEqual(["/rest/v1/rpc/knowledge_context"]);
+  });
+
+  test("leerer Suchtext: weder Embedding noch Datenbankaufruf", async () => {
+    let embedded = 0;
+    for (const message of ["", " \n\t "]) {
+      expect(await getFollowUpKnowledge(message, { embed: async () => { embedded++; return embedding; } })).toEqual([]);
+    }
+    expect(embedded).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
+  test("fehlendes oder gescheitertes Embedding: keine Abfrage", async () => {
+    expect(await getFollowUpKnowledge("Größe", { embed: async () => null })).toEqual([]);
+    expect(await getFollowUpKnowledge("Größe", { embed: async () => { throw new Error("synthetisch"); } })).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  test("ohne Datenbank kein Embedding und kein Abruf", async () => {
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    resetStore();
+    let embedded = 0;
+    expect(await getFollowUpKnowledge("Größe", { embed: async () => { embedded++; return embedding; } })).toEqual([]);
+    expect(embedded).toBe(0);
+    expect(calls).toEqual([]);
+  });
+
+  test("Eingabetext beim Embedding bleibt auf 8000 Zeichen begrenzt", async () => {
+    const inputs: string[] = [];
+    await getFollowUpKnowledge("x".repeat(9000), { embed: async text => { inputs.push(text); return embedding; } });
+    expect(inputs).toEqual(["x".repeat(8000)]);
+  });
+});
+
 describe("addKnowledge", () => {
   test("Upsert über Kategorie und Titel, aktiv, danach Vektor über embed-knowledge", async () => {
     const result = await addKnowledge({ category: "learning", title: "Größe", content: "56 cm", tags: ["rad"], related_project: "Rad" });
@@ -349,7 +426,7 @@ describe("getStore().knowledge: search und recent", () => {
     const hits = await store(async () => ({ vector: [0.5], config: { provider: "openai", model: "text-embedding-3-small" } })).search("Kaffeedruck", 4, "learning");
     expect(hits.map(h => [h.id, h.match])).toEqual([["k-other", "semantic"]]);
     expect(dbCalls().map(c => c.path)).toEqual(["/rest/v1/rpc/match_knowledge_checked"]);
-    expect(dbCalls()[0].body).toMatchObject({ p_provider: "openai", p_model: "text-embedding-3-small", match_count: 4, p_category: "learning" });
+    expect(dbCalls()[0].body).toMatchObject({ p_provider: "openai", p_model: "text-embedding-3-small", match_count: 4, p_category: "learning", match_threshold: 0.7 });
   });
 
   test("keine Treffer nach Bedeutung (Anbieterwechsel, fehlende Vektoren): Text", async () => {
@@ -365,7 +442,7 @@ describe("getStore().knowledge: search und recent", () => {
     expect(c.params.get("status")).toBe("eq.active");
     expect(c.params.get("superseded_by")).toBe("is.null");
     expect(c.params.get("category")).toBe("eq.project");
-    expect(c.params.get("order")).toBe("updated_at.desc");
+    expect(c.params.get("order")).toBe("updated_at.desc,id.asc");
     expect(c.params.get("limit")).toBe("2");
     expect(c.params.getAll("or")).toEqual(["(expires_at.is.null,expires_at.gt.2026-10-17T12:00:00.000Z)"]);
   });
@@ -380,13 +457,16 @@ describe("Archiv und Projektfilter entfernt (E15)", () => {
       "CONTEXT_PER_CATEGORY",
       "CONTEXT_PER_TERM",
       "CONTEXT_TERMS",
+      "FOLLOW_UP_KNOWLEDGE_THRESHOLD",
       "KNOWLEDGE_CATEGORIES",
       "addKnowledge",
+      "getFollowUpKnowledge",
       "getKnowledgeContext",
+      "getKnowledgeSelection",
       "isKnowledgeCategory",
       "knowledgeLine",
     ]);
-    expect(Object.keys(getStore().knowledge).sort()).toEqual(["add", "context", "recent", "search"]);
+    expect(Object.keys(getStore().knowledge).sort()).toEqual(["add", "byId", "context", "deleteById", "recent", "search"]);
   });
 
   test("Schreiben setzt immer aktiv, auch wenn status archived mitkommt (kein Archivieren mehr)", async () => {

@@ -98,6 +98,14 @@ function run(
 }
 
 describe("Auftrag aus einem Anruf als Chat-Turn", () => {
+  test("INVOKE-Beispiel bleibt neben einer echten Konsultation sichtbar", async () => {
+    const example = "```\n[INVOKE:critic|Nur ein Beispiel?]\n```";
+    const r = run({ general: `${example}\n\n[INVOKE:research|Quellen?]`, research: "Hier sind sie." });
+    await r.turn("4711", "Tags erklären", 42);
+    expect(r.claude.map(c => c.agent)).toEqual(["general", "research"]);
+    expect(r.sent.map(m => m.text)).toEqual([example, "Hier sind sie."]);
+  });
+
   test("Antwort im Verlauf, Merk-Tags, /goal, vom Bot des Agenten ins Topic", async () => {
     const r = run({ general: "Folien sind vorbereitet. [REMEMBER: Folien für Freitag]" });
     await r.turn("4711", "Folien für Freitag vorbereiten", 42);

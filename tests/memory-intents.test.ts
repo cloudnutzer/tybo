@@ -97,11 +97,23 @@ describe("parseMemoryIntents", () => {
 
   test("REMIND nur mit Zeit und Text (#322), KNOWLEDGE ohne Stellen nicht (#317)", () => {
     expect(MEMORY_TAG_NAMES).toEqual(["REMEMBER", "GOAL", "DONE", "CANCEL", "FORGET", "KNOWLEDGE", "REMIND"]);
-    expect(parseMemoryIntents("[REMIND: Arzt] [REMIND: | Arzt] [REMIND: morgen | ] [KNOWLEDGE: x]")).toEqual([]);
+    expect(parseMemoryIntents("[REMIND: Arzt] [REMIND: | Arzt] [REMIND: morgen | ] [REMIND:] [KNOWLEDGE: x]")).toEqual([
+      { type: "remind-invalid" }, { type: "remind-invalid" }, { type: "remind-invalid" }, { type: "remind-invalid" },
+    ]);
     expect(parseMemoryIntents("[REMIND: in 2 Minuten | Test | mit Strich] [REMEMBER: a]")).toEqual([
       { type: "fact", text: "a" },
-      { type: "remind", when: "in 2 Minuten", text: "Test | mit Strich" },
+      { type: "remind", when: "in 2 Minuten", text: "Test", recurrence: "mit Strich" },
     ]);
+  });
+
+  test("REMIND: dritte Stelle ist ausschließlich die Regel, weitere Stellen sind fehlgeformt", () => {
+    expect(parseMemoryIntents("[REMIND: Montag 8:00 | Wochenplan | weekly]")).toEqual([
+      { type: "remind", when: "Montag 8:00", text: "Wochenplan", recurrence: "weekly" },
+    ]);
+    expect(parseMemoryIntents("[REMIND: morgen | Test | ]")).toEqual([
+      { type: "remind", when: "morgen", text: "Test", recurrence: "" },
+    ]);
+    expect(parseMemoryIntents("[REMIND: morgen | Test | mit Strich | daily]")).toEqual([{ type: "remind-invalid" }]);
   });
 });
 

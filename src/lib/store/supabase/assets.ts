@@ -32,6 +32,7 @@ import { embedWithConfig, type ConfiguredEmbedding } from "../../embedding";
 import { knowledgeTerms } from "../knowledge-terms";
 import type { AssetStore } from "../ports";
 import type { Asset, AssetUpload } from "../types";
+import { checked, deleteIds, deletionRows, requireClient, StoreDeleteError } from "./deletion";
 import type { ClientSource } from "./messages";
 
 const TABLE = "assets";
@@ -115,6 +116,27 @@ export function supabaseAssets(clientSource: ClientSource, deps: AssetDeps = {})
   };
 
   return {
+    async deleteById(id) {
+      if (!id) throw new StoreDeleteError();
+      const client = requireClient(clientSource());
+      const rows = await deletionRows(() => client.from(TABLE).select("id,storage_path").eq("id", id));
+      if (!rows.length) return false;
+      const path = rows[0].storage_path;
+      if (typeof path !== "string" || !path) throw new StoreDeleteError();
+      const storage = client.storage.from(bucket());
+      // Die Zeile bleibt als Weg zur Datei erhalten, bis deren Löschung bestätigt ist.
+      await checked(() => storage.remove([path]));
+      const slash = path.lastIndexOf("/");
+      const folder = slash < 0 ? "" : path.slice(0, slash);
+      const name = path.slice(slash + 1);
+      for (let offset = 0; ; offset += 100) {
+        const objects = await deletionRows(() => storage.list(folder, { search: name, limit: 100, offset, sortBy: { column: "name", order: "asc" } }));
+        if (objects.some(object => object.name === name)) throw new StoreDeleteError();
+        if (objects.length < 100) break;
+      }
+      await deleteIds(client, TABLE, [id]);
+      return true;
+    },
     async upload(input: AssetUpload): Promise<Asset | null> {
       const client = clientSource();
       if (!client) return null;

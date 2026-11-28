@@ -13,7 +13,8 @@
  * (älteste zuerst), so wie der frühere Datei-Weg sie zeigte.
  *
  * Teiltext-Suchen vergleichen ohne Rücksicht auf Groß- und Kleinschreibung.
- * Vektoren gibt es hier keine (factVectors: null).
+ * Vektoren gibt es hier keine (factVectors: null), also auch keine hier
+ * gerechnete Ähnlichkeit (factSimilarities: „fehlt“).
  *
  * Archivierte Fakten (Issue #520) bleiben in der Liste, mit archivedAt; außer
  * archivedFacts und restoreFact sieht und ändert sie keine Methode.
@@ -21,7 +22,7 @@
  * Einen Text mit Geheimnis speichern addFact und rewriteFact nicht (Issue #524).
  */
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { resolve } from "node:path";
 import { updateJsonState } from "../../json-state";
 import { containsSecret } from "../../memory/secrets";
 import { factTerms, rankFactsByTerms } from "../fact-search";
@@ -67,7 +68,7 @@ type Env = Record<string, string | undefined>;
 
 /** Ort der Ablage aus der Umgebung */
 export function memoryFilePath(env: Env = process.env): string {
-  return env.MEMORY_FILE_PATH || join(env.GO_PROJECT_ROOT || process.cwd(), "memory.json");
+  return resolve(env.GO_PROJECT_ROOT || process.cwd(), env.MEMORY_FILE_PATH || "memory.json");
 }
 
 const emptyMemory = (): StoredMemory => ({ facts: [], goals: [], completedGoals: [] });
@@ -203,10 +204,19 @@ export function fileMemory(path: () => string): MemoryStore {
         ];
       }),
     factVectors: async () => null,
+    factSimilarities: async () => "fehlt",
     matchingFacts: (searchText, limit) =>
       change(memory => memory.facts.filter(fact => isActive(fact) && contains(fact.text, searchText)).slice(0, limit).map(factItem)),
     matchingGoals: (searchText, limit) =>
       change(memory => memory.goals.filter(goal => contains(goal.text, searchText)).slice(0, limit).map(goalItem)),
+    entryById: (type, id) => change(memory => {
+      if (type === "fact") {
+        const fact = memory.facts.find(fact => fact.id === id && isActive(fact));
+        return fact ? factItem(fact) : null;
+      }
+      const goal = memory.goals.find(goal => goal.id === id);
+      return goal ? goalItem(goal) : null;
+    }),
     searchFacts: (query, limit, options = {}) =>
       change(memory => {
         const exclude = new Set(options.excludeIds ?? []);

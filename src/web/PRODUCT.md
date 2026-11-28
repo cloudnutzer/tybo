@@ -59,7 +59,7 @@ Richtungen synchron.
 ## Evidence on Hand
 
 - Die Agenten-Namen und Rollen aus `src/agents/*.ts`
-- Logo nur als Tab-Symbol (`public/favicon.svg`, Zeichen von tybo.ai: Ring mit orangem Punkt); sonst keine Bildwelt, nichts erfinden
+- Logo nur als Tab-Symbol (`public/favicon.svg`, Zeichen von tybo.ai: orange Kachel, links ein Eingabezeichen `>` in Creme, rechts ein kleines t in Fast-Schwarz); sonst keine Bildwelt, nichts erfinden
 
 ## Product Principles
 

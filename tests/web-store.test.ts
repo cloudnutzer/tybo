@@ -147,3 +147,27 @@ test("Nach abgeschnittener Endzeile gehen weder alte noch neue Nachricht verlore
     ["assistant", "neu"],
   ]);
 });
+
+test("Aktivität für Neu-Punkte: nur Antworten und Meldungen, auch nach Neustart", async () => {
+  let now = Date.now();
+  const dir = freshDir();
+  const store = new ConversationStore({ dir, now: () => now });
+  const c = await store.createConversation("general");
+  now += 1000;
+  await store.appendMessage(c.id, { role: "user", text: "Eigene Nachricht" });
+  expect((await store.getConversation(c.id))?.lastActivity).toBeUndefined();
+  now += 1000;
+  const reply = await store.appendMessage(c.id, { role: "assistant", text: "Antwort" });
+  now += 1000;
+  await store.appendMessage(c.id, { role: "user", text: "Noch eine Frage" });
+  const loaded = new ConversationStore({ dir });
+  await loaded.load();
+  expect((await loaded.getConversation(c.id))?.lastActivity).toBe(reply.createdAt);
+  expect((await loaded.getConversation(c.id))?.updatedAt).toBe(new Date(now).toISOString());
+  now += 1000;
+  const notice = await store.appendNoticeOnce(c.id, { role: "assistant", kind: "notice", source: "ziel", text: "Ziel wartet" }, "meldung-1");
+  expect((await store.getConversation(c.id))?.lastActivity).toBe(notice!.createdAt);
+  now += 1000;
+  expect(await store.appendNoticeOnce(c.id, { role: "assistant", kind: "notice", text: "Ziel wartet" }, "meldung-1")).toBeNull();
+  expect((await store.getConversation(c.id))?.lastActivity).toBe(notice!.createdAt);
+});

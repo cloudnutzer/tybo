@@ -91,11 +91,15 @@ describe("docs/sprechen.md, Telefonhörer (Issue #260)", () => {
   });
 
   test("Kosten mit Quelle der Preise, Fehlerbilder, keine Convex-Grenze mehr (Issue #324)", () => {
-    expect(CALL).toContain("platform.claude.com/docs/en/about-claude/pricing, abgerufen\n30.09.2026");
+    expect(CALL).toContain("https://platform.claude.com/docs/en/about-claude/pricing");
+    expect(CALL).toContain("abgerufen 30.09.2026");
+    expect(CALL).toContain("rund 0,008 $ rechnerischer Wert laut Kostenmeldung von Claude Code");
+    expect(CALL).toContain("keine Abbuchung");
     expect(CALL).toContain("elevenlabs.io/pricing/agents, abgerufen 30.09.2026");
     expect(CALL).toContain("**Kein Knopf „Telefonhörer“:**");
     expect(CALL).toContain("**Mikrofon verweigert:**");
-    expect(CALL).toContain("hinter einem eigenen Proxy");
+    expect(CALL).toContain("**Verbindung bricht ab:**");
+    expect(CALL.replace(/\s+/g, " ")).toContain("Ein eigener Reverse-Proxy vor der WebUI ist nicht unterstützt");
     expect(CALL).not.toContain("**Mit Convex**");
   });
 

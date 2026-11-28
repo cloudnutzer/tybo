@@ -88,10 +88,13 @@ describe("web:dev und Demo", () => {
 });
 
 describe("Server und Status-API importieren src/lib nicht", () => {
-  test("status.ts ohne Importe aus src/lib, src/agents oder src/bot", async () => {
+  test("status.ts erlaubt aus src/agents nur names und token-names, kein src/lib oder src/bot", async () => {
     const src = await Bun.file(join(repo, "src", "web", "status.ts")).text();
     const imports = [...src.matchAll(/^import[^;]*from\s+"([^"]+)"/gm)].map(m => m[1]);
-    for (const path of imports) expect(/\.\.\/(lib|agents|bot)/.test(path)).toBe(false);
+    for (const path of imports) {
+      if (path === "../agents/names" || path === "../agents/token-names") continue;
+      expect(/\.\.\/(lib|agents|bot)/.test(path)).toBe(false);
+    }
   });
 
   test("Werkzeug-Vertrag ohne Laufzeit-Abhängigkeiten", async () => {

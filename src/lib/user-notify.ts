@@ -76,10 +76,11 @@ export interface UserDelivery {
   /**
    * "delivered": angekommen, auch nur teilweise (Telegram angenommen, Festhalten
    * gescheitert); "rejected": sicher nicht angekommen (Eingabe abgelehnt oder
-   * Telegram hat ohne angenommene Nachricht abgelehnt); "unclear": Ausnahme,
-   * Netzfehler oder Festhalten gescheitert, es kann trotzdem angekommen sein
+   * Telegram hat ohne angenommene Nachricht abgelehnt); "not-sent": die Outbox
+   * konnte keine Verbindung aufbauen, kein Stück kam an; "unclear": sonstige
+   * Ausnahme, Netzfehler oder Festhalten gescheitert, es kann angekommen sein
    */
-  outcome: "delivered" | "rejected" | "unclear";
+  outcome: "delivered" | "rejected" | "not-sent" | "unclear";
   /** Von Telegram angenommene Nachrichten mit Knöpfen */
   telegram: { chatId: string; messageId: number }[];
 }
@@ -92,6 +93,7 @@ function outcomeOf(result: SendAndRecordResult): UserDelivery["outcome"] {
   if (outboxDelivered(result) || (result.messages?.length ?? 0) > 0) return "delivered";
   const error = result.error;
   if (error?.kind === "invalid" || (error?.kind === "send" && error.rejected)) return "rejected";
+  if (error?.kind === "send" && error.notSent) return "not-sent";
   return "unclear";
 }
 

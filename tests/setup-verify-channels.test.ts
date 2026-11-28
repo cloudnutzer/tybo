@@ -96,8 +96,8 @@ describe("Kanalregel im Prüfbericht", () => {
     }
     expect(old(without)).toBeUndefined();
     expect(old(legacyOnly)?.status).toBe("warn");
-    // Der Bericht kürzt auf 300 Zeichen, der Hinweis auf den Umzug bleibt drin
-    expect(old(legacyOnly)?.detail).toContain("Umzug nach Supabase: tybo setup");
+    // Der Bericht kürzt auf 300 Zeichen, der vollständige Befehl für den nächsten Schritt bleibt drin
+    expect(old(legacyOnly)?.detail).toContain("Einrichtung: tybo setup datenbank");
 
     // mit Supabase: bestanden, mit und ohne CONVEX_URL
     const supabase = await run({ ...WEB, ...DB });

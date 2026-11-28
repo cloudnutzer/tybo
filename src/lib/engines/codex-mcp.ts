@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { optionalCredential } from "../credentials";
 import { projectSecrets } from "../jobs/mask";
+import { projectMcpConfig } from "../mcp/defaults";
 import { CODEX_MCP_NAME_PATTERN, getSettings, type CodexMcpSettings, type CodexSandbox } from "../settings";
 import {
   codexHomeDir,
@@ -91,7 +92,8 @@ type McpReader = (path: string) => string;
 /** Ein Abruf kann gelesene Dateien und geparste JSON-Daten gemeinsam zwischenspeichern. */
 export interface CodexMcpReaders {
   text?: McpReader;
-  json?: (path: string | undefined) => Record<string, unknown> | undefined;
+  /** undefined nur bei fehlender Datei, null bei Lese- oder Formatfehlern. */
+  json?: (path: string | undefined) => Record<string, unknown> | null | undefined;
 }
 const defaultReader: McpReader = path => readFileSync(path, "utf8");
 let readFile: McpReader = defaultReader;
@@ -101,13 +103,13 @@ export function setCodexMcpReaderForTests(reader: McpReader | null): void {
   readFile = reader ?? defaultReader;
 }
 
-function defaultReadJson(path: string | undefined, reader: McpReader = readFile): Record<string, unknown> | undefined {
+function defaultReadJson(path: string | undefined, reader: McpReader = readFile): Record<string, unknown> | null | undefined {
   if (!path) return undefined;
   try {
-    return record(JSON.parse(reader(path)));
-  } catch {
+    return record(JSON.parse(reader(path))) ?? null;
+  } catch (error) {
     // Auch Parserfehler können Dateiinhalte enthalten: hier nie loggen.
-    return undefined;
+    return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? undefined : null;
   }
 }
 
@@ -136,7 +138,8 @@ export function readCodexMcpSources(paths: CodexMcpPaths, readers: CodexMcpReade
       }
     }
   };
-  take("tybo", readJson(paths.projectFile)?.servers);
+  // Die Claude-Bestandsaufnahme setzt projectFile leer und nutzt keine tybo-Quelle.
+  if (paths.projectFile) take("tybo", projectMcpConfig(readJson(paths.projectFile))?.servers);
   const extra = readJson(paths.extraFile);
   take("extra", record(extra?.servers) ?? extra?.mcpServers);
   take("claude-project", project?.mcpServers);

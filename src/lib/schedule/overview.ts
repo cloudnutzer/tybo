@@ -3,8 +3,9 @@
  * /erinnerungen (alle Kanäle) und die Liste in der WebUI.
  *
  * Offen ist ein Eintrag der Art "reminder" mit Status pending (wartet) oder
- * running (wird gerade zugestellt). Erledigte, fehlgeschlagene und
- * abgesagte stehen nicht in der Liste; die Absage nennt ihren Zustand.
+ * running (wird gerade zugestellt), außer den eigenen Nachmeldungen.
+ * Unbestätigte Zustellungen und fehlgeschlagene Einträge stehen in einem
+ * eigenen Abschnitt, höchstens fünf mit neuem Stand aus sieben Tagen.
  * Die Liste umfasst alle Gespräche, wie /faeden; abgesagt werden kann aus
  * jedem Gespräch, weil die Kennung den Eintrag eindeutig nennt.
  *
@@ -25,9 +26,12 @@ import { effectiveTimeZone } from "../when";
 import type { ScheduledTask, ScheduleStore } from "./contract";
 import { shortStamp } from "./planner";
 import { webOnlyChatOf } from "./remind";
+import { deliveryNoticeId, isDeliveryNotice, PLANNER_ERRORS } from "./delivery-notice";
 
 /** So viele Zeichen der ID zeigt die Liste */
 export const REMINDER_REF_LENGTH = 8;
+export const UNCONFIRMED_LIMIT = 5;
+export const UNCONFIRMED_AGE_MS = 7 * 24 * 60 * 60_000;
 
 export const REMINDERS_TEXT = {
   none: "Keine offenen Erinnerungen.",
@@ -51,6 +55,8 @@ export const REMINDERS_TEXT = {
   webOnly: "nur WebUI",
   sendingState: "wird gerade zugestellt",
   overdue: "überfällig",
+  unconfirmed: "Unbestätigte Zustellungen",
+  unconfirmedHint: "Höchstens 5 Einträge mit neuem Stand in den letzten 7 Tagen. Eine Nachmeldung bestätigt nicht die ursprüngliche Zustellung.",
 } as const;
 
 /** Kennung eines Eintrags für Liste und Absage */
@@ -61,7 +67,33 @@ export function reminderRef(id: string): string {
 /** Offene Erinnerungen aller Gespräche, nach Fälligkeit; null, wenn die Ablage nicht lesbar ist */
 export async function listOpenReminders(store: ScheduleStore): Promise<ScheduledTask[] | null> {
   const tasks = await store.listAll({ status: ["pending", "running"] });
-  return tasks && tasks.filter(t => t.kind === "reminder");
+  return tasks && tasks.filter(t => t.kind === "reminder" && !isDeliveryNotice(t));
+}
+
+export async function listUnconfirmedReminders(store: ScheduleStore, now: number): Promise<ScheduledTask[] | null> {
+  // Ein Vorfall kann als Original und Nachmeldung vorkommen. Höchstens zwei
+  // Zeilen je Vorfall lesen, dann zusammenführen, ohne die Historie zu laden.
+  const tasks = await store.recentUnconfirmed(new Date(now - UNCONFIRMED_AGE_MS), 2 * UNCONFIRMED_LIMIT);
+  if (!tasks) return null;
+  const notices = new Set(tasks.filter(isDeliveryNotice).map(t => t.id));
+  return tasks.filter(t => isDeliveryNotice(t) || !notices.has(deliveryNoticeId(t))).slice(0, UNCONFIRMED_LIMIT);
+}
+
+/** Der eigene Ausgang der Nachmeldung bestätigt nie die ursprüngliche Erinnerung. */
+export function unconfirmedState(task: ScheduledTask): string {
+  if (!isDeliveryNotice(task)) return task.status === "failed"
+    ? "Nach drei Ablehnungen nicht zugestellt. Es gibt keinen weiteren Versuch."
+    : "Zustellung unklar. Die Erinnerung wird nicht wiederholt.";
+  if (task.status === "pending") return "Nachmeldung wartet auf Zustellung.";
+  if (task.status === "running") return "Nachmeldung wird gerade zugestellt.";
+  if (task.status === "failed") return "Nachmeldung nach drei Ablehnungen nicht zugestellt.";
+  if (task.lastError?.includes(PLANNER_ERRORS.unclear) || task.lastError?.includes(PLANNER_ERRORS.orphaned)) return "Auch die Nachmeldung blieb unbestätigt. Keine weitere Wiederholung.";
+  return "Nachmeldung zugestellt; ursprüngliche Zustellung bleibt unbestätigt.";
+}
+
+export function unconfirmedView(task: ScheduledTask, o: ViewOptions) {
+  return { id: task.id, text: task.text, place: reminderPlace(task, o.topicNames), lastError: task.lastError,
+    reportedAt: task.updatedAt, reportedText: shortStamp(Date.parse(task.updatedAt), effectiveTimeZone(o.timeZone)), stateText: unconfirmedState(task) };
 }
 
 const WEEKDAYS = ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"];
@@ -139,8 +171,7 @@ export function reminderView(task: ScheduledTask, o: ViewOptions): ReminderView 
 }
 
 /** Text für /erinnerungen: je Eintrag Zeit und Text, darunter Kennung, Ort, Wiederholung, Zustand */
-export function formatReminderList(tasks: ScheduledTask[], o: ViewOptions): string {
-  if (tasks.length === 0) return REMINDERS_TEXT.none;
+export function formatReminderList(tasks: ScheduledTask[], o: ViewOptions, unconfirmed: ScheduledTask[] = []): string {
   const blocks = tasks.map(task => {
     const v = reminderView(task, o);
     const meta = [
@@ -151,7 +182,13 @@ export function formatReminderList(tasks: ScheduledTask[], o: ViewOptions): stri
     ];
     return `• ${v.dueText} · ${v.text}\n   ${meta.join(" · ")}`;
   });
-  return `${REMINDERS_TEXT.heading(tasks.length)}\n\n${blocks.join("\n\n")}\n\n${REMINDERS_TEXT.cancelHint}`;
+  const open = tasks.length ? `${REMINDERS_TEXT.heading(tasks.length)}\n\n${blocks.join("\n\n")}\n\n${REMINDERS_TEXT.cancelHint}` : REMINDERS_TEXT.none;
+  if (!unconfirmed.length) return open;
+  const recent = unconfirmed.map(task => {
+    const v = unconfirmedView(task, o);
+    return `• ${v.text}\n   ${v.place} · Stand ${v.reportedText}\n   ${v.stateText}`;
+  });
+  return `${open}\n\n${REMINDERS_TEXT.unconfirmed}:\n${REMINDERS_TEXT.unconfirmedHint}\n\n${recent.join("\n\n")}`;
 }
 
 /** Kennung, wie sie getippt werden darf: Hex und Bindestriche, ab 4 Zeichen, optional mit # */
@@ -179,7 +216,7 @@ export async function cancelReminder(store: ScheduleStore, ref: string, o: { exa
   const key = ref.toLowerCase();
   const found = await store.listAll({ idPrefix: key });
   if (!found) return { status: "unreadable" };
-  const all = found.filter(t => t.kind === "reminder" && (o.exact ? t.id.toLowerCase() === key : t.id.toLowerCase().startsWith(key)));
+  const all = found.filter(t => t.kind === "reminder" && !isDeliveryNotice(t) && (o.exact ? t.id.toLowerCase() === key : t.id.toLowerCase().startsWith(key)));
   if (all.length === 0) return { status: "unknown" };
   const open = all.filter(t => t.status === "pending" || t.status === "running");
   const hit = all.length === 1 ? all[0] : open.length === 1 ? open[0] : null;

@@ -18,10 +18,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileScheduleStore } from "../src/lib/schedule/file";
+import { deliveryNoticeId, isDeliveryNotice } from "../src/lib/schedule/delivery-notice";
 import {
   createReminderPlanner,
   LEASE_MS,
   MAX_SEND_ATTEMPTS,
+  NOT_SENT_RETRY_MS,
+  PLANNER_INTERVAL_MS,
   PLANNER_CLAIM_WARNING,
   PLANNER_ERRORS,
   PLANNER_STOP_GRACE_MS,
@@ -205,6 +208,11 @@ for (const adapter of ADAPTERS) {
       expect(sent).toHaveLength(1);
       expect(await store.byId(task.id)).toMatchObject({ status: "done", lastError: PLANNER_ERRORS.orphaned, leaseOwner: null, sendStartedAt: null });
       expect(logs.some(l => l.includes(task.id) && l.includes("nicht wiederholt"))).toBe(true);
+      advance(PLANNER_INTERVAL_MS);
+      await Promise.all([fresh.tick(), planner("zweiter").tick()]);
+      await fresh.tick();
+      expect(sent.map(s => s.id).sort()).toEqual([task.id, deliveryNoticeId(task)].sort());
+      expect(sent[1].text).toContain("Die Erinnerung von 11:59 kam möglicherweise nicht an: Zahnarzt anrufen");
     });
 
     test("Absturz nach dem Versand, vor dem Abschluss: nicht neu gesendet", async () => {
@@ -252,8 +260,9 @@ for (const adapter of ADAPTERS) {
       const thrown = await add({ text: "b", dueAt: at(-2 * MIN) });
       let calls = 0;
       const p = planner("a", {
-        send: async task => {
+        send: async (task, text) => {
           calls++;
+          sent.push({ id: task.id, text, owner: "a" });
           if (task.id === thrown.id) throw new Error("Netz weg");
           return "unclear";
         },
@@ -262,6 +271,131 @@ for (const adapter of ADAPTERS) {
       await p.tick();
       expect(calls).toBe(2);
       for (const t of [unclear, thrown]) expect(await store.byId(t.id)).toMatchObject({ status: "done", lastError: PLANNER_ERRORS.unclear });
+      advance(PLANNER_INTERVAL_MS);
+      await p.tick();
+      advance(10 * MIN);
+      await p.tick();
+      expect(calls).toBe(4);
+      expect(sent.filter(s => s.text.startsWith("⏰ Erinnerung:"))).toHaveLength(2);
+      expect(sent.filter(s => s.text.startsWith("Die Erinnerung von"))).toHaveLength(2);
+      expect(await store.list()).toHaveLength(4);
+    });
+
+    test.each([null, "daily 12:00"])("fünf Durchläufe ohne Verbindung, dann einmal verspätet zugestellt, Serie %s", async recurrence => {
+      const task = await add({ dueAt: at(0), recurrence });
+      let offline = true;
+      let calls = 0;
+      const p = planner("a", { send: async (t, text) => {
+        calls++;
+        if (offline) return "not-sent";
+        sent.push({ id: t.id, text, owner: "a" });
+        return "delivered";
+      } });
+      for (let i = 0; i < 5; i++) {
+        expect(await p.tick()).toMatchObject({ retry: 1, failed: 0 });
+        expect(await store.byId(task.id)).toMatchObject({ status: "pending", attempts: 0, lastError: PLANNER_ERRORS.notSent, dueAt: task.dueAt });
+        await p.tick();
+        expect(calls).toBe(i + 1);
+        advance(NOT_SENT_RETRY_MS);
+      }
+      offline = false;
+      await p.tick();
+      await p.tick();
+      expect(sent).toHaveLength(1);
+      expect(sent[0].text).toContain("verspätet, fällig war 18.10. 12:00");
+      expect(await store.byId(task.id)).toMatchObject({ status: recurrence ? "pending" : "done", lastError: null });
+      expect(await store.list()).toHaveLength(1);
+    });
+
+    test("zehn Verbindungsversuche in der Wartezeit verdrängen keine neue Erinnerung", async () => {
+      for (let i = 0; i < 10; i++) await add({ text: `wartet ${i}`, dueAt: at(-MIN - i) });
+      const fresh = await add({ text: "neues Ziel", dueAt: at(0) });
+      const p = planner("a", { send: async (t, text) => {
+        if (t.id !== fresh.id) return "not-sent";
+        sent.push({ id: t.id, text, owner: "a" });
+        return "delivered";
+      } });
+      expect(await p.tick()).toMatchObject({ retry: 10, sent: 0 });
+      advance(PLANNER_INTERVAL_MS);
+      expect(await p.tick()).toMatchObject({ retry: 0, sent: 1 });
+      expect(sent.map(t => t.id)).toEqual([fresh.id]);
+      expect((await store.list({ status: ["pending"] })).length).toBe(10);
+    });
+
+    test.each(["null", "throw"])("sicher nicht gesendet, aber Abschluss scheitert (%s): im Prozess freigegeben und nachgeholt", async failure => {
+      const task = await add();
+      let writes = 0;
+      let attempts = 0;
+      const dying: ScheduleStore = { ...store, updateIf: async (id, condition, changes) => {
+        if (changes.status === "pending" && writes++ === 0) {
+          if (failure === "throw") throw new Error("Ablage offline");
+          return null;
+        }
+        return store.updateIf(id, condition, changes);
+      } };
+      const p = planner("a", { store: () => dying, send: async (t, text) => {
+        if (++attempts === 1) return "not-sent";
+        sent.push({ id: t.id, text, owner: "a" });
+        return "delivered";
+      } });
+      await p.tick();
+      expect(await store.byId(task.id)).toMatchObject({ status: "running", attempts: 1 });
+      advance(LEASE_MS + 1);
+      expect(await p.tick()).toMatchObject({ resumed: 1, recovered: 0 });
+      expect(await store.byId(task.id)).toMatchObject({ status: "pending", attempts: 0 });
+      advance(NOT_SENT_RETRY_MS);
+      await p.tick();
+      expect(sent).toHaveLength(1);
+      expect(sent[0].id).toBe(task.id);
+      expect(await store.list()).toHaveLength(1);
+    });
+
+    test("Serie behält den alten Termin in der Nachmeldung, auch nach erfolgreichem Folgetermin und Neustart", async () => {
+      const task = await add({ recurrence: "daily 12:00", dueAt: at(0) });
+      await planner("a", { send: async () => "unclear" }).tick();
+      expect(await store.byId(task.id)).toMatchObject({ status: "pending", dueAt: "2026-10-19T10:00:00.000Z", lastError: PLANNER_ERRORS.unclear });
+      const notice = (await store.byId(deliveryNoticeId(task)))!;
+      expect(isDeliveryNotice(notice)).toBe(true);
+      expect(notice.text).toContain("von 12:00");
+      expect(notice.text).toContain("18.10.2026");
+      advance(24 * 60 * MIN);
+      await planner("neustart").tick();
+      expect(sent).toHaveLength(2);
+      expect(await store.byId(task.id)).toMatchObject({ dueAt: "2026-10-20T10:00:00.000Z", lastError: null });
+      expect(await store.byId(notice.id)).toMatchObject({ status: "done", text: notice.text, lastError: notice.lastError });
+    });
+
+    test("Nachmeldung: ohne Verbindung wartet sie; unklar beendet sie ohne Kette", async () => {
+      const task = await add();
+      let outcome: SendOutcome = "unclear";
+      const p = planner("a", { send: async (t, text) => { sent.push({ id: t.id, text, owner: "a" }); return outcome; } });
+      await p.tick();
+      advance(PLANNER_INTERVAL_MS);
+      outcome = "not-sent";
+      await p.tick();
+      expect(await store.byId(deliveryNoticeId(task))).toMatchObject({ status: "pending", attempts: 0 });
+      advance(NOT_SENT_RETRY_MS);
+      outcome = "unclear";
+      await p.tick();
+      advance(NOT_SENT_RETRY_MS);
+      await p.tick();
+      expect(sent.filter(s => s.id === task.id)).toHaveLength(1);
+      expect(sent.filter(s => s.id !== task.id)).toHaveLength(2);
+      expect(await store.list()).toHaveLength(2);
+      expect(await store.byId(deliveryNoticeId(task))).toMatchObject({ status: "done" });
+    });
+
+    test("Nachmeldung nicht speicherbar: Original bleibt übernommen, spätere Bergung legt genau eine an", async () => {
+      const task = await add();
+      const broken = { ...store, addOnce: async () => "failed" as const };
+      await planner("a", { store: () => broken, send: async () => "unclear" }).tick();
+      expect(await store.byId(task.id)).toMatchObject({ status: "running" });
+      advance(LEASE_MS + 1);
+      await Promise.all([planner("b").tick(), planner("c").tick()]);
+      expect(await store.list()).toHaveLength(2);
+      advance(PLANNER_INTERVAL_MS);
+      await Promise.all([planner("b").tick(), planner("c").tick()]);
+      expect(sent.map(s => s.id)).toEqual([deliveryNoticeId(task)]);
     });
 
     test("Serie: nach der Zustellung pending mit dem nächsten Termin, Verpasstes nicht nachgeholt", async () => {
@@ -337,6 +471,11 @@ for (const adapter of ADAPTERS) {
       expect(sent.length).toBe(1);
       expect((await store.byId(task.id))?.lastError).toBe(PLANNER_ERRORS.orphaned);
       expect(logs.some(l => l.includes("nichts überschrieben"))).toBe(true);
+      advance(PLANNER_INTERVAL_MS);
+      await Promise.all([a.tick(), b.tick()]);
+      expect(sent.filter(s => s.id === task.id)).toHaveLength(1);
+      expect(sent.filter(s => s.id === deliveryNoticeId(task))).toHaveLength(1);
+      expect(await store.list()).toHaveLength(2);
     });
 
     test("Beenden während des Versands: wartet auf den Abschluss, höchstens die Frist", async () => {

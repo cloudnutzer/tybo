@@ -321,11 +321,14 @@ Ausgabelatenz des Geräts (am Mac rund 0,04 Sekunden).
   `ELEVENLABS_API_KEY`, siehe „Stimme von ElevenLabs“ unten).
 - **Ein Modellweg** für das Gehirn im Gespräch, Standard
   `claude:claude-sonnet-5-5`:
-  - API-Schlüssel `VOICE_ANTHROPIC_API_KEY`: gleichmäßig, kostet pro Turn.
-  - Claude-Abo über Claude Code (offene Sitzung, `--safe-mode`): keine
-    Zusatzkosten außer dem Agent-SDK-Guthaben des Abos, einzelne Antworten
-    langsamer. Steht `ANTHROPIC_API_KEY` in der `.env`, läuft auch die CLI
-    über die API und kostet nach Verbrauch.
+  - API-Schlüssel `VOICE_ANTHROPIC_API_KEY`: gleichmäßig, Abrechnung nach
+    Verbrauch ([API-Preise](https://platform.claude.com/docs/en/about-claude/pricing),
+    geprüft 21.11.2026).
+  - Claude-Abo über Claude Code (offene Sitzung, `--safe-mode`): zählt gegen
+    die [Limits des Abos](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+    (geprüft 21.11.2026), einzelne Antworten langsamer. Mit
+    `CLAUDE_AUTH=apiKey` oder ohne `CLAUDE_AUTH` bei gesetztem
+    `ANTHROPIC_API_KEY` läuft auch die CLI über die API und kostet nach Verbrauch.
   - OpenRouter (`OPENROUTER_API_KEY`) oder Ollama auf diesem Rechner.
   Ohne bereiten Weg gibt es keinen Knopf, und es bleibt beim Sprechmodus.
 - **HTTPS fürs Handy:** Das Mikrofon gibt der Browser nur in einem sicheren
@@ -437,8 +440,8 @@ und ordnet ein: bis 2 Sekunden „flüssig“, bis 4 Sekunden „geht“, darüb
 
 ### Kosten je Weg
 
-Belegte Preise (platform.claude.com/docs/en/about-claude/pricing, abgerufen
-30.09.2026): Sonnet 5.5 kostet 2 $ pro Million Eingabe-Token, 10 $ Ausgabe,
+Historischer Preisstand ([Anthropic-Preisliste](https://platform.claude.com/docs/en/about-claude/pricing),
+abgerufen 30.09.2026): Sonnet 5.5 mit 2 $ pro Million Eingabe-Token, 10 $ Ausgabe,
 0,20 $ Cache-Lesen. Ein Turn hatte in der Messung rund 7.100 Eingabe- und
 226 Ausgabe-Token.
 
@@ -446,9 +449,15 @@ Belegte Preise (platform.claude.com/docs/en/about-claude/pricing, abgerufen
 | --- | --- | --- |
 | API, ohne Zwischenspeicher | 0,0165 $ | 0,03 bis 0,07 $ |
 | API, mit Zwischenspeicher | rund 0,004 $ | 0,01 bis 0,02 $ |
-| Abo (Claude Code) | rund 0,008 $ Guthaben | 0,02 bis 0,03 $ Guthaben, zählt gegen das monatliche Agent-SDK-Guthaben |
+| Abo (Claude Code) | rund 0,008 $ rechnerischer Wert laut Kostenmeldung von Claude Code (Messung 30.09.2026), keine Abbuchung | zählt gegen die Limits des Abos, siehe Quelle unten |
 | OpenRouter | 0,0004 bis 0,0186 $ je nach Modell (laut `usage.cost`) | |
 | Ollama | nichts außer Strom | |
+
+Bei Abo-Anmeldung nutzt `claude -p` die Limits des Abos. Die Dollarwerte von
+Claude Code sind rechnerische Kostenmeldungen, kein verfügbares Dollarbudget.
+Quelle: [Anthropic zur Abo-Anmeldung](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan),
+geprüft 21.11.2026. Für Aufrufe mit API-Schlüssel gilt die oben verlinkte
+Preisliste; die historischen Beträge sind keine aktuellen Preiszusagen.
 
 Zum Vergleich ElevenLabs: 0,08 $ pro Zusatzminute
 (elevenlabs.io/pricing/agents, abgerufen 30.09.2026) plus dieselben
@@ -548,11 +557,13 @@ und Füllwörter erscheinen nicht. Beim Auflegen steht eine Meldung
 - **Mikrofon verweigert:** In den Website-Einstellungen des Browsers das
   Mikrofon für die tybo-Adresse erlauben; auf dem iPhone in der installierten
   App beim nächsten Antippen erlauben (siehe [handy-app.md](handy-app.md)).
-- **Verbindung bricht ab, besonders hinter einem eigenen Proxy:** Der
-  Telefonhörer nutzt einen WebSocket (`/api/call`). Ein Proxy oder Tunnel muss
-  `Upgrade`-Anfragen durchlassen und darf die Verbindung nicht nach wenigen
-  Sekunden ohne Daten trennen; tybo sendet alle 25 Sekunden ein Ping.
-  Tailscale und Cloudflare Tunnel können das von sich aus.
+- **Verbindung bricht ab:** Der Telefonhörer nutzt einen WebSocket
+  (`/api/call`); tybo sendet alle 25 Sekunden ein Ping. Tailscale Serve und
+  Cloudflare Tunnel mit Cloudflare Access lassen diese Verbindung ohne
+  weitere Einstellung durch. Ein eigener Reverse-Proxy vor der WebUI ist
+  nicht unterstützt; Host und Origin nicht umschreiben. Gründe und die
+  unterstützten Wege stehen unter
+  [Zugang von unterwegs](webui/fernzugang.md#eigener-reverse-proxy-nicht-unterstützt).
 - **Antworten kommen spät:** Die Probe zeigt, welcher Weg auf deinem Gerät wie
   schnell ist. Im Abo helfen kurze Fragen; OpenRouter nur mit wenig
   Vordenken; Ollama bleibt zäh.

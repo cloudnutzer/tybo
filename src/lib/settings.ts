@@ -165,6 +165,8 @@ export const CALL_CLAUDE_VIA = ["api", "cli"] as const;
 export const CONVERSATION_KEY_PATTERN = /^(topic:-?\d{1,20}:\d{1,12}|group:-\d{1,20}|dm:(?:-?\d{1,20}|web)|web:[A-Za-z0-9-]{1,64})$/;
 
 export const settingsSchema = z.object({
+  // Aufbewahrung (Issue #579): nur die Wartung löscht, ohne Wahl unbegrenzt.
+  retention: z.object({ history: z.enum(["unlimited", "365d", "90d"]).optional() }).strict().optional(),
   defaults: modelAndEffort.optional(),
   // Schluessel: jede gueltige Kennung (Issue #49). Welche Agenten aktiv sind,
   // prueft die WebUI beim Aendern (applySettingsPatch); Eintraege zu
@@ -186,6 +188,7 @@ export const settingsSchema = z.object({
     .optional(),
   fallback: z
     .object({
+      k3: z.boolean().optional(),
       openrouterModel: modelName.optional(),
       ollamaModel: modelName.optional(),
       offlineOnly: z.boolean().optional(),

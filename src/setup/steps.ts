@@ -137,6 +137,13 @@ export async function existingFieldValues(step: SetupStep, ctx: SetupContext): P
     const path = setupPath(out);
     if (path) out.DB_BACKEND = path;
   }
+  // Ja/Nein braucht aufgelöste Wahrheitswerte: Session-Modus statt resume/off,
+  // K3 mit Dateivorrang und der exakten .env-Regel (nur false schaltet ab).
+  if (step.id === "modelle") {
+    for (const name of ["SESSION_MODE", "FALLBACK_K3"]) {
+      if (elsewhere[name] !== undefined) out[name] = elsewhere[name];
+    }
+  }
   // Semantische Suche: Sichtbarkeit und Plan hängen am Weg der Datenbank (Issue #166)
   if (step.id === "suche") Object.assign(out, await searchPathValues(ctx));
   // Zugang vom Handy: eingerichteter Weg als Vorauswahl, Wechsel nur mit Bestätigung (Issue #231)

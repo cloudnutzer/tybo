@@ -1,5 +1,5 @@
 /**
- * Rückfrage bei mehrdeutigen Merk-Tags (Issue #316, Entscheidung 0017):
+ * Rückfrage bei mehrdeutigen Merk-Tags und Befehlen (Issues #316, #578, Entscheidung 0017):
  * treffen DONE, CANCEL oder FORGET mehrere Einträge, fragt tybo über das
  * Rückfragen-Register (Art "memory") nach, welcher gemeint ist. Vorher
  * ändert sich nichts.
@@ -21,7 +21,8 @@
  * Ergebnis (createMemoryChoices): der Handler läuft nur im Gewinnerprozess
  * von decideChoice (also genau einmal) und meldet im Gespräch der Frage.
  * Ins Log kommen nur IDs der Rückfrage, keine Merk-Inhalte. Fragetext und Knöpfe
- * zeigen Geheimnisse maskiert (Issue #524).
+ * zeigen Geheimnisse maskiert (Issue #524). Die Bestätigung liest den Text vor
+ * der Änderung per ID, maskiert und kürzt ihn wie die direkte Befehlsantwort.
  */
 import {
   createChoice as realCreateChoice,
@@ -37,7 +38,8 @@ import type { SendAndRecordInput, SendAndRecordResult } from "../outbox";
 import type { PostWeb } from "../review-choices";
 import type { MemoryItem } from "../store/types";
 import { maskSecrets } from "./secrets";
-import { applyToEntry, type AmbiguousMatch, type IntentConversation, type MemoryAsker, type MemoryFailureNotice, type SearchAction } from "./service";
+import { memoryChangeText } from "./format";
+import { applyToEntryWithContent, type AmbiguousMatch, type IntentConversation, type MemoryAsker, type MemoryFailureNotice, type SearchAction } from "./service";
 
 /** source der Fragen und Meldungen, wie CHOICE_SOURCES.memory */
 export const MEMORY_SOURCE = "gedaechtnis";
@@ -60,9 +62,9 @@ export const MEMORY_CHOICE_TEXT = {
   untouched: "Nichts ist geändert, bis du wählst.",
   none: "Keins davon",
   applied: {
-    done: (label: string) => `✅ Erledigt: ${label}`,
-    cancel: (label: string) => `🗑️ Gestrichen: ${label}`,
-    forget: (label: string) => `🧹 Vergessen: ${label}`,
+    done: (content: string) => memoryChangeText("done", content),
+    cancel: (content: string) => memoryChangeText("cancel", content),
+    forget: (content: string) => memoryChangeText("forget", content),
   },
   nothing: "Nichts geändert.",
   gone: "Den Eintrag gibt es nicht mehr, nichts geändert.",
@@ -186,8 +188,8 @@ export interface MemoryChoicesDeps {
   postWeb?: PostWeb;
   /** Direktchat für die Kopie bei reinen Web-Gesprächen, nur mit Telegram */
   dmChatId(): string | undefined;
-  /** Standard applyToEntry aus dem Dienst */
-  apply?(action: SearchAction, id: string): Promise<boolean>;
+  /** Standard applyToEntryWithContent aus dem Dienst: getroffener Eintrag oder null, wenn inzwischen weg. */
+  apply?(action: SearchAction, id: string): Promise<MemoryItem | null>;
   log?: Log;
 }
 
@@ -203,12 +205,12 @@ function idsOf(ref: string | undefined): string[] | null {
 
 /**
  * Handler der Art "memory" (onChoiceDecided) samt Meldung des Ergebnisses;
- * failureNotice sagt auf demselben Weg, dass ein Ziel nicht gespeichert wurde
- * (Issue #518, setMemoryFailureNotice)
+ * failureNotice meldet auf demselben Weg gescheiterte Merk-Tags
+ * (Issues #518 und #571, setMemoryFailureNotice)
  */
 export function createMemoryChoices(deps: MemoryChoicesDeps): { handler: ChoiceHandler; failureNotice: MemoryFailureNotice } {
   const log = deps.log ?? defaultLog;
-  const apply = deps.apply ?? applyToEntry;
+  const apply = deps.apply ?? applyToEntryWithContent;
 
   async function record(input: SendAndRecordInput, choiceId: string): Promise<void> {
     try {
@@ -256,7 +258,7 @@ export function createMemoryChoices(deps: MemoryChoicesDeps): { handler: ChoiceH
     const position = ENTRY_KEY.exec(key);
     const id = position ? ids[Number(position[1])] : undefined;
     if (!id) throw new Error("Auswahl ohne Eintrag");
-    let changed: boolean;
+    let changed: MemoryItem | null;
     try {
       changed = await apply(action, id);
     } catch (e) {
@@ -264,9 +266,8 @@ export function createMemoryChoices(deps: MemoryChoicesDeps): { handler: ChoiceH
       throw e;
     }
     log(`[Gedächtnis] Rückfrage ${choice.id}: ${action} ${key} (${choice.result?.via ?? "-"}), ${changed ? "geändert" : "Eintrag fehlt"}`);
-    const label = choice.options.find(o => o.key === key)?.label ?? key;
-    await say(choice, changed ? MEMORY_CHOICE_TEXT.applied[action](label) : MEMORY_CHOICE_TEXT.gone);
+    await say(choice, changed ? MEMORY_CHOICE_TEXT.applied[action](changed.content) : MEMORY_CHOICE_TEXT.gone);
   };
 
-  return { handler, failureNotice: (where, text) => sayIn(where, text, "gescheitertes Ziel") };
+  return { handler, failureNotice: (where, text) => sayIn(where, text, "gescheiterte Merk-Tags") };
 }

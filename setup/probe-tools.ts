@@ -349,7 +349,7 @@ async function probeFallback(
       timeoutMs: 120_000,
       maxTokens: 800,
       maxRounds: 3,
-    }, { ...loop.realToolLoopDeps, callTool }).then((text) => text ?? "")
+    }, { ...loop.realToolLoopDeps, callTool }).then((result) => result.text ?? "")
   );
   note("Werkzeugaufruf durch das Modell", verdict.outcome, `${online ? "OpenRouter" : "Ollama"} ${model}, ${short(verdict.detail, 300)}`);
 

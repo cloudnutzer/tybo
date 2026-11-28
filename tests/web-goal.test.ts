@@ -86,7 +86,7 @@ const servers: WebServer[] = [];
 let unsubscribers: (() => void)[] = [];
 let active: Ctx | null = null;
 afterEach(async () => {
-  for (const key of [KEY, `dm:${USER}`, `group:${GROUP}`]) await clearGoal(key);
+  for (const key of [KEY, `dm:${USER}`, `group:${GROUP}`, `web:${active?.webId}`]) await clearGoal(key);
   await active?.goalChoices?.settled();
   abortAllExecutions();
   // Offenen Ziel-Turn beenden, damit die Schleife endet
@@ -1104,13 +1104,17 @@ describe("Knopf-Route: Anmeldung, Origin, Gespräch, Anfrage", () => {
     expect(await getGoal(KEY)).toBeUndefined();
   });
 
-  test("ältere Web-Gespräche: keine Karte, Knöpfe veraltet", async () => {
+  test("Web-Gespräche: erst keine Karte, dann eigenes Ziel mit Karte", async () => {
     const ctx = await start();
     expect(await card(ctx, ctx.webId)).toBeNull();
     const res = await press(ctx, ctx.webId, "stop", 1);
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ stale: true, card: null });
-    // /goal im älteren Web-Gespräch: Hinweis, kein Ziel
+    // Ein neues Ziel gehört zur Web-Session.
     expect((await post(ctx, ctx.webId, "/goal X")).status).toBe(202);
+    await waitUntil(() => ctx.goalTurns > 0);
+    expect(await card(ctx, ctx.webId)).toMatchObject({ goal: "X", running: true });
+    const goal = (await getGoal(`web:${ctx.webId}`))!;
+    expect((await press(ctx, ctx.webId, "stop", goal.createdAt)).status).toBe(200);
   });
 });

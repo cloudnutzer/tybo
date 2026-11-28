@@ -103,6 +103,7 @@ export const CHOICE_SOURCES: Record<ChoiceKind, string> = {
   cleanup: "gedaechtnis",
   // Entwurf für den Kern (Issue #522)
   core: "gedaechtnis",
+  knowledge: "wissen",
   // Geheimnisse in Fakten (Issue #524)
   secret: "gedaechtnis",
   // Sprachagenten (Issue #492), wie VOICE_AGENT_SOURCE in voice-agents/manage.ts
@@ -271,7 +272,8 @@ export async function sendChoice(choice: Choice, deps: SendChoiceDeps): Promise<
     return { sent: false, recorded: false, messages: [], error: "Frage ist nicht mehr offen" };
   }
   const send = deps.send ?? (input => sendAndRecord(input));
-  if (deps.telegram && !deps.telegram()) return recordChoiceForWeb(choice, send, log);
+  // Web-Ziele bleiben auch mit eingerichtetem Telegram in ihrem Gespräch.
+  if ((choice.kind === "goal" && choice.conversation.type === "web") || (deps.telegram && !deps.telegram())) return recordChoiceForWeb(choice, send, log);
   const pages = choiceButtonPages(choice);
   const withButtons = (r: SendAndRecordResult) =>
     (r.messages ?? []).filter(m => m.buttons).map(m => ({ chatId: m.chatId, messageId: m.messageId }));
@@ -345,11 +347,11 @@ async function recordChoiceForWeb(
   log: Log
 ): Promise<SendChoiceResult> {
   const c = choice.conversation;
-  if (c.type === "web") return { sent: false, recorded: false, messages: [], error: "Ohne Telegram keine Kopie im Direktchat" };
+  if (c.type === "web" && choice.kind !== "goal") return { sent: false, recorded: false, messages: [], error: "Ohne Telegram keine Kopie im Direktchat" };
   // Nur Web-Ziele: eine Telegram-Chat-ID aus der Zeit mit Telegram lehnt die Outbox ab
   let result: SendAndRecordResult;
   try {
-    result = await send({ chatId: c.chatId, text: choice.text, format: "plain", source: CHOICE_SOURCES[choice.kind], choiceId: choice.id });
+    result = await send({ chatId: c.type === "web" ? `web:${c.conversationId}` : c.chatId, text: choice.text, format: "plain", source: CHOICE_SOURCES[choice.kind], choiceId: choice.id });
   } catch (e) {
     log(`[choices] Frage ${choice.id} nicht festgehalten (${errorName(e)})`);
     return { sent: false, recorded: false, messages: [], error: "Festhalten gescheitert" };

@@ -18,6 +18,7 @@ import { join } from "node:path";
 import type { SQL } from "bun";
 import { commandRegistry } from "../src/lib/commands/builtin";
 import { MEMORY_COMMAND_TEXT } from "../src/lib/commands/memory";
+import { decideChoice, listChoices } from "../src/lib/choices";
 import { decideReview, describeApplied, gateTurnIntents } from "../src/lib/intent-gate";
 import * as memoryService from "../src/lib/memory";
 import { createMemoryChoices } from "../src/lib/memory/choices";
@@ -32,6 +33,7 @@ import { createBotCommands } from "../src/web/bot-commands";
 import { setPendingReviewsFileForTests, stageMemoryReview, setReviewNotifier } from "../src/lib/session-distill";
 import { pgAvailable, respondViaPg, startPg, type PgServer } from "./pg-harness";
 import { FAKE_SUPABASE_URL, useFakeSupabase } from "./supabase-fixture";
+import { memoryCommandChoices } from "./memory-command-choices-fixture";
 
 const available = pgAvailable();
 
@@ -50,6 +52,7 @@ const {
   openGoals,
   processIntents,
   reportMemoryFailures,
+  resolveSearch,
   setMemoryFailureNotice,
 } = memoryService;
 
@@ -109,7 +112,7 @@ describe.skipIf(!available.ok)("Ziele gegen das echte Schema", () => {
     };
     const commands = createBotCommands({
       registry: commandRegistry,
-      services: { listGoals, memory: { addGoal, completeGoal, cancelGoal } } as never,
+      services: { listGoals, memory: { addGoal, resolveSearch } } as never,
       userId: "web",
       groupId: () => null,
       agentForTopic: () => "research",
@@ -177,13 +180,52 @@ describe.skipIf(!available.ok)("Ziele gegen das echte Schema", () => {
   test("/track legt an, /done erledigt, /cancel streicht", async () => {
     expect(await command("/track Garten umgraben")).toEqual([MEMORY_COMMAND_TEXT.tracked("Garten umgraben")]);
     expect(await command("/track Zaun streichen")).toEqual([MEMORY_COMMAND_TEXT.tracked("Zaun streichen")]);
-    expect(await command("/done Garten")).toEqual([MEMORY_COMMAND_TEXT.completed]);
+    expect(await command("/done Garten")).toEqual([MEMORY_COMMAND_TEXT.completed("Garten umgraben")]);
     expect(await command("/done Garten")).toEqual([MEMORY_COMMAND_TEXT.noGoal("Garten")]);
-    expect(await command("/cancel Zaun")).toEqual([MEMORY_COMMAND_TEXT.cancelled]);
+    expect(await command("/cancel Zaun")).toEqual([MEMORY_COMMAND_TEXT.cancelled("Zaun streichen")]);
     expect(await command("/cancel Zaun")).toEqual([MEMORY_COMMAND_TEXT.noGoal("Zaun")]);
     const stored = await rows();
     expect(stored.map(r => [r.type, r.content])).toEqual([["completed_goal", "Garten umgraben"]]);
     expect(stored[0].completed_at).toBeInstanceOf(Date);
+  });
+
+  test.each(["forget", "done", "cancel"] as const)("/%s: Mehrdeutigkeit und Auswahl gegen das echte Schema", async action => {
+    const type = action === "forget" ? "fact" : "goal";
+    await seedGoal("Rechnungen automatisch an Steuerberater", type);
+    await seedGoal("Ich fahre ein altes Auto", type);
+    const choices = memoryCommandChoices();
+    try {
+      expect(await command(`/${action} Auto`)).toEqual([MEMORY_COMMAND_TEXT.asked]);
+      expect(await rows()).toHaveLength(2);
+      const [choice] = await listChoices();
+      await decideChoice(choice.id, "e1", "web");
+      const title = { forget: "Vergessen", done: "Ziel erledigt", cancel: "Ziel gestrichen" }[action];
+      expect(choices.notes.map(n => n.text)).toEqual([`${title}: „Ich fahre ein altes Auto".`]);
+      const remaining = await rows();
+      expect(remaining.filter(r => r.type === type).map(r => r.content)).toEqual(["Rechnungen automatisch an Steuerberater"]);
+      expect(remaining).toHaveLength(action === "done" ? 2 : 1);
+    } finally {
+      choices.restore();
+    }
+  });
+
+  test("Lesen per ID: aktive Art, Archiv und erledigte Ziele sind geschützt", async () => {
+    await seedGoal("Aktiver Fakt", "fact");
+    await seedGoal("Archivierter Fakt", "fact");
+    await seedGoal("Offenes Ziel");
+    await seedGoal("Erledigtes Ziel", "completed_goal");
+    await pg.admin.unsafe("UPDATE public.memory SET archived_at = now() WHERE content = 'Archivierter Fakt'");
+    const [fact, archived, open, done] = await rows();
+    const memory = getStore().memory;
+    expect((await memory.entryById("fact", String(fact.id)))?.content).toBe("Aktiver Fakt");
+    expect((await memory.entryById("goal", String(open.id)))?.content).toBe("Offenes Ziel");
+    expect(await memory.entryById("goal", String(fact.id))).toBeNull();
+    expect(await memory.entryById("fact", String(open.id))).toBeNull();
+    expect(await memory.entryById("fact", String(archived.id))).toBeNull();
+    expect(await memory.entryById("goal", String(done.id))).toBeNull();
+    await breakTable();
+    await expect(memory.entryById("fact", String(fact.id))).rejects.toThrow();
+    await expect(memory.entryById("goal", String(open.id))).rejects.toThrow();
   });
 
   test("[GOAL:] in einer Antwort legt an, [DONE:] setzt completed_goal samt Zeitpunkt", async () => {
@@ -195,7 +237,7 @@ describe.skipIf(!available.ok)("Ziele gegen das echte Schema", () => {
     const [row] = await rows();
     expect(row.type).toBe("completed_goal");
     expect(row.completed_at).toBeInstanceOf(Date);
-    expect(await listGoals()).toBe("No active goals.");
+    expect(await listGoals()).toBe("Keine offenen Ziele.");
   });
 
   test("[CANCEL:] löscht nur offene Ziele, erledigte und Fakten bleiben", async () => {

@@ -12,9 +12,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { acceptedCreatedAt } from "../../../../supabase/functions/_shared/created-at";
 import { supabaseHeaders } from "../../supabase-keys";
+import { markSupabaseAvailable, markSupabaseUnavailable, setSupabaseOutageSource, supabaseFetch, supabaseUnavailable, withSupabaseDeadline, withSupabaseRecovery } from "../../supabase-request";
+import { getMessageQueue, type MessageWriteResult } from "../message-queue";
 import { isDisplayOnly, isJobReport, saveAndAnnounce, sessionKeyFor, topicOf, withoutDisplayOnly, withoutJobReports } from "../message-rules";
 import type { MessageStore } from "../ports";
 import type { BoardRow, Message } from "../types";
+import { deleteMessageSession, requireClient } from "./deletion";
 import { noteEdgeResult, reportEdgeFallback } from "./edge-warning";
 
 /**
@@ -29,6 +32,11 @@ export const NOT_JOB_REPORT_FILTER = "metadata->>job_report.is.null";
 const TABLE = "messages";
 const EDGE_FUNCTION = "store-telegram-message";
 const BOARD_COLUMNS = "role, content, metadata, created_at";
+/**
+ * Spalten einer Nachricht als Message (Issue #738). Nie "*": Die Zeile trägt
+ * auch embedding, rund 19 KB je Nachricht, die kein Leser braucht.
+ */
+export const MESSAGE_COLUMNS = "id, chat_id, role, content, metadata, created_at";
 /** Mehr Zeilen bekommt /board nicht, über alle Chats zusammen */
 const BOARD_ROW_LIMIT = 100;
 
@@ -63,11 +71,27 @@ export function rowFor(message: Message): Record<string, unknown> {
 /**
  * Direkter Insert ohne Edge Function, also ohne Embedding. Für Meldungen
  * (nie in der semantischen Suche) und als Rückfall. true nur ohne Fehler;
- * ein Fehler oder eine Ausnahme des Clients ergibt false.
+ * dauerhafte Ablehnungen ergeben rejected, nachtragbare Fehler false.
  */
-export async function insertRow(message: Message, client: InsertClient): Promise<boolean> {
+export async function insertRow(message: Message, client: InsertClient): Promise<MessageWriteResult> {
   const result = await attempt(() => client.from(TABLE).insert(rowFor(message)));
+  if (result?.error?.code === "23505") {
+    const exists = await messageExists(message, client);
+    if (exists !== false) return exists === true;
+  }
+  // Nur der bestätigte Direkt-Insert entscheidet über Verwerfen; Edge-Fehler
+  // können bloß eine fehlende Function sein. 408/429 bleiben nachtragbar.
+  if (result?.error && result.status >= 400 && result.status < 500 && ![408, 429].includes(result.status)) return "rejected";
   return result !== null && !result.error;
+}
+
+/** null heißt unklar: dann niemals blind erneut schreiben. Gilt auch vor einer Migration. */
+export async function messageExists(message: Message, client: InsertClient): Promise<boolean | null> {
+  const id = message.metadata?.msgId;
+  if (id === undefined || id === null || id === "") return false;
+  const answer = await attempt(() => client.from(TABLE).select("id").eq("chat_id", message.chat_id)
+    .eq("metadata->>msgId", String(id)).limit(1));
+  return answer && !answer.error && Array.isArray(answer.data) ? answer.data.length > 0 : null;
 }
 
 /** Führt eine Abfrage aus; wirft der Client (auch sofort beim Aufbau), kommt null */
@@ -83,45 +107,57 @@ export function edgeKey(): string {
 }
 
 /**
- * Ruft die Edge Function auf. true heißt: sie hat die Nachricht gespeichert
- * (mit oder ohne Vektor, siehe noteEdgeResult). false heißt: sie hat es
- * nicht getan, der Grund ist schon gemeldet, der Aufrufer schreibt direkt.
+ * Ruft die Edge Function auf. Eine verlorene Antwort lässt offen, ob sie
+ * gespeichert hat. Warnungen erst nach bestätigtem Speichern zustellen.
  */
-async function storeViaEdge(row: Record<string, unknown>): Promise<boolean> {
+async function storeViaEdge(row: Record<string, unknown>): Promise<{ stored: boolean; report(): void }> {
   let response: Response;
   try {
-    response = await fetch(`${process.env.SUPABASE_URL}/functions/v1/${EDGE_FUNCTION}`, {
+    response = await supabaseFetch(`${process.env.SUPABASE_URL}/functions/v1/${EDGE_FUNCTION}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...supabaseHeaders(edgeKey()) },
       body: JSON.stringify(row),
     });
   } catch (err) {
-    reportEdgeFallback(null, err);
-    return false;
+    return { stored: false, report: () => reportEdgeFallback(null, err) };
   }
   if (!response.ok) {
-    reportEdgeFallback(response.status);
-    return false;
+    return { stored: false, report: () => reportEdgeFallback(response.status) };
   }
   const body: unknown = await response.json().catch(() => null);
   // ok: false meldet einen gescheiterten Insert in der Function: Nachricht fehlt
   if (body !== null && typeof body === "object" && (body as { ok?: unknown }).ok === false) {
-    reportEdgeFallback(response.status, "Insert gescheitert");
-    return false;
+    return { stored: false, report: () => reportEdgeFallback(response.status, "Insert gescheitert") };
   }
-  noteEdgeResult(body);
-  return true;
+  return { stored: true, report: () => noteEdgeResult(body) };
 }
 
 /**
  * Speichert eine Nachricht ohne msgId-Vergabe und ohne Ereignis (das macht
  * saveAndAnnounce): Meldungen direkt, alles andere erst über die Edge
- * Function, bei jedem Problem dort direkt ohne Embedding.
+ * Function. Rückfall nur nach bestätigter Abwesenheit derselben Kennung.
  */
-export async function writeMessage(message: Message, client: InsertClient): Promise<boolean> {
-  if (isDisplayOnly(message.metadata) || isJobReport(message.metadata)) return insertRow(message, client);
-  const stored = await storeViaEdge(rowFor(message));
-  return stored || insertRow(message, client);
+export async function writeMessage(message: Message, client: InsertClient, recovery = false): Promise<MessageWriteResult> {
+  if (!recovery && supabaseUnavailable()) return false;
+  return withSupabaseRecovery(() => withSupabaseDeadline(async () => {
+    const exists = await messageExists(message, client);
+    if (exists !== false) return exists === true;
+    if (isDisplayOnly(message.metadata) || isJobReport(message.metadata)) {
+      const stored = await insertRow(message, client);
+      if (stored !== false) markSupabaseAvailable();
+      return stored;
+    }
+    const edge = await storeViaEdge(rowFor(message));
+    if (edge.stored) { markSupabaseAvailable(); edge.report(); return true; }
+    // Die Function könnte gespeichert haben, obwohl ihre Antwort verloren ging.
+    const after = await messageExists(message, client);
+    if (after === true) { markSupabaseAvailable(); return true; }
+    const stored = after === false && await insertRow(message, client);
+    if (stored === true) { markSupabaseAvailable(); edge.report(); }
+    else if (stored === "rejected") markSupabaseAvailable();
+    else markSupabaseUnavailable();
+    return stored;
+  }));
 }
 
 /**
@@ -135,14 +171,18 @@ export async function recentRows(
   limit: number,
   topicId?: number | null
 ): Promise<Message[]> {
-  const result = await attempt(() => {
-    let query = client.from(TABLE).select("*").eq("chat_id", chatId).or(NOT_DISPLAY_ONLY_FILTER);
-    // session_key ist indiziert und deckt Topic wie topic-losen Pool ab
-    if (topicId !== undefined) query = query.eq("session_key", sessionKeyFor(chatId, topicId));
-    return query.order("created_at", { ascending: false }).limit(limit);
-  });
-  const rows = result && !result.error ? (result.data as Message[] | null) : null;
+  const result = await attempt(() => recentQuery(client, chatId, limit, topicId, MESSAGE_COLUMNS));
+  // Der Typ-Parser von supabase-js liest die Spaltenliste nicht aus der Vereinigung in recentQuery
+  const rows = result && !result.error ? (result.data as unknown as Message[] | null) : null;
   return rows ? withoutDisplayOnly(rows).reverse() : [];
+}
+
+/** Gleiche Auswahl für Verlauf und Resume; nur die gelesenen Spalten unterscheiden sich. */
+function recentQuery(client: SupabaseClient, chatId: string, limit: number, topicId: number | null | undefined, columns: typeof MESSAGE_COLUMNS | "id") {
+  let query = client.from(TABLE).select(columns).eq("chat_id", chatId).or(NOT_DISPLAY_ONLY_FILTER);
+  // session_key ist indiziert und deckt Topic wie topic-losen Pool ab
+  if (topicId !== undefined) query = query.eq("session_key", sessionKeyFor(chatId, topicId));
+  return query.order("created_at", { ascending: false }).limit(limit);
 }
 
 /** Zeitpunkt `days` Kalendertage vor `now` (Ortszeit, gleiche Uhrzeit) */
@@ -220,27 +260,60 @@ export async function newestUserMessageAt(client: SupabaseClient): Promise<strin
 }
 
 /** Die Teile von MessageStore, die dieser Adapter schon trägt */
-export type SupabaseMessageParts = Pick<MessageStore, "save" | "saveDisplayOnly" | "recent" | "boardRows" | "lastUserMessageAt">;
+export type SupabaseMessageParts = Pick<MessageStore, "save" | "saveDisplayOnly" | "recent" | "recentIds" | "boardRows" | "lastUserMessageAt" | "deleteSession">;
 
 /**
  * Nachrichten-Teil des Stores über Supabase. Ohne Client (Supabase nicht
  * eingerichtet) speichert nichts (false, kein Ereignis) und liest leer.
  */
 export function supabaseMessages(clientSource: ClientSource): SupabaseMessageParts {
-  const withClient = (write: (message: Message, client: InsertClient) => Promise<boolean>) => {
-    return async (message: Message): Promise<boolean> => {
-      const client = clientSource();
-      return client ? write(message, client) : false;
-    };
+  setSupabaseOutageSource(() => !!getMessageQueue().outage());
+  const save = async (message: Message): Promise<boolean> => {
+    const client = clientSource();
+    if (!client) return false;
+    const queue = getMessageQueue();
+    try {
+      if (!queue.enqueue(message)) return false;
+      if (supabaseUnavailable()) queue.beginOutage(message);
+      else await queue.drain(prepared => writeMessage(prepared, client, true));
+      return true;
+    } catch {
+      console.warn("[Nachrichten] Lokales Vormerken fehlgeschlagen.");
+      return false;
+    }
   };
-  const save = withClient(writeMessage);
-  const saveDisplayOnly = withClient(insertRow);
+  const pending = new Map<string, Set<Promise<boolean>>>();
+  const tracked = (message: Message, write: typeof save) => {
+    const key = sessionKeyFor(message.chat_id, topicOf(message.metadata));
+    const writes = pending.get(key) ?? new Set<Promise<boolean>>();
+    const promise = saveAndAnnounce(message, write);
+    pending.set(key, writes);
+    writes.add(promise);
+    void promise.finally(() => {
+      writes.delete(promise);
+      if (!writes.size) pending.delete(key);
+    }).catch(() => {});
+    return promise;
+  };
   return {
-    save: message => saveAndAnnounce(message, save),
-    saveDisplayOnly: message => saveAndAnnounce(message, saveDisplayOnly),
+    async deleteSession(chatId, key) {
+      // Aufrufe aus Turns speichern teils ohne await. Die äußere Gesprächssperre
+      // hält neue Turns fern; bereits gestartete Edge-Aufrufe müssen erst enden.
+      while (pending.get(key)?.size) await Promise.allSettled([...pending.get(key)!]);
+      return getMessageQueue().removeWhile(() => deleteMessageSession(requireClient(clientSource()), chatId, key), { chatId, sessionKey: key });
+    },
+    save: message => tracked(message, save),
+    saveDisplayOnly: message => tracked({ ...message, metadata: { ...message.metadata, display_only: true } }, save),
     async recent(chatId, limit, topicId) {
       const client = clientSource();
       return client ? recentRows(client, chatId, limit, topicId) : [];
+    },
+    async recentIds(chatId, limit, topicId) {
+      const client = clientSource();
+      if (!client) return [];
+      const result = await attempt(() => recentQuery(client, chatId, limit, topicId, "id"));
+      const rows = result && !result.error ? (result.data as Pick<Message, "id">[] | null) : null;
+      return rows ? rows.flatMap(row => row.id == null ? [] : [String(row.id)]).reverse() : [];
     },
     async boardRows(days, options) {
       const client = clientSource();

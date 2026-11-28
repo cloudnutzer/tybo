@@ -19,3 +19,13 @@ Datum: 25.09.2026. Entschieden von: Maintainer (Reihenfolge nach Codex), Umsetzu
 - OpenCode meldet Werkzeuge erst nach ihrem Ende; die Fortschrittsanzeige ist
   deshalb etwas später als bei Claude und Codex. Kein Server-Betrieb
   (`opencode serve`) in M12.
+
+## Nachtrag 10.11.2026: Rechte im Chat (Issue #608)
+
+Entschieden von: Maintainer.
+
+Der Vorgabewert bleibt `auto` („Fragen automatisch bestätigen“, `--auto`).
+Die Bestätigung ändert weder die Befehlszeile noch die wählbare Stufe
+`ask-deny`. `auto` bestätigt Rückfragen auch außerhalb des Projekts;
+`deny` aus der OpenCode-Konfiguration gilt weiter. `tybo pruefen` und die
+Doku machen diese Rechte und die Grenze der Freigabe per Knopf sichtbar.

@@ -69,9 +69,11 @@ export function selectBackend(env: Record<string, string | undefined> = process.
 type MethodNames<T> = { [K in keyof T]-?: true };
 
 const MESSAGE_METHODS: MethodNames<MessageStore> = {
+  deleteSession: true,
   save: true,
   saveDisplayOnly: true,
   recent: true,
+  recentIds: true,
   boardRows: true,
   lastUserMessageAt: true,
   search: true,
@@ -99,8 +101,10 @@ const MEMORY_METHODS: MethodNames<MemoryStore> = {
   cancelGoal: true,
   changedSince: true,
   factVectors: true,
+  factSimilarities: true,
   matchingFacts: true,
   matchingGoals: true,
+  entryById: true,
   searchFacts: true,
   deleteFactById: true,
   completeGoalById: true,
@@ -118,13 +122,14 @@ const TASK_METHODS: MethodNames<TaskStore> = {
 };
 const LOG_METHODS: MethodNames<LogStore> = { write: true, ping: true };
 const ASSET_METHODS: MethodNames<AssetStore> = {
+  deleteById: true,
   upload: true,
   setDescription: true,
   byId: true,
   recent: true,
   search: true,
 };
-const KNOWLEDGE_METHODS: MethodNames<KnowledgeStore> = { add: true, search: true, recent: true, context: true };
+const KNOWLEDGE_METHODS: MethodNames<KnowledgeStore> = { add: true, search: true, recent: true, context: true, byId: true, deleteById: true };
 
 /** Methodennamen je Teil, auch für Tests, die jeden Platzhalter prüfen */
 export const STORE_METHODS: { [P in StorePart]: (keyof Store[P])[] } = {

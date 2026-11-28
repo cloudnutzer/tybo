@@ -1,8 +1,8 @@
 /**
  * Issue #332: Konfiguration der MCP-Server (src/lib/mcp/config.ts).
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expandPlaceholders, loadServerSpecs, resolveSpec, type SpecSources } from "../src/lib/mcp/config";
@@ -13,14 +13,49 @@ let sources: SpecSources;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "tybo-mcp-config-"));
   sources = { projectFile: join(dir, "project.json"), extraFile: join(dir, "extra.json"), claudeFile: join(dir, "claude.json") };
+  writeFileSync(sources.projectFile, '{"servers":{}}');
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const write = (path: string, data: unknown) => writeFileSync(path, typeof data === "string" ? data : JSON.stringify(data));
 
 describe("Quellen", () => {
-  test("ohne Dateien keine Server", () => {
-    expect(loadServerSpecs(sources).size).toBe(0);
+  test("ohne Projektdatei gilt allein der bisherige firecrawl-Eintrag, ohne Datei anzulegen", () => {
+    rmSync(sources.projectFile);
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect([...loadServerSpecs(sources)]).toEqual([["firecrawl", {
+        kind: "http", url: "https://mcp.firecrawl.dev/v2/mcp",
+        headers: { Authorization: "Bearer ${FIRECRAWL_API_KEY}" },
+      }]]);
+      expect(log.mock.calls).toEqual([["[MCP] eingebauter Standard: 1 Server"]]);
+      expect(existsSync(sources.projectFile)).toBe(false);
+    } finally { log.mockRestore(); }
+  });
+
+  test.each(["extra", "claude"])("Standard gewinnt bei gleichem Namen gegen %s", source => {
+    rmSync(sources.projectFile);
+    write(source === "extra" ? sources.extraFile! : sources.claudeFile,
+      { mcpServers: { firecrawl: { command: "bun", args: ["eigener-server.ts"] } } });
+    expect([...loadServerSpecs(sources).keys()]).toEqual(["firecrawl"]);
+    expect(loadServerSpecs(sources).get("firecrawl")?.kind).toBe("http");
+  });
+
+  test.each([{}, { servers: {} }, { servers: { eigen: { command: "bun" } } }])(
+    "vorhandene Projektdatei ersetzt den Standard vollständig: %j", config => {
+      write(sources.projectFile, config);
+      expect(loadServerSpecs(sources).has("firecrawl")).toBe(false);
+    });
+
+  test.each(["{ kaputt", "null", "[]", "42"])("ungültige Projektdatei aktiviert keinen Standard: %s", content => {
+    write(sources.projectFile, content);
+    expect(loadServerSpecs(sources, { quiet: true }).size).toBe(0);
+  });
+
+  test("unlesbare Projektquelle aktiviert keinen Standard", () => {
+    rmSync(sources.projectFile);
+    mkdirSync(sources.projectFile);
+    expect(loadServerSpecs(sources, { quiet: true }).size).toBe(0);
   });
 
   test("Projekt vor MCP_CONFIG_PATH vor ~/.claude.json, Reihenfolge bleibt", () => {

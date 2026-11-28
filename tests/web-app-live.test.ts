@@ -55,7 +55,7 @@ class FakeEventSource {
 }
 
 type Message = { id: string; role: string; text: string; html?: string; createdAt: string; agent?: string };
-type Entry = { id: string; title?: string; agent: string; lastActivity?: string | null };
+type Entry = { id: string; title?: string; agent: string; lastActivity?: string | null; updatedAt?: string };
 
 const DAY = 24 * 60 * 60 * 1000;
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
@@ -71,6 +71,7 @@ function topics(): Entry[] {
 const DM: Entry = { id: "dm", title: "Direktchat", agent: "general", lastActivity: ago(DAY) };
 
 interface Options {
+  conversations?: Entry[];
   telegram?: { dm: Entry | null; topics: Entry[] };
   history?: Record<string, Message[]>;
   stored?: string;
@@ -110,6 +111,7 @@ function setup(options: Options = {}) {
   };
 
   const server = {
+    conversations: options.conversations ?? [{ id: "c1", agent: "general", title: "Betrieb" }],
     telegram: options.telegram ?? { dm: DM, topics: topics() },
     history: options.history ?? { "topic-8": [], "topic-443": [], "topic-7": [], "topic-1": [], dm: [] },
     calls: [] as string[],
@@ -120,12 +122,12 @@ function setup(options: Options = {}) {
     const method = init?.method ?? "GET";
     server.calls.push(`${method} ${path}`);
     if (path === "/api/conversations" && method === "GET") {
-      return Response.json({ conversations: [{ id: "c1", agent: "general", title: "Betrieb" }], telegram: server.telegram });
+      return Response.json({ conversations: server.conversations, telegram: server.telegram });
     }
     if (path === "/api/me") return Response.json({ authenticated: true });
     const m = path.match(/^\/api\/conversations\/([^/?]+)\/messages$/);
     if (m && server.history[m[1]]) return Response.json({ messages: server.history[m[1]], hasMore: false, running: false });
-    if (m && m[1] === "c1") return Response.json({ messages: [], running: false });
+    if (m && server.conversations.some(c => c.id === m[1])) return Response.json({ messages: [], running: false });
     return Response.json({ error: "unbekannt" }, { status: 404 });
   };
 
@@ -386,4 +388,52 @@ describe("Nachricht aus Telegram im offenen Topic", () => {
     await settle();
     expect(app.shown()).toEqual([user.id, reply.id]);
   });
+});
+
+const WEB_A = "11111111-2222-4333-8444-555555555555";
+const WEB_B = "66666666-7777-4888-8999-000000000000";
+const webEntries = (): Entry[] => [
+  { id: WEB_A, title: "Planung", agent: "general", updatedAt: ago(60000) },
+  { id: WEB_B, title: "Recherche", agent: "research", updatedAt: ago(120000) },
+];
+
+test("Web-Antwort: Zeit, Sortierung, Neu-Punkt, Neuladen und Öffnen", async () => {
+  const app = setup({ conversations: webEntries(), stored: WEB_A, telegram: { dm: null, topics: [] } });
+  await settle();
+  expect(app.listed("conversation-list")).toEqual([WEB_A, WEB_B]);
+  const at = new Date().toISOString();
+  app.activity(WEB_B, at);
+  expect(app.listed("conversation-list")).toEqual([WEB_B, WEB_A]);
+  expect(app.time(WEB_B)).toBe("gerade eben");
+  expect(app.hasDot(WEB_B)).toBe(true);
+  const loaded = setup({ conversations: webEntries(), store: app.store, telegram: { dm: null, topics: [] } });
+  await settle();
+  expect(loaded.hasDot(WEB_B)).toBe(true);
+  loaded.entry(WEB_B).dispatch("click");
+  await settle();
+  expect(loaded.hasDot(WEB_B)).toBe(false);
+  expect(JSON.parse(loaded.store["tybo-unread"])).not.toContain(WEB_B);
+  loaded.activity(WEB_B, at);
+  expect(loaded.hasDot(WEB_B)).toBe(false);
+});
+
+test("Web-Abgleich nach Verbindungslücke: Antworten markieren, eigene Nachricht bleibt gelesen", async () => {
+  const app = setup({ conversations: webEntries(), stored: WEB_A });
+  await settle();
+  const stream = app.activitySource()!;
+  stream.emit("open");
+  app.server.conversations[1] = { ...app.server.conversations[1], updatedAt: new Date().toISOString() };
+  stream.emit("open");
+  await settle();
+  expect(app.hasDot(WEB_B)).toBe(false);
+  app.server.conversations[1] = { ...app.server.conversations[1], lastActivity: new Date().toISOString() };
+  stream.emit("open");
+  await settle();
+  expect(app.hasDot(WEB_B)).toBe(true);
+  app.entry(WEB_B).dispatch("click");
+  await settle();
+  app.entry(WEB_A).dispatch("click");
+  await settle();
+  app.activity(WEB_B, ago(60000));
+  expect(app.hasDot(WEB_B)).toBe(false);
 });

@@ -130,7 +130,7 @@ describe("/process und Neustart", () => {
     const t = setup({ downloadPhoto: async () => null });
     await processInBackground({ chatId: "-100", photoFileId: "f1" }, t.deps);
     expect(t.events).toEqual([]);
-    expect(t.sent).toEqual(["Could not download the photo from Telegram."]);
+    expect(t.sent).toEqual(["Das Foto konnte nicht von Telegram heruntergeladen werden. Schick es noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status."]);
   });
 
   test("Foto mit Text und Asset: Pfad, Asset-Kennung und der Text des Nutzers gehen an Claude (Issue #382)", async () => {

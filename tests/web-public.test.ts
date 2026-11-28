@@ -87,7 +87,7 @@ test("Chat-Seite und app.js nach dem Login, vorher Umleitung", async () => {
   const settingsJs = await fetch(`${origin}/settings.js`, { headers: { cookie } });
   expect(settingsJs.status).toBe(200);
   expect(settingsJs.headers.get("content-type")).toContain("javascript");
-  for (const id of ["chat-log", "messages", "activity", "progress", "stop", "composer", "input", "send", "agent-name", "new-chat", "logout"]) {
+  for (const id of ["chat-log", "messages", "activity", "progress", "stop", "composer", "input", "send", "agent-name", "new-chat", "open-settings"]) {
     expect(html).toContain(`id="${id}"`);
   }
   const js = await fetch(`${origin}/app.js`, { headers: { cookie } });
@@ -237,6 +237,9 @@ async function localImports(entry: string, seen = new Set<string>(), skip = new 
   return seen;
 }
 
+// Nur diese zwei Namensmodule, nie pauschal src/agents; ihre Importe werden unten geprüft.
+const WEB_AGENT_NAME_FILES = ["src/agents/names.ts", "src/agents/token-names.ts"];
+
 /**
  * Was web:dev mit WEB_DEV_SPEECH=real zusätzlich lädt (Issue #250): die echte
  * Sprach-Schnittstelle und, über getSpeech() in src/lib/speech/index.ts, das
@@ -280,8 +283,10 @@ test("web:dev importiert src/bot.ts nicht, auch nicht über Umwege", async () =>
   const files = [...(await localImports(join(root, "scripts", "web-dev.ts")))].map(f => f.slice(root.length + 1));
   expect(files).not.toContain("src/bot.ts");
   // Ausnahme src/brand.ts (Issue #100): nur der Name, ohne eigene Importe.
+  // Ausnahme src/lib/tag-protocol.ts (#581): reines Text-Protokoll, nur marked.
+  // Ausnahmen aus src/agents (#601): nur die zwei Namensmodule.
   // Ausnahme echte Sprach-Schnittstelle (Issue #250): nur die aufgezählten Dateien
-  expect(files.filter(f => !(f === "scripts/web-dev.ts" || f === "src/brand.ts" || f.startsWith("src/web/") || DEV_SPEECH_FILES.includes(f)))).toEqual([]);
+  expect(files.filter(f => !(f === "scripts/web-dev.ts" || f === "src/brand.ts" || f === "src/lib/tag-protocol.ts" || WEB_AGENT_NAME_FILES.includes(f) || f.startsWith("src/web/") || DEV_SPEECH_FILES.includes(f)))).toEqual([]);
   expect(files).toContain("scripts/web-dev-speech.ts");
   // Nichts davon spricht mit Telegram: kein grammy, kein getUpdates, kein Bot-Token
   for (const f of files.filter(f => DEV_SPEECH_FILES.includes(f))) {
@@ -295,11 +300,11 @@ test("web:dev lädt die echte Sprach-Schnittstelle nur mit WEB_DEV_SPEECH=real (
   // Kein statischer Import: ohne den Schalter bleibt es beim Zuschnitt src/web
   expect(source).not.toMatch(/^[ \t]*import\b[^;]*from\s*["']\.\/web-dev-speech["']/m);
   expect(source).toContain('speechMode === "real" ? (await import("./web-dev-speech")).createWebDevSpeech(demoAgents.settings) : null');
-  // Ohne diesen einen Import lädt web:dev nur src/web und src/brand.ts
+  // Ohne diesen Import nur src/web, src/brand.ts, die Namensmodule und das reine Text-Protokoll
   const skip = new Set([join(root, "scripts", "web-dev-speech.ts")]);
   const files = [...(await localImports(join(root, "scripts", "web-dev.ts"), new Set(), skip))].map(f => f.slice(root.length + 1));
   expect(files).toContain("src/web/server.ts");
-  expect(files.every(f => f === "scripts/web-dev.ts" || f === "src/brand.ts" || f.startsWith("src/web/"))).toBe(true);
+  expect(files.every(f => f === "scripts/web-dev.ts" || f === "src/brand.ts" || f === "src/lib/tag-protocol.ts" || WEB_AGENT_NAME_FILES.includes(f) || f.startsWith("src/web/"))).toBe(true);
 });
 
 test("Importprüfung überspringt nur reine Typimporte", async () => {
@@ -318,13 +323,28 @@ test("Importprüfung überspringt nur reine Typimporte", async () => {
   expect(found).toEqual(["entry.ts", "gemischt.ts", "laufzeit.ts", "seiteneffekt.ts"]);
 });
 
-test("Web-Server lädt zur Laufzeit nichts außerhalb von src/web", async () => {
+test("Web-Server lädt außerhalb von src/web nur Brand, Namensmodule und reines Text-Protokoll", async () => {
   const files = [...(await localImports(join(root, "src", "web", "server.ts")))].map(f => f.slice(root.length + 1));
   // Ausnahme src/brand.ts (Issue #100): Name für /brand.js und die HTML-Seiten
-  expect(files.every(f => f === "src/brand.ts" || f.startsWith("src/web/"))).toBe(true);
+  expect(files.every(f => f === "src/brand.ts" || f === "src/lib/tag-protocol.ts" || WEB_AGENT_NAME_FILES.includes(f) || f.startsWith("src/web/"))).toBe(true);
   expect(files).toContain("src/web/chat.ts");
   expect(files).toContain("src/brand.ts");
   expect([...(await localImports(join(root, "src", "brand.ts")))]).toEqual([join(root, "src", "brand.ts")]);
+  // names.ts bleibt importfrei; token-names.ts darf ausschließlich names.ts laden.
+  // Auch Pakete sind verboten, sie würde localImports allein nicht erkennen.
+  for (const f of WEB_AGENT_NAME_FILES) expect(files).toContain(f);
+  const names = join(root, "src/agents/names.ts");
+  const tokenNames = join(root, "src/agents/token-names.ts");
+  expect([...(await localImports(names))]).toEqual([names]);
+  expect([...(await localImports(tokenNames))]).toEqual([tokenNames, names]);
+  const transpiler = new Bun.Transpiler({ loader: "ts" });
+  expect(transpiler.scanImports(await readFile(names, "utf8")).map(i => i.path)).toEqual([]);
+  expect(transpiler.scanImports(await readFile(tokenNames, "utf8")).map(i => i.path)).toEqual(["./names"]);
+  expect(files).toContain("src/lib/tag-protocol.ts");
+  const protocol = join(root, "src", "lib", "tag-protocol.ts");
+  expect([...(await localImports(protocol))]).toEqual([protocol]);
+  const imports = new Bun.Transpiler({ loader: "ts" }).scanImports(await readFile(protocol, "utf8"));
+  expect(imports.map(i => i.path)).toEqual(["marked"]);
 });
 
 test("offline.js: „Erneut versuchen\" lädt die Startseite neu (Issue #224)", async () => {

@@ -12,6 +12,9 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } f
 import { rmSync } from "node:fs";
 import { getMemoryContext, listFacts, listGoals, processIntents } from "../src/lib/memory";
 import { resetStore } from "../src/lib/store";
+import { gateTurnIntents } from "../src/lib/intent-gate";
+import { stripControlTags } from "../src/web/markdown";
+import { MEMORY_EXAMPLES, PROTECTED_TAG_CONTEXTS } from "./fixtures/protected-tags";
 
 const FILE = process.env.MEMORY_FILE_PATH!;
 const EMPTY = { goalsAdded: [], goalsCompleted: [], goalsCancelled: [], factsAdded: [], factsRemoved: [] };
@@ -46,10 +49,59 @@ const core = (r: Awaited<ReturnType<typeof processIntents>>) => ({
 });
 
 describe("processIntents: Anlegen", () => {
+  test("dieselben fünf Tags: geschützt unverändert, im Fließtext echte Speicherwirkung", async () => {
+    await processIntents("[GOAL: Steuererklärung] [GOAL: Reise buchen] [REMEMBER: alte Adresse]");
+    const before = { goals: await listGoals(), facts: await listFacts() };
+    const tags = MEMORY_EXAMPLES.slice(0, 5).join(" ");
+    const target = { chatId: "581", origin: "Test", receipt: false as const };
+    for (const { wrap } of PROTECTED_TAG_CONTEXTS) {
+      expect(await gateTurnIntents(wrap(tags), { uses: [] }, target)).toEqual({ outcome: "none" });
+      expect(stripControlTags(wrap(tags))).toBe(wrap(tags));
+    }
+    expect({ goals: await listGoals(), facts: await listFacts() }).toEqual(before);
+
+    const text = `Gemacht. ${tags}`;
+    const result = await gateTurnIntents(text, { uses: [] }, target);
+    expect(result.outcome).toBe("applied");
+    expect(core(result.processed!)).toEqual({
+      goalsAdded: ["Buch schreiben"], goalsCompleted: ["Steuererklärung"], goalsCancelled: ["Reise buchen"],
+      factsAdded: ["Fakt"], factsRemoved: ["alte Adresse"],
+    });
+    expect(await listFacts()).toBe("- Fakt");
+    expect(await listGoals()).toContain("Buch schreiben");
+    expect(await listGoals()).not.toMatch(/Steuererklärung|Reise buchen/);
+    expect(stripControlTags(text)).toBe("Gemacht.");
+  });
+
+  test("Merk-Tag direkt unter einer Tabelle bleibt sichtbar und wirkungslos; mit Leerzeile wird gespeichert", async () => {
+    const table = "| Punkt | Wert |\n| --- | --- |\n| A | 1 |";
+    const tag = "[REMEMBER: Alex trinkt morgens Tee]";
+    const target = { chatId: "58101", origin: "Test", receipt: false as const };
+    const joined = `${table}\n${tag}`;
+
+    expect(await gateTurnIntents(joined, { uses: [] }, target)).toEqual({ outcome: "none" });
+    expect(await listFacts()).toBe("Keine gespeicherten Fakten.");
+    expect(stripControlTags(joined)).toBe(joined);
+
+    const separated = `${table}\n\n${tag}`;
+    const result = await gateTurnIntents(separated, { uses: [] }, target);
+    expect(result.outcome).toBe("applied");
+    expect(result.processed?.factsAdded).toEqual(["Alex trinkt morgens Tee"]);
+    expect(await listFacts()).toBe("- Alex trinkt morgens Tee");
+    expect(stripControlTags(separated)).toBe(table);
+  });
+
+  test("Anführungszeichen und Code im Inhalt eines wirksamen Tags werden unverändert gespeichert", async () => {
+    const text = '[REMEMBER: Alex sagt "Tee"]\n[REMEMBER: Befehl `bun test` prüft Tests]';
+    const result = await gateTurnIntents(text, { uses: [] }, { chatId: "581", origin: "Test", receipt: false });
+    expect(result.processed?.factsAdded).toEqual(['Alex sagt "Tee"', "Befehl `bun test` prüft Tests"]);
+    expect(await listFacts()).toBe('- Alex sagt "Tee"\n- Befehl `bun test` prüft Tests');
+  });
+
   test("ohne Tags: nichts", async () => {
     expect(core(await processIntents("Nur eine Antwort ohne Merk-Tags."))).toEqual(EMPTY);
-    expect(await listFacts()).toBe("No stored facts.");
-    expect(await listGoals()).toBe("No active goals.");
+    expect(await listFacts()).toBe("Keine gespeicherten Fakten.");
+    expect(await listGoals()).toBe("Keine offenen Ziele.");
   });
 
   test("REMEMBER legt einen Fakt an, Leerraum am Rand fällt weg", async () => {
@@ -93,7 +145,7 @@ describe("processIntents: Anlegen", () => {
 
   test("GOAL mit Pipe, aber ohne DEADLINE: wird nicht angelegt", async () => {
     expect(core(await processIntents("[GOAL: Urlaub | bald]"))).toEqual(EMPTY);
-    expect(await listGoals()).toBe("No active goals.");
+    expect(await listGoals()).toBe("Keine offenen Ziele.");
   });
 
   test("gleiches Ziel ohne Frist zweimal in einer Antwort: einmal", async () => {
@@ -182,13 +234,13 @@ describe("processIntents: DONE, CANCEL, FORGET mit null oder einem Treffer", () 
     const r = await processIntents("[DONE: Bericht schreiben] [GOAL: Bericht schreiben]");
     expect(r.goalsAdded).toEqual(["Bericht schreiben"]);
     expect(r.goalsCompleted).toEqual(["Bericht schreiben"]);
-    expect(await listGoals()).toBe("No active goals.");
+    expect(await listGoals()).toBe("Keine offenen Ziele.");
   });
 
   test("in einer Antwort: erst Fakten anlegen, dann FORGET", async () => {
     const r = await processIntents("[FORGET: Notiz eins] [REMEMBER: Notiz eins]");
     expect(r.factsRemoved).toEqual(["Notiz eins"]);
-    expect(await listFacts()).toBe("No stored facts.");
+    expect(await listFacts()).toBe("Keine gespeicherten Fakten.");
   });
 
   test("erledigtes Ziel ist kein Treffer mehr", async () => {

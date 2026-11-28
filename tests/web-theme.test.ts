@@ -167,44 +167,46 @@ test("beide Seiten laden theme.js im <head> ohne defer, nach den Meta-Tags und v
 });
 
 // ---------------------------------------------------------------------------
-// Schalter in der Seitenleiste: initThemeSwitch aus app.js mit DOM-Attrappe
+// Schalter im Reiter „Gerät“: echtes settings.js mit kleiner DOM-Attrappe.
 // ---------------------------------------------------------------------------
 
-const appSource = await readFile(join(publicDir, "app.js"), "utf8");
-
-interface FakeButton {
-  id: string;
-  attributes: Record<string, string>;
-  listeners: Record<string, ((e: any) => void)[]>;
-  setAttribute(name: string, value: string): void;
-  getAttribute(name: string): string | undefined;
-  addEventListener(type: string, fn: (e: any) => void): void;
-  focus(): void;
-}
-
-/** theme.js wie im <head>, danach app.js; nur die Schalter-Elemente existieren. */
-function loadSwitch(saved?: string, storage = fakeStorage(saved === undefined ? {} : { "tybo-theme": saved })) {
+const settingsSource = await readFile(join(publicDir, "settings.js"), "utf8");
+type DeviceNode = { [key: string]: any };
+function loadSwitch(saved?: string, storage = fakeStorage(saved === undefined ? {} : { "tybo-theme": saved }), options: { failed?: boolean; push?: boolean; noTheme?: boolean } = {}) {
   const t = loadTheme(storage);
-  const doc = { activeElement: null as FakeButton | null };
-  const elements: Record<string, FakeButton | { id: string }> = { "theme-switch": { id: "theme-switch" } };
-  for (const id of ["theme-system", "theme-light", "theme-dark"]) {
-    const button: FakeButton = {
-      id,
-      attributes: {},
-      listeners: {},
-      setAttribute(name, value) { this.attributes[name] = value; },
-      getAttribute(name) { return this.attributes[name]; },
-      addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); },
+  const doc: any = { activeElement: null };
+  function node(tag: string): DeviceNode {
+    return {
+      tagName: tag.toUpperCase(), id: "", children: [], attributes: {}, listeners: {}, textContent: "",
+      appendChild(child: DeviceNode) { this.children.push(child); return child; },
+      replaceChildren(...children: DeviceNode[]) { this.children = children.flatMap(n => n.fragment ? n.children : [n]); },
+      setAttribute(name: string, value: string) { this.attributes[name] = value; },
+      getAttribute(name: string) { return this.attributes[name]; },
+      addEventListener(type: string, fn: (e: any) => void) { (this.listeners[type] ??= []).push(fn); },
       focus() { doc.activeElement = this; },
     };
-    elements[id] = button;
   }
-  // chat-log fehlt: app.js startet init() nicht von selbst
-  const document = { getElementById: (id: string) => elements[id] ?? null };
-  const factory = new Function("document", "window", `${appSource}\nreturn { initThemeSwitch };`);
-  const app = factory(document, {}) as { initThemeSwitch(theme: unknown): unknown };
-  const handle = app.initThemeSwitch(t.theme);
-  const button = (choice: string) => elements[`theme-${choice}`] as FakeButton;
+  const elements = Object.fromEntries(["settings", "settings-tabs", "settings-notice", "settings-panel"].map(id => [id, node("div")]));
+  const all = (n: DeviceNode): DeviceNode[] => [n, ...n.children.flatMap(all)];
+  const nodes = () => Object.values(elements).flatMap(all);
+  Object.assign(doc, {
+    getElementById: (id: string) => elements[id] || nodes().find(n => n.id === id) || null,
+    createDocumentFragment: () => Object.assign(node("fragment"), { fragment: true }),
+    createElement: node, createElementNS: (_: string, tag: string) => node(tag),
+    querySelector: (selector: string) => nodes().find(n => n.attributes["data-focus-key"] === selector.match(/"([^"\n]+)"/)?.[1]) || null,
+  });
+  const factory = new Function("document", "window", "createPushSettings", settingsSource + "\nreturn createSettingsView;")(
+    doc, { WebTheme: options.noTheme ? undefined : t.theme, TYBO_BRAND: { name: "tybo" } },
+    options.push ? () => ({ nodes: () => [], open() {} }) : undefined,
+  );
+  const requests: string[] = [];
+  let logouts = 0;
+  const handle = factory({
+    api: (_: string, path: string) => { requests.push(path); return options.failed ? Promise.reject(new Error("Offline")) : new Promise(() => {}); },
+    logout: () => { logouts++; }, agentLabel: (name: string) => name, setTimeout: () => 1, clearTimeout() {},
+  });
+  handle.show("geraet");
+  const button = (choice: string) => doc.getElementById("theme-" + choice);
   const checked = () => ["system", "light", "dark"].filter(c => button(c).attributes["aria-checked"] === "true");
   const tabStops = () => ["system", "light", "dark"].filter(c => button(c).attributes.tabindex === "0");
   const click = (choice: string) => { for (const fn of button(choice).listeners.click ?? []) fn({}); };
@@ -213,7 +215,7 @@ function loadSwitch(saved?: string, storage = fakeStorage(saved === undefined ? 
     for (const fn of button(choice).listeners.keydown ?? []) fn({ key: k, preventDefault() { prevented = true; } });
     return prevented;
   };
-  return { ...t, handle, button, checked, tabStops, click, key, doc };
+  return { ...t, handle, button, checked, tabStops, click, key, doc, elements, nodes, requests, logouts: () => logouts };
 }
 
 test("Schalter zeigt beim Start die gespeicherte Wahl, genau ein Tab-Stopp", () => {
@@ -288,32 +290,54 @@ test("Schalter funktioniert auch, wenn der Browser nichts speichern lässt", () 
   expect(s.root.dataset.theme).toBe("dark");
 });
 
-test("ohne theme.js bleibt der Schalter unverbunden, app.js läuft weiter", () => {
-  const factory = new Function("document", "window", `${appSource}\nreturn { initThemeSwitch };`);
-  const app = factory({ getElementById: (id: string) => (id === "chat-log" ? null : {}) }, {}) as { initThemeSwitch(theme: unknown): unknown };
-  expect(app.initThemeSwitch(undefined)).toBeNull();
+test("ohne theme.js bleiben Abmelden und die anderen Einstellungen erreichbar", () => {
+  const s = loadSwitch(undefined, fakeStorage(), { noTheme: true });
+  expect(s.nodes().some(n => n.textContent.includes("Darstellung konnte nicht geladen"))).toBe(true);
+  expect(s.doc.getElementById("logout")).not.toBeNull();
 });
 
-test("app.js verbindet den Schalter beim Start und setzt ihn nur über Attribute", () => {
-  const code = appSource.replace(/^\s*\/\/.*$/gm, "");
-  expect(code).toContain("initThemeSwitch(window.WebTheme);");
-  const fn = code.slice(code.indexOf("function initThemeSwitch"), code.indexOf("function init()"));
-  expect(fn).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|textContent/);
+test.each([false, true])("Gerät ohne Serverdaten: Anfrage gescheitert=%s, Darstellung und Abmelden bleiben bedienbar", async failed => {
+  const s = loadSwitch(undefined, fakeStorage(), { failed });
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  s.click("dark");
+  expect(s.root.dataset.theme).toBe("dark");
+  for (const fn of s.doc.getElementById("logout").listeners.click) fn({});
+  expect(s.logouts()).toBe(1);
+  expect(s.requests).not.toContain("/api/logout"); // app.js übernimmt die vollständige Abmeldung.
 });
 
-test("Schalter im HTML: benannte Radiogruppe über Abmelden, drei Radio-Knöpfe mit Symbol und Text", async () => {
-  const html = await readFile(join(publicDir, "index.html"), "utf8");
-  const foot = html.slice(html.indexOf('class="sidebar-foot"'), html.indexOf('id="logout"'));
-  expect(foot).toMatch(/<div id="theme-switch" class="theme-switch" role="radiogroup" aria-label="Darstellung">/);
-  const labels: string[] = [];
-  for (const m of foot.matchAll(/<button type="button" id="theme-(\w+)"[^>]*role="radio"[^>]*>\s*<svg[^>]*aria-hidden="true">[\s\S]*?<span>([^<]+)<\/span>/g)) {
-    labels.push(`${m[1]}:${m[2]}`);
+test.each([false, true])("Gerät ist der letzte von acht bzw. neun Reitern, Push=%s", push => {
+  const s = loadSwitch(undefined, fakeStorage(), { push });
+  const tabs = s.elements["settings-tabs"].children;
+  expect(tabs).toHaveLength(push ? 9 : 8);
+  expect(tabs.at(-1).textContent).toBe("Gerät");
+  expect(tabs.at(-1).attributes["aria-selected"]).toBe("true");
+});
+
+test("Neuzeichnen erhält Wahl und Fokus, erneutes Laden liest dieselbe Speicherung", () => {
+  const storage = fakeStorage();
+  const s = loadSwitch(undefined, storage);
+  s.button("light").focus();
+  s.click("light");
+  const previous = s.button("light");
+  s.handle.show("geraet");
+  expect(s.button("light")).not.toBe(previous);
+  expect(s.doc.activeElement).toBe(s.button("light"));
+  expect(s.checked()).toEqual(["light"]);
+  expect(loadSwitch(undefined, storage).checked()).toEqual(["light"]);
+});
+
+test("Darstellung ist eine benannte Radiogruppe mit drei Symbolen und Text, nicht mehr im Seitenleisten-Fuß", async () => {
+  const s = loadSwitch();
+  const group = s.doc.getElementById("theme-switch");
+  expect(group.attributes.role).toBe("radiogroup");
+  expect(group.attributes["aria-label"]).toBe("Darstellung");
+  expect(group.children.map((n: DeviceNode) => n.children[1].textContent)).toEqual(["System", "Hell", "Dunkel"]);
+  for (const b of group.children) {
+    expect(b.attributes.role).toBe("radio");
+    expect(b.children[0].attributes["aria-hidden"]).toBe("true");
   }
-  expect(labels).toEqual(["system:System", "light:Hell", "dark:Dunkel"]);
-  expect(foot.match(/aria-checked="true"/g)).toHaveLength(1);
-  expect(foot.match(/tabindex="0"/g)).toHaveLength(1);
-  // Login-Seite hat keinen Schalter
-  expect(await readFile(join(publicDir, "login.html"), "utf8")).not.toContain("theme-switch");
+  for (const file of ["index.html", "login.html"]) expect(await readFile(join(publicDir, file), "utf8")).not.toContain('id="theme-switch"');
 });
 
 // ---------------------------------------------------------------------------

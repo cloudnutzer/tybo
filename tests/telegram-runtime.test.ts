@@ -15,6 +15,8 @@ import { attachChoiceTelegram, createChoice, getChoice, onChoiceChange, setChoic
 import { createTelegramChoices } from "../src/lib/telegram-choices";
 import { createTelegramRuntime, handlerFailureLine, startAfterFirstSweep, TelegramUnavailableError, type AgentBots } from "../src/lib/telegram-runtime";
 import { isolateAgentCatalog } from "./catalog-fixture";
+import { commandRegistry } from "../src/lib/commands/builtin";
+import type { TelegramIntake } from "../src/lib/telegram-runtime";
 
 // Die Agenten-Identitäten lesen den Katalog (Issue #330): nie die echte config/agents.json
 isolateAgentCatalog();
@@ -56,6 +58,7 @@ function fakeBot(token: string) {
     config: { use: () => {} },
     sendMessage: async (...args: unknown[]) => { calls.push({ method: "sendMessage", args }); return {}; },
     sendChatAction: async (...args: unknown[]) => { calls.push({ method: "sendChatAction", args }); return true; },
+    setMyCommands: async (...args: unknown[]) => { calls.push({ method: "setMyCommands", args }); return true; },
   };
   const bot = {
     token,
@@ -64,6 +67,9 @@ function fakeBot(token: string) {
     calls,
     catchers,
     catch: (handler: (failure: unknown) => void) => void catchers.push(handler),
+    use: () => {},
+    isInited: () => true,
+    isRunning: () => false,
     init: async () => { calls.push({ method: "init", args: [] }); },
     start: (options: typeof startOptions) => {
       calls.push({ method: "start", args: [] });
@@ -76,6 +82,100 @@ function fakeBot(token: string) {
   };
   return bot;
 }
+
+describe("Telegram-Befehlsmenü", () => {
+  const intakes: TelegramIntake[] = [
+    { mode: "polling" },
+    { mode: "relay" },
+    { mode: "webhook", webhook: { hostname: "127.0.0.1", port: 0, path: "/telegram", secret: "nur-test", publicUrl: null } },
+  ];
+
+  for (const intake of intakes) {
+    test(`${intake.mode}: genau einmal nach Anmeldung, Start wartet nicht auf das Menü`, async () => {
+      const bot = fakeBot(TOKEN);
+      bot.start = async options => { bot.calls.push({ method: "init", args: [] }); options?.onStart?.({ username: "haupt_bot" }); };
+      let finish!: (result: boolean) => void;
+      const pending = new Promise<boolean>(resolve => { finish = resolve; });
+      bot.api.setMyCommands = (...args) => { bot.calls.push({ method: "setMyCommands", args }); return pending; };
+      const runtime = createTelegramRuntime({
+        env: { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_USER_ID: USER }, intake,
+        createBot: () => bot as unknown as Bot,
+        commands: () => commandRegistry.list("telegram"), log: line => logs.push(line),
+      });
+      let ready = 0;
+      expect(bot.calls).toEqual([]);
+      try {
+        await runtime.start(() => { ready++; });
+        expect(ready).toBe(1);
+        expect(bot.calls.map(c => c.method)).toEqual(["init", "setMyCommands"]);
+        expect(bot.calls[1].args).toEqual([commandRegistry.list("telegram").map(c => ({ command: c.name, description: c.description }))]);
+        // Beim Webhook den geöffneten Listener schließen, bevor erneut gestartet wird.
+        if (intake.mode === "webhook") runtime.stop();
+        await runtime.start(() => { ready++; });
+        expect(ready).toBe(1);
+        expect(bot.calls.filter(c => c.method === "setMyCommands")).toHaveLength(1);
+        expect(logs.some(l => l.includes("Befehlsmenü nicht"))).toBe(false);
+        expect(telegramCalls()).toEqual([]);
+      } finally {
+        finish(true);
+        runtime.stop();
+      }
+    });
+
+    test(`${intake.mode}: Menüfehler hält den Start nicht auf, Log maskiert Token, kein zweiter Versuch`, async () => {
+      const bot = fakeBot(TOKEN);
+      bot.start = async options => { options?.onStart?.({ username: "haupt_bot" }); };
+      let attempts = 0;
+      bot.api.setMyCommands = async () => {
+        attempts++;
+        throw new Error(`Anfrage an https://api.telegram.org/bot${TOKEN}/setMyCommands fehlgeschlagen`);
+      };
+      const runtime = createTelegramRuntime({
+        env: { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_USER_ID: USER }, intake,
+        createBot: () => bot as unknown as Bot,
+        commands: () => commandRegistry.list("telegram"), log: line => logs.push(line),
+      });
+      let ready = 0;
+      try {
+        await runtime.start(() => { ready++; });
+        if (intake.mode === "webhook") runtime.stop();
+        await runtime.start(() => { ready++; });
+        expect(ready).toBe(1);
+        expect(attempts).toBe(1);
+        const failures = logs.filter(l => l.includes("Befehlsmenü nicht angemeldet"));
+        expect(failures).toHaveLength(1);
+        expect(failures[0]).not.toContain(TOKEN);
+        expect(failures[0]).toContain("setMyCommands fehlgeschlagen");
+        expect(telegramCalls()).toEqual([]);
+      } finally {
+        runtime.stop();
+      }
+    });
+  }
+
+  test("ohne Telegram wird auch die Befehlsliste nie abgerufen", async () => {
+    const runtime = createTelegramRuntime({ env: WEB_ONLY, commands: () => { throw new Error("Kein Menü ohne Telegram"); }, log: () => {} });
+    await runtime.start(() => {});
+    expect(fetchCalls).toEqual([]);
+  });
+
+  for (const intake of intakes.filter(i => i.mode !== "polling")) {
+    test(`${intake.mode}: nach gescheiterter Anmeldung kein Menü`, async () => {
+      const bot = fakeBot(TOKEN);
+      bot.init = async () => { throw new Error("Anmeldung abgelehnt"); };
+      const runtime = createTelegramRuntime({
+        env: { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_USER_ID: USER }, intake,
+        createBot: () => bot as unknown as Bot, commands: () => commandRegistry.list("telegram"), log: line => logs.push(line),
+      });
+      try {
+        await runtime.start(() => {});
+        expect(bot.calls.filter(c => c.method === "setMyCommands")).toEqual([]);
+      } finally {
+        runtime.stop();
+      }
+    });
+  }
+});
 
 describe("ohne Telegram (nur WebUI)", () => {
   test("keine Bot-Fabrik, keine Agenten-Bots, kein Netz; Topic-API und Voice-Sender fehlen", async () => {
@@ -94,6 +194,7 @@ describe("ohne Telegram (nur WebUI)", () => {
     expect(runtime.voiceSender).toBeUndefined();
     await runtime.initialize();
     expect(runtime.agents.agentForMention("@agent_bot hallo")).toBeNull();
+    expect(runtime.agents.usernames()).toEqual([]);
     expect(created).toEqual([]);
     expect(agentFactory).toEqual([]);
     expect(logs).toContain("Telegram nicht eingerichtet: nur WebUI");
@@ -191,6 +292,7 @@ describe("mit Telegram (wie bisher)", () => {
     const bots: ReturnType<typeof fakeBot>[] = [];
     const runtime = createTelegramRuntime({
       env: { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_USER_ID: USER, ...extraEnv },
+      commands: () => commandRegistry.list("telegram"),
       createBot: token => {
         const b = fakeBot(token);
         bots.push(b);
@@ -216,6 +318,10 @@ describe("mit Telegram (wie bisher)", () => {
     expect(ready).toBe(0);
     bots[0].fireOnStart();
     expect(ready).toBe(1);
+    expect(bots[0].calls.filter(c => c.method === "setMyCommands")).toEqual([{
+      method: "setMyCommands",
+      args: [commandRegistry.list("telegram").map(c => ({ command: c.name, description: c.description }))],
+    }]);
     // grammY ruft onStart nach einem Neustart des Pollings erneut: Ziele nicht doppelt
     bots[0].fireOnStart();
     expect(ready).toBe(1);
@@ -233,6 +339,10 @@ describe("mit Telegram (wie bisher)", () => {
     await runtime.initialize();
     expect(bots.map(b => b.token)).toEqual([TOKEN, AGENT_TOKEN]);
     expect(bots[1].calls.filter(c => c.method === "init")).toHaveLength(1);
+    void runtime.start(() => {});
+    bots[0].fireOnStart();
+    expect(bots[0].calls.filter(c => c.method === "setMyCommands")).toHaveLength(1);
+    expect(bots[1].calls.filter(c => c.method === "setMyCommands")).toHaveLength(0);
     expect(runtime.agents.agentForMention("@agent_bot hallo")?.agent).toBe("research");
     expect(telegramCalls()).toEqual([]);
   });
@@ -241,6 +351,7 @@ describe("mit Telegram (wie bisher)", () => {
     const sent: unknown[] = [];
     const agents: AgentBots = {
       initialize: async () => {},
+      usernames: () => [],
       agentForMention: () => null,
       sendAsAgent: async (...args) => { sent.push(args); },
       sendTypingAsAgent: async () => {},

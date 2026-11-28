@@ -15,7 +15,7 @@ import { abortEngineCalls } from "../lib/engines";
 import { formatGoalStatus, getGoal, pauseGoal, setGoal, startGoalWork, updateGoal } from "../lib/goal-engine";
 import { runGoalAction } from "../lib/goal-actions";
 import { learnFromSource } from "../lib/learn";
-import { addFact, addGoal, cancelGoal, completeGoal, deleteFact, listGoals } from "../lib/memory";
+import { addFact, addGoal, listGoals, resolveSearch } from "../lib/memory";
 import { createRoutineFromSession } from "../lib/session-routine";
 import { getSessionsForKey, isSessionModeEnabled, sessionEpoch, type BotSession } from "../lib/session-manager";
 import { creditReport, planReport } from "../lib/spend/credit";
@@ -58,10 +58,8 @@ export function createBotCommandServices(deps: BotCommandServicesDeps): CommandS
     // /remember, /recall und Co. (Issue #333)
     memory: {
       addFact,
-      deleteFact,
+      resolveSearch,
       addGoal,
-      completeGoal,
-      cancelGoal,
       facts: () => storeOr([], store => store.memory.facts()),
       searchMessages: (chatId, query, limit) => storeOr([], store => store.messages.search(chatId, query, limit)),
     },

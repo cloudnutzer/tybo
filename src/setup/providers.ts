@@ -4,8 +4,8 @@
  * Anbieter-Antwort durch (redact). Netz und Befehle kommen von außen, damit
  * Tests ohne Netz laufen.
  *
- * Alle Prüfungen lesen nur. Ausnahme: sendTelegramTest schickt eine
- * Testnachricht an die eigene Nutzer-ID, darum geht es dort.
+ * Lesende Prüfungen sind von Testnachrichten, Schreibproben und Modellaufrufen
+ * getrennt; der Prüfbericht sperrt alle Methoden mit Wirkung nach außen.
  */
 
 import { claudeAuthProblem } from "../lib/engines/claude-auth";
@@ -13,6 +13,9 @@ import { openCodeProviderKeysIn, parseOpenCodeAuthList } from "../lib/engines/ch
 import { parseOpenCodeVersion } from "../lib/engines/opencode";
 import { filterSubprocessEnv, SUBPROCESS_MARKER } from "../lib/subprocess-env";
 import { supabaseHeaders } from "../lib/supabase-keys";
+import { probeSchema, type SchemaProbeResult } from "../lib/schema-probe";
+import { FULL_SCHEMA_SQL_HINT, messageWriteProbe } from "./supabase-manual";
+import { isSupabaseCloudUrl } from "./supabase-management";
 import type { CommandRunner, HttpFetch } from "./context";
 import { redact } from "./model";
 
@@ -71,6 +74,10 @@ export interface Providers {
    * belegt tests/schema-grants-pg.test.ts.
    */
   supabaseWriteProbe(url: string, key: string): Promise<ProbeResult>;
+  /** Nur lesend; im Verbindungstest ausschließlich für selbst eingetragene Zugangsdaten. */
+  supabaseSchemaProbe(url: string, key: string): Promise<SchemaProbeResult>;
+  /** Zusätzliche Nachricht mit session_key anlegen und samt Suchwarteschlange entfernen. */
+  supabaseMessageWriteProbe(url: string, key: string): Promise<ProbeResult>;
   /** context: Ordner und Umgebung des Aufrufs (ohne: gefilterte Umgebung dieses Prozesses) */
   claudeVersion(claudePath: string, context?: ClaudeRunContext): Promise<ClaudeVersionResult>;
   /** Echter Probeaufruf; context wie bei claudeVersion */
@@ -101,6 +108,7 @@ export const OPENROUTER_KEY_URL = "https://openrouter.ai/api/v1/key";
 export const OLLAMA_TAGS_URL = "http://localhost:11434/api/tags";
 const CLAUDE_PROBE_TIMEOUT_MS = 90_000;
 const ENGINE_CHECK_TIMEOUT_MS = 10_000;
+const SUPABASE_RESTORE_HINT = "Im Dashboard von Supabase „Restore project“ bzw. „Resume project“ wählen.";
 
 export const CODEX_MISSING = "Codex nicht gefunden (anderer Pfad über CODEX_PATH in .env). Installieren: npm install -g @openai/codex";
 export const CODEX_LOGGED_OUT = "Codex ist nicht angemeldet. Im Terminal „codex login“ ausführen.";
@@ -266,10 +274,22 @@ export function createProviders(deps: ProviderDeps): Providers {
           return { ok: false, message: "Supabase lehnt den Schlüssel ab. Den Secret-Schlüssel (sb_secret_…) oder service_role aus Project Settings, API Keys nehmen." };
         }
         if (res.status === 404 || res.status === 406) {
-          return { ok: false, message: "Die Tabelle messages fehlt. db/schema.sql im SQL-Editor von Supabase ausführen." };
+          return { ok: false, message: `Die Tabelle messages fehlt. ${FULL_SCHEMA_SQL_HINT}` };
+        }
+        if (isSupabaseCloudUrl(url) && res.status >= 500 && res.status < 600) {
+          // Nur 540 belegt eine Pause; andere Serverfehler können auch beim ersten Start auftreten.
+          const reason = res.status === 540
+            ? "Das Projekt bei Supabase ist pausiert (HTTP 540)."
+            : `Das Projekt antwortet nicht (HTTP ${res.status}). Ist es pausiert?`;
+          return { ok: false, message: `${reason} ${SUPABASE_RESTORE_HINT}` };
         }
         return { ok: false, message: `Supabase antwortet mit einem Fehler (HTTP ${res.status}).` };
       } catch (e) {
+        if (e instanceof Error && e.name === "TimeoutError") {
+          return { ok: false, message: isSupabaseCloudUrl(url)
+            ? `Das Projekt antwortet nicht (Zeitüberschreitung). Ist es pausiert? ${SUPABASE_RESTORE_HINT}`
+            : "Supabase antwortet nicht (Zeitüberschreitung). Erreichbarkeit und Auslastung des Servers prüfen." };
+        }
         return { ok: false, message: `Supabase ist nicht erreichbar (${redact(errorText(e), [key], 120)}). Adresse prüfen.` };
       }
     },
@@ -287,7 +307,7 @@ export function createProviders(deps: ProviderDeps): Providers {
           return { ok: false, message: "Supabase lässt mit diesem Schlüssel nicht in memory schreiben. Den Secret-Schlüssel (sb_secret_…) oder service_role nehmen." };
         }
         if (res.status === 404) {
-          return { ok: false, message: "Die Tabelle memory fehlt. db/schema.sql im SQL-Editor von Supabase ausführen." };
+          return { ok: false, message: `Die Tabelle memory fehlt. ${FULL_SCHEMA_SQL_HINT}` };
         }
         if (!res.ok) return { ok: false, message: `Die Schreibprobe in memory ist fehlgeschlagen (HTTP ${res.status}).` };
         id = insertedId(await jsonOf(res));
@@ -313,6 +333,9 @@ export function createProviders(deps: ProviderDeps): Providers {
         return { ok: false, message: `Schreiben in memory geht, aber beim Löschen der Testzeile ist Supabase nicht erreichbar (${redact(errorText(e), [key], 120)}). ${leftover}` };
       }
     },
+
+    supabaseSchemaProbe: (url, key) => probeSchema({ url, key, fetch }),
+    supabaseMessageWriteProbe: (url, key) => messageWriteProbe(fetch, url, key),
 
     async claudeVersion(claudePath, context = {}) {
       // Ohne Kontext die gefilterte Umgebung wie bei der Probe, nie die ungefilterte dieses Prozesses (Issue #349)

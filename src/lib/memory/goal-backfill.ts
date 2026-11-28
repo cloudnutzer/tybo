@@ -30,6 +30,7 @@ import { atomicWriteFile } from "../atomic-file";
 import { acquireFileLock, releaseFileLock } from "../file-lock";
 import { NOT_DISPLAY_ONLY_FILTER } from "../store/supabase/messages";
 import { parseDeadline } from "../when";
+import { extractIntentTags } from "../tag-protocol";
 import { parseMemoryIntents } from "./intents";
 
 /** So viele Zeilen je Abruf; Supabase liefert ohnehin höchstens 1000 */
@@ -73,7 +74,7 @@ export function goalCandidates(replies: OldReply[], timeZone: string): GoalCandi
   for (const reply of replies) {
     const mentionedAt = new Date(reply.created_at);
     if (!Number.isFinite(mentionedAt.getTime())) continue;
-    for (const intent of parseMemoryIntents(reply.content)) {
+    for (const intent of parseMemoryIntents(extractIntentTags(reply.content))) {
       if (intent.type !== "goal") continue;
       const key = goalKey(intent.text);
       const deadline = fixedDeadline(intent.deadline, mentionedAt, timeZone);

@@ -20,14 +20,14 @@
 
 import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { BRAND } from "../../brand";
 import { isBrandRepoUrl } from "../../lib/repo-remote";
 import { claudeRunContext } from "../checks/report";
 import { readSetupEnv, type SetupContext } from "../context";
 import { stateFromCount, type SetupStep, type StatusItem } from "../model";
 import { versionOnly, type ClaudeRunContext } from "../providers";
-import { envValues } from "./common";
+import { envValues, writeEnv } from "./common";
 import { engineItem, SETUP_ENGINE_LABELS, setupEngine, withoutClaudeText } from "../engine";
 import type { SelectableEngine } from "../../lib/settings";
 
@@ -63,8 +63,22 @@ export const CLAUDE_INSTALL = "curl -fsSL https://claude.ai/install.sh | bash";
 export const CLAUDE_INSTALL_WINDOWS = "npm install -g @anthropic-ai/claude-code";
 /** claude liegt in ~/.local/bin, der Ordner ist in dieser Sitzung nicht im PATH */
 export const CLAUDE_NOT_IN_PATH =
-  "Claude CLI liegt in ~/.local/bin, das ist noch nicht im PATH: neue Sitzung öffnen. Hilft das nicht, die Zeile darunter in ~/.bashrc bzw. ~/.zshrc eintragen.";
-export const LOCAL_BIN_PATH_FIX = 'export PATH="$HOME/.local/bin:$PATH"';
+  "Claude CLI liegt in ~/.local/bin, das ist noch nicht im PATH.";
+
+/** Nur eine Anleitung: Startdateien ändert ausschließlich der Nutzer durch Kopieren. */
+export function localBinPathFix(ctx: Pick<SetupContext, "platform" | "shell">): string {
+  const command = (file: string) => `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/${file} && source ~/${file}`;
+  const bashFile = ctx.platform === "darwin" ? ".bash_profile" : ".bashrc";
+  const shell = ctx.shell?.split("/").at(-1);
+  if (shell === "zsh") return command(".zshrc");
+  if (shell === "bash") return command(bashFile);
+  return `Für zsh: ${command(".zshrc")}\nFür bash: ${command(bashFile)}`;
+}
+
+function pathHint(ctx: SetupContext): string {
+  const session = ctx.platform === "linux" ? " Unter Linux zuerst eine neue Sitzung öffnen. Hilft das nicht:" : "";
+  return `${CLAUDE_NOT_IN_PATH}${session} Für den Befehl claude im Terminal die passende Zeile darunter kopieren und dort ausführen.`;
+}
 /** Einrichtungsmodus im Browser: kein Probeaufruf, ehrlich gesagt */
 export const CLAUDE_LOGIN_NOT_CHECKED =
   "Ob die Claude CLI angemeldet ist, prüft die Einrichtung im Browser nicht (kein Modellaufruf). Im Terminal mit „claude“ prüfen.";
@@ -87,6 +101,15 @@ async function claudePath(ctx: SetupContext): Promise<string> {
   return (await configuredClaudePath(ctx)) ?? "claude";
 }
 
+function localClaudePath(ctx: SetupContext): string {
+  // Den Einstiegspfad behalten: der Installer kann dessen Link beim Update austauschen.
+  return resolve(ctx.home, ".local", "bin", "claude");
+}
+
+async function loginCommand(ctx: SetupContext): Promise<string> {
+  return (await configuredClaudePath(ctx)) === localClaudePath(ctx) ? "~/.local/bin/claude" : "claude";
+}
+
 /** Ordner und Umgebung jedes Claude-Aufrufs hier: Anmeldung wie im Bericht allein aus der .env des Projekts (Issue #349) */
 async function claudeContext(ctx: SetupContext): Promise<ClaudeRunContext> {
   return claudeRunContext(ctx, await readSetupEnv(ctx));
@@ -106,7 +129,7 @@ async function isFile(path: string): Promise<boolean> {
  * Dann ein PATH-Hinweis statt einer Neuinstallation, aber nur, wenn
  * CLAUDE_PATH nicht gesetzt ist und die Datei dort selbst eine Version meldet.
  */
-async function claudeItem(ctx: SetupContext): Promise<StatusItem> {
+async function claudeItem(ctx: SetupContext): Promise<{ item: StatusItem; localAvailable: boolean }> {
   const configured = await configuredClaudePath(ctx);
   const context = await claudeContext(ctx);
   const claude = await ctx.providers.claudeVersion(configured ?? "claude", context);
@@ -116,14 +139,14 @@ async function claudeItem(ctx: SetupContext): Promise<StatusItem> {
     detail: claude.message,
     fix: claude.ok ? undefined : claudeInstall(ctx.platform),
   };
-  if (claude.ok || !claude.notFound || configured || ctx.platform === "win32") return item;
-  const local = join(ctx.home, ".local", "bin", "claude");
-  if (!(await isFile(local))) return item;
+  if (claude.ok || !claude.notFound || configured || ctx.platform === "win32") return { item, localAvailable: false };
+  const local = localClaudePath(ctx);
+  if (!(await isFile(local))) return { item, localAvailable: false };
   const direct = await ctx.providers.claudeVersion(local, context);
   if (!direct.ok) {
-    return { ...item, detail: "Claude CLI liegt in ~/.local/bin, startet dort aber nicht. Neu installieren." };
+    return { item: { ...item, detail: "Claude CLI liegt in ~/.local/bin, startet dort aber nicht. Neu installieren." }, localAvailable: false };
   }
-  return { ...item, detail: CLAUDE_NOT_IN_PATH, fix: LOCAL_BIN_PATH_FIX };
+  return { item: { ...item, detail: pathHint(ctx), fix: localBinPathFix(ctx) }, localAvailable: true };
 }
 
 /**
@@ -165,12 +188,13 @@ async function repoLink(ctx: SetupContext): Promise<RepoLink> {
 interface Checks {
   engine: SelectableEngine;
   items: StatusItem[];
+  canConfirm: boolean;
 }
 
 async function checks(ctx: SetupContext): Promise<Checks> {
   const { engine } = await setupEngine(ctx);
   const bunOk = versionAtLeast(ctx.bunVersion, MIN_BUN_VERSION);
-  const claude = await claudeItem(ctx);
+  const { item: claude, localAvailable } = await claudeItem(ctx);
   const git = await ctx.run(["git", "--version"], { timeoutMs: 10_000 });
   const gitOk = git.code === 0;
   // Nur die Versionsnummer, nie die rohe Ausgabe
@@ -197,7 +221,7 @@ async function checks(ctx: SetupContext): Promise<Checks> {
     detail: link ? `${gitFound} ${link.note}` : "Git nicht gefunden.",
     fix: link ? link.fix : gitFix(ctx.platform),
   });
-  return { engine, items };
+  return { engine, items, canConfirm: engine === "claude" && localAvailable };
 }
 
 /** Pflicht sind alle Einträge außer den Hinweisen */
@@ -231,9 +255,14 @@ export const prerequisitesStep: SetupStep = {
   description: "Programme, die auf dem Rechner sein müssen. Die Einrichtung installiert sie nicht selbst.",
   optional: false,
   fields: [],
+  confirmation: {
+    input: "useLocalClaude",
+    question: "Claude liegt in ~/.local/bin. Diesen Pfad verwenden?",
+    acceptLabel: "Pfad verwenden",
+  },
 
   async status(ctx) {
-    const { engine, items } = await checks(ctx);
+    const { engine, items, canConfirm } = await checks(ctx);
     const needed = required(items);
     const state = stateFromCount(needed.filter(i => i.ok).length, needed.length);
     const missing = needed.filter(i => !i.ok).map(i => i.label);
@@ -244,15 +273,33 @@ export const prerequisitesStep: SetupStep = {
         : `${presentText(engine)} sind da.${warnings(items)}`,
       fields: [],
       items,
+      canConfirm,
+    };
+  },
+
+  async apply(values, ctx) {
+    if (values.useLocalClaude !== "true") {
+      return { ok: false, message: "Ohne Zustimmung wurde nichts gespeichert.", changed: [] };
+    }
+    // Nur der vom Server ermittelte Pfad; keine Pfadangabe aus einer Oberfläche.
+    if ((await setupEngine(ctx)).engine !== "claude" || !(await claudeItem(ctx)).localAvailable) {
+      return { ok: false, message: "Der lokale Claude-Pfad kann nicht übernommen werden. Bitte die Voraussetzungen erneut prüfen.", changed: [] };
+    }
+    const result = await writeEnv(ctx, [["CLAUDE_PATH", localClaudePath(ctx)]]);
+    if (!result.ok) return result;
+    return {
+      ...result,
+      message: "Claude aus ~/.local/bin für tybo übernommen. Zur Anmeldung im Terminal ~/.local/bin/claude starten und /login ausführen. Ein laufender Bot verwendet den Pfad erst beim nächsten Start.",
     };
   },
 
   async test(_values, ctx) {
     const { engine, items } = await checks(ctx);
     const claude = items.find(i => i.label === "Claude CLI")!;
+    const command = await loginCommand(ctx);
     if (ctx.noModelCalls) {
       const failed = required(items).filter(i => !i.ok);
-      const loginNote = engine === "claude" ? ` ${CLAUDE_LOGIN_NOT_CHECKED}` : "";
+      const loginNote = engine === "claude" ? ` ${CLAUDE_LOGIN_NOT_CHECKED.replace("„claude“", `„${command}“`)}` : "";
       return {
         ok: failed.length === 0,
         message: failed.length ? failedText(engine, failed) : `${presentText(engine)} sind da.${loginNote}${warnings(items)}`,
@@ -265,8 +312,8 @@ export const prerequisitesStep: SetupStep = {
         items.push({
           label: "Claude-Anmeldung",
           ok: probe.ok,
-          detail: probe.message,
-          fix: probe.ok ? undefined : "claude  (dann /login)",
+          detail: probe.message.replace("„claude“", `„${command}“`),
+          fix: probe.ok ? undefined : `${command}  (dann /login)`,
         });
       } else {
         // Anderer Motor (Issue #566): ohne Anmeldung nur ein Hinweis
@@ -275,7 +322,7 @@ export const prerequisitesStep: SetupStep = {
           ok: false,
           optional: true,
           detail: `${CLAUDE_NOT_LOGGED_IN_WARNING} ${await withoutClaudeText(ctx)}`,
-          fix: "claude  (dann /login)",
+          fix: `${command}  (dann /login)`,
         });
       }
     }

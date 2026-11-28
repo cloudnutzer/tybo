@@ -15,9 +15,9 @@ import type { Message } from "../../lib/store/types";
 import type { TurnTools } from "../../lib/turn-tools";
 
 export const VOICE_TEXT = {
-  off: "Voice is not configured. Set ELEVENLABS_API_KEY + ELEVENLABS_VOICE_ID or GEMINI_API_KEY in .env",
-  noAudio: "Could not generate voice. Here's the text response:",
-  failed: "Something went wrong processing your voice request.",
+  off: "Die Sprachausgabe ist noch nicht eingerichtet. Richte eine lokale Stimme mit tybo setup sprache ein oder setze für eine Cloud-Stimme ELEVENLABS_API_KEY plus ELEVENLABS_VOICE_ID oder GEMINI_API_KEY in der .env.",
+  noAudio: "Die Sprachausgabe hat nicht geklappt. Prüfe die Stimme mit tybo setup sprache. Hier ist die Antwort als Text:",
+  failed: "Deine Sprachanfrage konnte nicht verarbeitet werden. Versuch es noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status.",
 } as const;
 
 /** Was vom grammY-Context gebraucht wird */

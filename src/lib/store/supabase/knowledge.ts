@@ -18,6 +18,8 @@
  * CONTEXT_TERMS in knowledge-base.ts), also 3 bis 6 Abfragen, parallel.
  * Jede hat ihre eigene Grenze, damit viele neue Einträge einer Kategorie
  * oder Treffer eines Worts die anderen nicht verdrängen.
+ * Folgenachrichten setzen beide Grenzen auf 0: Der Rückfall liest dann
+ * keine Tabellen. Ihre eigene Schwelle gilt nur für die Kontext-RPC.
  *
  * Tabellen-, Spalten- und Funktionsnamen sind Schnittstelle zur Datenbank.
  * Fehler und Ausnahmen ergeben leere Listen bzw. einen Schreibfehler; nur der
@@ -25,12 +27,14 @@
  * trennen kann.
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { supabaseFetch } from "../../supabase-request";
 import { containsPattern } from "../../../../supabase/functions/_shared/like-pattern";
 import { embedWithConfig, type ConfiguredEmbedding } from "../../embedding";
 import { supabaseHeaders } from "../../supabase-keys";
 import { knowledgeTerms } from "../knowledge-terms";
 import type { KnowledgeStore } from "../ports";
 import type { KnowledgeCategory, KnowledgeContextQuery, KnowledgeEntry, KnowledgeHit, KnowledgeWriteResult } from "../types";
+import { deleteKnowledgeEntry, deletionRows, requireClient } from "./deletion";
 import type { ClientSource } from "./messages";
 
 const TABLE = "knowledge";
@@ -67,7 +71,7 @@ async function embedViaEdge(id: string, text: string): Promise<void> {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) return;
   try {
-    const response = await fetch(`${url}/functions/v1/embed-knowledge`, {
+    const response = await supabaseFetch(`${url}/functions/v1/embed-knowledge`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...supabaseHeaders(key) },
       body: JSON.stringify({ knowledge_id: id, text }),
@@ -143,15 +147,15 @@ export function supabaseKnowledge(clientSource: ClientSource, deps: KnowledgeDep
       return (category ? query.eq("category", category) : query).order("updated_at", { ascending: false }).limit(limit);
     });
 
-  /** Rückfall ohne knowledge_context: je Vorrang-Kategorie und je Suchwort eine eigene Abfrage */
+  /** Rückfall ohne knowledge_context: Abfragen nur für aktivierte Vorrang- und Textauswahl. */
   const contextByTables = async (client: SupabaseClient, q: KnowledgeContextQuery): Promise<KnowledgeHit[]> => {
     const [priority, textual] = await Promise.all([
       Promise.all(
-        PRIORITY_CATEGORIES.map(category =>
+        (q.perCategory > 0 ? PRIORITY_CATEGORIES : []).map(category =>
           rows(() => live(client).eq("category", category).order("updated_at", { ascending: false }).limit(q.perCategory)),
         ),
       ),
-      Promise.all(q.terms.map(term => textSearch(client, [term], q.perTerm))),
+      Promise.all((q.perTerm > 0 ? q.terms : []).map(term => textSearch(client, [term], q.perTerm))),
     ]);
     if (q.strict && [...priority, ...textual].includes(null)) throw new Error(CONTEXT_UNREADABLE);
     const picked: KnowledgeHit[] = [
@@ -162,6 +166,11 @@ export function supabaseKnowledge(clientSource: ClientSource, deps: KnowledgeDep
   };
 
   return {
+    deleteById: id => deleteKnowledgeEntry(requireClient(clientSource()), id),
+    async byId(id) {
+      const rows = await deletionRows(() => live(requireClient(clientSource())).eq("id", id));
+      return (rows[0] as KnowledgeEntry | undefined) ?? null;
+    },
     add: entry =>
       withClient<KnowledgeWriteResult>({ ok: false, message: KNOWLEDGE_TEXT.notConfigured }, async client => {
         const row = {
@@ -190,14 +199,19 @@ export function supabaseKnowledge(clientSource: ClientSource, deps: KnowledgeDep
         return { ok: true, message: KNOWLEDGE_TEXT.saved(entry) };
       }),
 
-    recent: (limit, category) =>
-      withClient<KnowledgeEntry[]>([], async client => {
-        const found = await rows(() => {
-          const query = live(client);
-          return (category ? query.eq("category", category) : query).order("updated_at", { ascending: false }).limit(limit);
-        });
-        return (found ?? []) as unknown as KnowledgeEntry[];
-      }),
+    async recent(limit, category, options = {}) {
+      const client = clientSource();
+      if (!client) {
+        if (options.strict) requireClient(client);
+        return [];
+      }
+      const read = () => {
+        const query = live(client);
+        const ordered = (category ? query.eq("category", category) : query).order("updated_at", { ascending: false }).order("id");
+        return options.offset ? ordered.range(options.offset, options.offset + limit - 1) : ordered.limit(limit);
+      };
+      return ((options.strict ? await deletionRows(read) : await rows(read)) ?? []) as unknown as KnowledgeEntry[];
+    },
 
     search: (query, limit, category) =>
       withClient<KnowledgeHit[]>([], async client => {
@@ -232,7 +246,7 @@ export function supabaseKnowledge(clientSource: ClientSource, deps: KnowledgeDep
             p_per_category: q.perCategory,
             p_per_term: q.perTerm,
             p_matches: q.matches,
-            match_threshold: SIMILARITY_THRESHOLD,
+            match_threshold: q.matchThreshold ?? SIMILARITY_THRESHOLD,
           }),
         );
         if (!answer) return contextByTables(client, q);

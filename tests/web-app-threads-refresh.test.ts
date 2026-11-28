@@ -168,6 +168,22 @@ async function runChain(app: ReturnType<typeof setup>, limit = 1_000) {
 const pendingFor = (n: number, open: ThreadItem[]) => Array.from({ length: n }, () => ({ enabled: true, count: open.length, pending: true, open, closed: [] }));
 const done = (open: ThreadItem[]) => ({ enabled: true, count: open.length, pending: false, open, closed: [] });
 
+test("Symbol für Fäden: zweistelliger Zähler hörbar, ausgeschaltet verborgen, null ohne Pille", async () => {
+  const app = setup([done(Array.from({ length: 12 }, (_, i) => item(i + 1)))]);
+  await settle();
+  expect(app.elements["open-threads"].hidden).toBe(false);
+  expect(app.count()).toBe("12");
+  expect(app.elements["threads-count"].attributes["aria-label"]).toBe("12 offene Fäden");
+  app.server.threads = [{ enabled: false, count: 0, open: [], closed: [] }];
+  app.openView();
+  await settle();
+  expect(app.elements["open-threads"].hidden).toBe(true);
+  const empty = setup([done([])]);
+  await settle();
+  expect(empty.elements["open-threads"].hidden).toBe(false);
+  expect(empty.elements["threads-count"].hidden).toBe(true);
+});
+
 async function started() {
   const noon = new Date();
   noon.setHours(12, 0, 0, 0);

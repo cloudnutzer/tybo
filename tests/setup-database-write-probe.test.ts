@@ -61,9 +61,14 @@ function fakeSupabase(base: string, answers: Partial<Record<"GET" | "POST" | "DE
 
 async function ctxWith(base: string, options: { env?: string; answers?: Parameters<typeof fakeSupabase>[1] } = {}) {
   const net = fakeSupabase(base, options.answers);
+  // Hier die bisherige memory-Probe isolieren; Schema und Nachrichten werden
+  // in setup-database-manual.test.ts gegen die echten Provider geprüft.
+  const providers = createProviders({ fetch: net.fetch, run: fakeRun(), subprocessEnv: () => ({}) });
+  providers.supabaseSchemaProbe = async () => ({ state: "ok" });
+  providers.supabaseMessageWriteProbe = async () => ({ ok: true, message: "Nachrichten-Schreibprobe bestanden." });
   const ctx = await makeCtx({
     env: options.env,
-    overrides: { providers: createProviders({ fetch: net.fetch, run: fakeRun(), subprocessEnv: () => ({}) }) as any },
+    overrides: { providers },
   });
   return { ctx, net };
 }
@@ -84,7 +89,7 @@ describe("Verbindungstest: Lesen, Insert, Cleanup", () => {
       const result = await databaseStep.test!({ DB_BACKEND: "supabase", SUPABASE_URL: FAKE.supabaseUrl, SUPABASE_SERVICE_ROLE_KEY: key }, ctx);
       expect(result.ok).toBe(true);
       expect(result.message).toBe(
-        "Supabase erreichbar, Tabelle messages lesbar. Schreibprobe bestanden: Testzeile in memory angelegt und wieder gelöscht.",
+        "Supabase erreichbar, Tabelle messages lesbar. Schreibprobe bestanden: Testzeile in memory angelegt und wieder gelöscht. Nachrichten-Schreibprobe bestanden.",
       );
       expect(net.lines()).toEqual(READ_WRITE_DELETE);
       for (const { headers } of net.seen) {

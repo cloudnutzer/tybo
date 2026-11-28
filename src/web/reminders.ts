@@ -33,6 +33,13 @@ export interface ReminderRecord {
   overdue: boolean;
   /** Ort wie in /erinnerungen (Direktchat, General, Topic, Web-Gespräch) */
   place: string;
+  lastError: string | null;
+}
+
+export interface UnconfirmedReminderRecord extends Pick<ReminderRecord, "id" | "text" | "place" | "lastError"> {
+  reportedAt: string;
+  reportedText: string;
+  stateText: string;
 }
 
 /** Ausgang einer Absage, wie die Quelle ihn liefert (CancelOutcome in src/lib/schedule/overview.ts) */
@@ -41,6 +48,8 @@ export type ReminderCancelStatus = "cancelled" | "sending" | "already-cancelled"
 export interface RemindersPort {
   /** Offene Erinnerungen nach Fälligkeit */
   list(): Promise<ReminderRecord[]>;
+  /** Höchstens fünf unbestätigte Zustellungen mit neuem Stand in den letzten sieben Tagen */
+  unconfirmed(): Promise<UnconfirmedReminderRecord[]>;
   /** Sagt den Eintrag mit genau dieser ID ab; text ist die Antwort wie /erinnerungen */
   cancel(id: string): Promise<{ status: ReminderCancelStatus; text: string }>;
 }
@@ -66,8 +75,10 @@ export function createRemindersApi(port: RemindersPort, log: (message: string) =
   return {
     async get() {
       let reminders: ReminderRecord[];
+      let unconfirmed: UnconfirmedReminderRecord[];
       try {
         reminders = await port.list();
+        unconfirmed = await port.unconfirmed();
       } catch (e) {
         log(`Erinnerungen nicht lesbar (${e instanceof Error ? e.name : typeof e})`);
         return { status: 500, body: { error: REMINDERS_API_TEXT.failed } };
@@ -83,7 +94,9 @@ export function createRemindersApi(port: RemindersPort, log: (message: string) =
         overdue: r.overdue,
         place: r.place,
       }));
-      return { status: 200, body: { count: items.length, reminders: items } };
+      const recent = unconfirmed.map(r => ({ id: r.id, text: r.text, place: r.place, lastError: r.lastError,
+        reportedAt: r.reportedAt, reportedText: r.reportedText, stateText: r.stateText }));
+      return { status: 200, body: { count: items.length, reminders: items, unconfirmed: recent } };
     },
 
     async cancel(id) {

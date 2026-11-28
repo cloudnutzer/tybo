@@ -137,6 +137,7 @@ for (const path of ["ChatHub", "Telegram"] as const) {
         expect(c.calls).toHaveLength(1);
         expect(c.saved.filter(m => m.role === "user")).toHaveLength(1);
         expect(c.saved[0].metadata).toMatchObject(jobReportMetadata({ id, run: 1 }));
+        expect(c.calls[0]!.currentMessageId).toBe(jobReportMetadata({ id, run: 1 }).msgId);
         expect(c.sent).toEqual(hub ? [] : ["Antwort: 42."]);
         expect((await readStatus(root, id))?.returnDelivery?.state).toBe("done");
       } finally {
@@ -173,6 +174,7 @@ test("reines Web-Gespräch: echter Server und Hub, Meldung vor Antwort, keine Nu
   expect(visible[1].text).toContain("Antwort: 42.");
   expect(c.applied).toEqual([]); expect(c.staged).toHaveLength(1); expect(c.threads).toEqual([]);
   expect(c.saved[0].metadata).toMatchObject(jobReportMetadata({ id, run: 1 }));
+  expect(c.calls[0]!.currentMessageId).toBe(jobReportMetadata({ id, run: 1 }).msgId);
 });
 
 test("ChatHub busy bleibt pending; Neustart lehnt ab, ohne Eingabe oder Fehlerblase abzulegen", async () => {

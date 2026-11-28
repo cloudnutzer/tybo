@@ -35,10 +35,10 @@ function anchors(markdown: string): Set<string> {
 }
 
 describe("docs/server.md", () => {
-  test("Tabelle „Was mit welchem Motor geht“ mit Kopf und den Zeilen zu Jobs, Nebenaufgaben und WhatsApp", () => {
+  test("Tabelle „Was mit welchem Motor geht“ mit Kopf und den Zeilen zu Jobs, Nebenaufgaben und Chat", () => {
     expect(DOC).toContain("## Was mit welchem Motor geht");
     expect(DOC).toContain("| Was | Claude Code | Codex ohne Claude |");
-    for (const row of ["Hintergrund-Jobs", "Nebenaufgaben", "Check-in", "WhatsApp", "Ersatzmodelle", "Chat in Telegram, WebUI und Terminal"]) {
+    for (const row of ["Hintergrund-Jobs", "Nebenaufgaben", "Check-in", "Ersatzmodelle", "Chat in Telegram, WebUI und Terminal"]) {
       expect(DOC).toMatch(new RegExp(`^\\| [^\\n]*${row}`, "m"));
     }
   });
@@ -66,6 +66,14 @@ describe("docs/server.md", () => {
   test("Server ohne Webhook: Polling braucht keine öffentliche Adresse", () => {
     expect(DOC).toContain("**keine öffentliche Adresse**");
     expect(DOC).toContain("`TYBO_PROFILE=local`");
+  });
+
+  test("WebUI auf dem Server: eigener Reverse-Proxy nicht unterstützt, Verweis auf Fernzugang (Issue #570)", () => {
+    const section = DOC.slice(DOC.indexOf("Die WebUI bleibt auch auf einem Server"), DOC.indexOf("\n## Ohne Claude-Konto"))
+      .replace(/\s+/g, " ");
+    expect(section).toContain("Tailscale oder einen Cloudflare Tunnel mit Cloudflare Access");
+    expect(section).toContain("Ein eigener Reverse-Proxy vor der WebUI ist nicht unterstützt");
+    expect(section).toContain("](webui/fernzugang.md#eigener-reverse-proxy-nicht-unterstützt)");
   });
 
   test("jeder relative Link zeigt auf eine Datei und, wenn genannt, einen Anker darin", () => {

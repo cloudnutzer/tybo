@@ -219,10 +219,10 @@ describe("Reiter „Schlüssel\": Liste", () => {
   test("Reiter unter #/einstellungen/schluessel, zwischen Sprechen und Status", async () => {
     const helpers = new Function("document", "window", `${settingsSource}\nreturn { settingsTabFromHash, SETTINGS_TABS };`)(doc, {});
     expect(helpers.settingsTabFromHash("#/einstellungen/schluessel")).toBe("schluessel");
-    expect(helpers.SETTINGS_TABS.map((t: any) => t.label)).toEqual(["Agenten", "Modelle", "Sprechen", "Schlüssel", "Status", "Routinen", "Erinnerungen"]);
+    expect(helpers.SETTINGS_TABS.map((t: any) => t.label)).toEqual(["Agenten", "Modelle", "Sprechen", "Schlüssel", "Status", "Routinen", "Erinnerungen", "Gerät"]);
     const app = await openKeys();
     const tabs = elements["settings-tabs"].children;
-    expect(tabs.map(t => t.attributes["aria-selected"])).toEqual(["false", "false", "false", "true", "false", "false", "false"]);
+    expect(tabs.map(t => t.attributes["aria-selected"])).toEqual(["false", "false", "false", "true", "false", "false", "false", "false"]);
     expect(elements["settings-panel"].attributes["aria-labelledby"]).toBe("settings-tab-schluessel");
     expect(app.requests("GET", "/api/keys")).toHaveLength(1);
   });

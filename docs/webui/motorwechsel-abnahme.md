@@ -394,6 +394,10 @@ dazwischen ausführen.
    … Uhr.“ Ein Ersatzmodell antwortet mit sieben und Herkunftszusatz, etwa
    „(Antwort über kimi-k3)“, „(Antwort über openrouter)“ oder „(Antwort über
    ollama)“. In der WebUI nennt die Metazeile das Ersatzmodell ohne Motor.
+   Bei dieser Rechenfrage steht kein Zusatz „Hinweis: Das Ersatzmodell hat
+   nichts gespeichert.“ Dieser Zusatz gilt für erkannte Merk- und
+   Erinnerungsaufträge ohne aktiven Merk-Tag und steht dann vor dem
+   Herkunftszusatz; siehe [Ersatzmodelle und Gedächtnis](../faq.md#kann-ein-ersatzmodell-etwas-merken-oder-mich-später-erinnern).
    Die globale Meldung aus Schritt 3 darf schon vorher angekommen sein;
    sie wird nicht erst von dieser Nachricht ausgelöst. Scheitert auch das
    Ersatzmodell, steht stattdessen „Gerade ist kein Motor frei, und auch die

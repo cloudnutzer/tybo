@@ -45,7 +45,7 @@ export interface MediaInput {
   topicId?: number;
   /** Nutzertext ohne Vorgabe */
   caption?: string;
-  /** Nur Anzeigename, nie Teil des Speicherpfads */
+  /** Anzeigename und im Web Nachweis der Dokumentendung, nie Teil des Speicherpfads */
   fileName?: string;
   /** Laenge eines Videos in Sekunden, steht dann im Prompt (Telegram, Issue #334) */
   durationSec?: number;
@@ -148,7 +148,7 @@ export async function prepareMedia(input: MediaInput, deps?: Partial<MediaDeps>)
   let ext = input.ext;
   let mime: string | undefined;
   if (web) {
-    const check = checkMediaUpload(input.bytes);
+    const check = checkMediaUpload(input.bytes, input.fileName);
     if (!check.ok) throw new MediaRejectedError(check.reason);
     if (check.kind !== kind) {
       throw new MediaRejectedError(

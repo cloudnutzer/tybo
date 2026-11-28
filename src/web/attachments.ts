@@ -21,13 +21,18 @@ export const FILE_NAME_HEADER = "x-file-name";
 export const UPLOAD_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const KINDS: readonly MediaKind[] = ["image", "document", "audio", "video"];
-/** Nur Typen, die detectMedia liefern kann */
+/** Nur Typen, die detectMedia aus Inhalt und bei Office/Text passender Endung liefern kann */
 const MIMES = new Set([
   "image/png",
   "image/jpeg",
   "image/gif",
   "image/webp",
   "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "text/csv",
+  "text/plain",
   "audio/ogg",
   "audio/mp4",
   "audio/webm",
@@ -48,7 +53,7 @@ export interface MessageAttachment {
   /** Anzeigename, nie Teil eines Pfads */
   name: string;
   size: number;
-  /** Aus den ersten Bytes erkannt, nie aus Kopfzeile oder Name */
+  /** Aus dem Inhalt erkannt, bei Office/Text mit passender Endung; nie aus Content-Type */
   mime: string;
   kind: MediaKind;
 }
@@ -57,6 +62,8 @@ export interface MessageAttachment {
 export interface ApiAttachment extends MessageAttachment {
   url: string;
   previewUrl?: string;
+  /** Die Datei fehlt in der Ablage. Nur für die Antwort, nicht gespeichert. */
+  expired?: boolean;
 }
 
 export function isUploadId(value: unknown): value is string {

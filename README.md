@@ -1,8 +1,8 @@
 # tybo
 
-tybo is an always-on AI assistant that you talk to on Telegram, in the
-browser or in the terminal, with Claude Code doing the actual work on your
-own machine.
+tybo is an always-on AI assistant for one person with their own computer.
+Talk to it on Telegram, in the browser or in the terminal, with Claude Code doing the work.
+You should be comfortable running a few terminal commands; tybo only replies while your computer is running.
 
 - **Telegram and WebUI:** chat from your phone via Telegram, or in the
   browser with the built-in WebUI (installable as an app on your phone);
@@ -11,7 +11,7 @@ own machine.
 - **Engines and automatic switching:** Claude Code provides MCP servers, skills, hooks and `CLAUDE.md`; ordered backup stages can use another Claude model, Codex or OpenCode, with a notice when the engine changes. The Anthropic API is a manual choice.
   Configure backup stages and automatic switching in Settings → Models → Motor; [setup and limits](docs/erweiterungen.md#ersatzstufen-und-automatik) (German).
   Choose an engine per conversation with `/motor`, reset with `/motor standard`, control automation with `/motor auto an` or `/motor auto aus`, refresh with `/motor pruefen`, and inspect tools with `/motor werkzeuge`.
-  The chat's engine pill shows the current choice and reason; Settings → Status → Werkzeuge lists available tools and gaps for each engine.
+  The chat's engine pill shows the current choice and reason; Settings → Status → Werkzeuge lists available tools and gaps for each engine. Button approval applies to tools that tybo runs itself (fallback models, API engine, voice bridge and telephone mode). Claude Code, Codex and OpenCode work with the permissions you give them. [Permissions](docs/einrichtung.md#was-tybo-auf-deinem-rechner-darf) (German).
 - **Agents with topics:** eight agents (research, content, finance,
   strategy, critic and more), each bound to a Telegram forum topic;
   `/board` asks the board agents in turn about one decision.
@@ -32,36 +32,37 @@ own machine.
 
 ## Requirements
 
-- macOS, Linux or Windows
+- macOS, Linux (including Raspberry Pi 5) or Windows
 - [Git](https://git-scm.com)
-- [Bun](https://bun.sh) 1.3.10 or newer
-- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) CLI,
-  installed and logged in, unless Codex does the work ([docs/server.md](docs/server.md)).
+- [Bun](https://bun.sh) 1.3.10 or newer; tybo's installer offers to install it if needed
+- [Claude Code](https://code.claude.com/docs/en/quickstart) CLI, installed and logged in with a paid Claude subscription or an API key, unless Codex does the work ([docs/server.md](docs/server.md)).
+  A free Claude account is insufficient ([plans](https://claude.com/pricing), checked 21.11.2026).
   On macOS, Linux and WSL use the native installer, which needs neither Node.js nor `sudo`:
   `curl -fsSL https://claude.ai/install.sh | bash`, then `claude` and
   `/login`. On Windows (without WSL) the npm way still works:
   `npm install -g @anthropic-ai/claude-code` (needs Node.js 22 or newer)
-- [Node.js](https://nodejs.org) 20 or newer with `npm`, only for PM2 or
-  installing the Claude CLI via npm
-- Autostart: nothing extra on macOS and on Linux with systemd (such as
-  Raspberry Pi OS); Windows and Linux without systemd need
-  [PM2](https://pm2.keymetrics.io) (`npm install -g pm2`)
+- A Supabase account for memory with the default cloud setup (local hosting is also supported)
+- [Node.js](https://nodejs.org) 20 or newer with `npm`, only for PM2 or installing the Claude CLI via npm
+- Autostart: nothing extra on macOS and on Linux with systemd (such as Raspberry Pi OS); Windows and Linux without systemd need [PM2](https://pm2.keymetrics.io) (`npm install -g pm2`)
 - A Telegram account, unless you only use the WebUI
+
+Allow a good half hour for setup, longer on a fresh machine. tybo itself is free; you pay for the engine, with optional provider charges explained under Costs below.
 
 ## Installation
 
-On macOS and Linux (including WSL), one command does it:
+On macOS and Linux (including WSL), one command installs tybo:
 
 ```bash
 curl -fsSL https://tybo.ai/install | sh
 ```
 
-It checks for Git and Bun (offering the official Bun installer if needed),
-clones tybo into `~/tybo`, installs the packages, creates the `tybo`
-command and starts `tybo setup`. It never uses `sudo` and does not install
-Node.js, the Claude CLI or PM2; at the end it lists what is still missing.
-Run the same command again to update. Options such as `--dir` and
-`--no-setup`: [setup guide](docs/einrichtung.md#schnellweg-ein-befehl).
+It checks Git and Bun (offering Bun's installer if needed), clones into `~/tybo`, installs packages and creates the `tybo` command. Before setup, it checks `claude --version` in the PATH, then `~/.local/bin/claude` if needed.
+Without a working Claude CLI, it stops before setup and the browser question (exit code 0, tybo is installed). The final instructions explain installation and login, then `cd ~/tybo && tybo setup` (use your chosen folder with `--dir`).
+For another engine, confirm the question with `j` (default No), or use `--no-setup` and start `tybo setup` later; choose the engine in “Modelle und Fallback”.
+`--yes` only approves Bun. The version check does not check login; `tybo setup voraussetzungen` does that in the terminal.
+With a terminal and a local desktop, it asks “Einrichtung im Browser öffnen? [J/n]”: Enter or `J` starts `tybo setup --web` in the browser; `n` starts `tybo setup` in the terminal.
+Open the address printed in the terminal and enter its one-time code. SSH sessions and Linux without a graphical session keep the terminal setup; without a terminal, setup is skipped.
+It never uses `sudo` or installs Node.js, Claude CLI or PM2. Run it again to update without restarting setup. Options and missing prerequisites: [setup guide](docs/einrichtung.md#schnellweg-ein-befehl).
 
 **By hand** (also the way on Windows):
 
@@ -73,29 +74,28 @@ bun link          # puts the tybo command into ~/.bun/bin
 tybo setup        # without bun link: bun run setup
 ```
 
-`tybo setup` walks through the steps one by one, tests every entry right
-away and only writes `.env` after you confirm: requirements, Telegram
-(optional, skip it to use only the WebUI), forum group, database, semantic
-search, profile, models, speech, WebUI, access from your phone, Google
-Calendar and Gmail, autostart and a final check. You need Telegram or the
-WebUI. For the database the default is Supabase in the cloud: you create a
-free account and a personal access token, and the assistant sets up project,
-tables, storage and keys (the token is used once and stored nowhere).
-`tybo setup --web` does the same in the browser, `tybo setup <step>` runs a
-single step, and `tybo pruefen` prints the same check with an exit code.
-The full walkthrough: [docs/einrichtung.md](docs/einrichtung.md).
+`tybo setup` tests and confirms before saving each step: requirements, optional Telegram, forum group, database, profile, models, speech, WebUI, phone access, Google Calendar and Gmail, autostart and a final check.
+You need Telegram or the WebUI. The default database is Supabase in the cloud: create an account and a personal access token; setup creates project, tables, storage and keys without storing the token.
+`tybo setup --web` runs in the browser; `tybo setup <step>` runs one step.
+`tybo pruefen` prints the report with an exit code. [Full walkthrough](docs/einrichtung.md).
+
+**Sessions require** `SESSION_MODE=resume`. `tybo setup modelle` asks
+“Fortlaufende Gespräche je Topic?” with Yes suggested. Saving No sets `SESSION_MODE=off`.
+The value goes in `.env` and takes effect after a bot restart. Skipping this optional
+step leaves sessions off when no value is set; existing installations change only after
+running and saving it. `tybo pruefen` reads without writing. [Details](docs/topic-sessions.md).
 
 ## Running tybo
 
-**Autostart.** `tybo setup autostart` registers tybo as a service that
-starts with your computer and restarts after crashes: launchd on macOS
-(`ai.tybo.telegram-relay`), a systemd user service on Linux with systemd
-(`tybo-telegram-relay`), PM2 on Windows and Linux without systemd
-(`tybo-telegram-relay`). With PM2 on Linux, run `pm2 startup` once and
-execute the line it prints. Check-ins and the morning briefing are set up
-separately with `tybo dienste`. Without autostart, `bun run start` runs
-tybo in the current terminal. `tybo deinstallieren` removes the services
-and keeps your folder, `.env` and data.
+**Autostart.** `tybo setup autostart` registers tybo as a service that restarts after crashes:
+launchd on macOS (`ai.tybo.telegram-relay`), a systemd user service on Linux with systemd (`tybo-telegram-relay`),
+PM2 on Windows and Linux without systemd (`tybo-telegram-relay`). With PM2 on Linux, run `pm2 startup` once and execute the line it prints.
+Check-ins and the morning briefing are set up separately with `tybo dienste`. Without autostart, `bun run start` runs tybo in the current terminal.
+`tybo deinstallieren` removes the services and keeps your folder, `.env` and data.
+
+On macOS, the service belongs to your user account and starts only after you log in at the Mac's screen or through Screen Sharing.
+FileVault disables automatic login; with FileVault off, weigh automatic login's convenience against anyone at the Mac accessing the account and its data without a password.
+See [Mac autostart details](docs/einrichtung.md#autostart-auf-dem-mac).
 
 **Logs.** Output goes to `logs/telegram-relay.log`, errors to
 `logs/telegram-relay.error.log` in the project folder.
@@ -112,13 +112,13 @@ From inside a conversation with tybo, use `bun run restart:request "reason"`
 instead: it waits until the current reply has been sent. If `tybo pruefen`
 warns about background jobs on Linux, run `tybo setup autostart` once.
 
-**Costs.** tybo itself is free; you pay for Claude Code. `CLAUDE_AUTH` in
-`.env` decides how: `subscription` uses your Claude Pro or Max plan,
-`apiKey` pays per token with `ANTHROPIC_API_KEY`. Left empty, tybo uses the
-key if one is set and the subscription otherwise. On the subscription
-`/credit` counts usage and warns once you near a known limit; it does not
-switch models and does not stop the plan's limit. Details:
-[FAQ](docs/faq.md#was-kostet-das-und-wie-rechnet-claude-code-ab) (German).
+**Costs.** tybo itself is free. Sources checked 21.11.2026:
+
+- **Subscription:** `CLAUDE_AUTH=subscription` uses a [paid Claude plan](https://claude.com/pricing); `claude -p` counts against [subscription limits](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan), with no fixed dollar balance for this usage.
+- **API key:** `CLAUDE_AUTH=apiKey` uses `ANTHROPIC_API_KEY` at [Anthropic's API rates](https://platform.claude.com/docs/en/about-claude/pricing). [Eligible API credits](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans) are separate from subscription limits.
+- **Optional:** Supabase, OpenRouter, semantic search via an embedding provider, and ElevenLabs may add provider charges.
+
+`/credit` sums reported theoretical costs; `/plan` shows your own ceiling or the counter reading at a limit error. Without either, there is no warning. This counter does not protect against subscription limits. Details: [FAQ](docs/faq.md#was-kostet-das-und-wie-rechnet-claude-code-ab) (German).
 
 ## tybo on your phone
 
@@ -136,7 +136,7 @@ a Cloudflare Tunnel with your own domain and Cloudflare Access, or none
 
 - [Setup guide](docs/einrichtung.md) and [extras](docs/erweiterungen.md) (German)
 - [User guide](docs/user-guide.md) (German): commands, agents, topics, goals
-- [FAQ](docs/faq.md) and [Raspberry Pi 5 around the clock](docs/raspberry-pi.md) (German)
+- [FAQ](docs/faq.md), [data and services](docs/daten-und-dienste.md) and [Raspberry Pi 5 around the clock](docs/raspberry-pi.md) (German)
 - [Architecture](docs/architecture.md)
 - [Troubleshooting](docs/troubleshooting.md) (German): what to do when setup, start or replies go wrong
 - [Background jobs](docs/hintergrund-jobs.md), [reminders](docs/erinnerungen.md) and [routines](docs/routinen.md) (German)

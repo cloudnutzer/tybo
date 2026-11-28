@@ -113,13 +113,14 @@ describe("createTelegramTextInbox", () => {
       chat_id: "42",
       role: "user",
       content: "Wie weiter?",
-      metadata: { topicId: 5, messageId: 7, replyTo: "b".repeat(300) },
+      metadata: { msgId: expect.any(String), topicId: 5, messageId: 7, replyTo: "b".repeat(300) },
     });
     expect(s.captured).toEqual([5]);
     // Prompt an den Topic-Agenten mit vollem Zitat
     expect(s.answers[0].agentName).toBe("finance");
     expect(s.answers[0].userMessage).toContain("b".repeat(500));
     expect(s.answers[0].threads).toBe(true);
+    expect(s.answers[0].currentMessageId).toBe(s.saved[0].metadata?.msgId);
   });
 
   test("Topic-Name wird nur in Topics gemerkt; ein Fehler dabei stört nicht", async () => {
@@ -156,6 +157,7 @@ describe("createTelegramTextInbox", () => {
     expect(s.answers).toHaveLength(1);
     expect(s.answers[0].agentName).toBe("research");
     expect(s.answers[0].userMessage).toBe(promptWithQuote("such mal", { text: "Artikel", byBot: false }));
+    expect(s.answers[0].currentMessageId).toBe(s.saved[0].metadata?.msgId);
     expect(s.asked).toEqual([]);
   });
 
@@ -164,6 +166,23 @@ describe("createTelegramTextInbox", () => {
     await s.inbox(ctxFor("@alt_bot hallo", { topicId: 5 }));
     expect(s.answers[0].agentName).toBe("finance");
     expect(s.answers[0].userMessage).toBe("@alt_bot hallo");
+  });
+
+  test("zwei schnelle Nachrichten: jede Antwort behält die vor der Warteschlange vergebene Kennung", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const s = setup({ reply: async request => { await gate; s.answers.push(request); } });
+    const first = s.inbox(ctxFor("erste"));
+    const second = s.inbox(ctxFor("zweite"));
+    // Die Barriere lässt beide Speicherungen zu, bevor ein Turn beginnt.
+    await Promise.resolve();
+    release();
+    await Promise.all([first, second]);
+    expect(s.saved).toHaveLength(2);
+    expect(new Set(s.answers.map(answer => answer.currentMessageId)).size).toBe(2);
+    for (const answer of s.answers) {
+      expect(s.saved.find(message => message.metadata?.msgId === answer.currentMessageId)?.content).toBe(answer.userMessage);
+    }
   });
 
   test("Topic ohne Agent: einmal über das Register gefragt, general antwortet", async () => {

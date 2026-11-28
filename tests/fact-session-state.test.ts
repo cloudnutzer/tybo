@@ -1,5 +1,5 @@
 /**
- * Issue #523: Welche Fakten eine Session kennt. Der ganze Turn läuft über
+ * Issues #523 und #822: Welche Fakten und Wissenseinträge eine Session kennt. Der ganze Turn läuft über
  * chat-turn und die echte Session-Ablage (Temp-Datei), Motoren und Prompt-Bau
  * sind Attrappen. Der Prompt-Bau selbst: tests/fact-followup-pg.test.ts.
  */
@@ -35,10 +35,11 @@ function engine(id: EngineId): Engine {
 
 const deps = (overrides: Partial<ChatTurnDeps> = {}): Partial<ChatTurnDeps> => ({
   isSessionModeEnabled: () => true,
-  buildPromptContext: async () => ({ fullPrompt: "voll", fallbackContext: "kontext", shownFactIds: ["1", "2"] }),
+  buildPromptContext: async () => ({ fullPrompt: "voll", fallbackContext: "kontext", shownFactIds: ["1", "2"], shownKnowledgeIds: ["k-1", "k-2"] }),
   buildResumePrompt: async opts => {
     resumes.push(opts);
     opts.onFactsShown?.([...(opts.shownFactIds ?? []), "3"]);
+    opts.onKnowledgeShown?.([...(opts.shownKnowledgeIds ?? []), "k-3"]);
     return "weiter";
   },
   runFallbackChain: async () => ({ text: "ersatz", source: "openrouter", model: "ersatz" }),
@@ -78,18 +79,21 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-describe("Gezeigte Fakten je Session", () => {
+describe("Gezeigte Fakten und Wissenseinträge je Session", () => {
   test("erster Turn: die Fakten des vollen Prompts gelten nach dem Lauf als gezeigt", async () => {
     await turn();
     expect((await stored())?.shownFactIds).toEqual(["1", "2"]);
+    expect((await stored())?.shownKnowledgeIds).toEqual(["k-1", "k-2"]);
   });
 
   test("Folgenachricht: Der Prompt-Bau kennt den Stand, danach kommen die neuen Fakten dazu", async () => {
     await turn();
     await turn();
     expect(resumes[0]?.shownFactIds).toEqual(["1", "2"]);
+    expect(resumes[0]?.shownKnowledgeIds).toEqual(["k-1", "k-2"]);
     expect(requests[1]?.resumeSessionId).toBe("S-1");
     expect((await stored())?.shownFactIds).toEqual(["1", "2", "3"]);
+    expect((await stored())?.shownKnowledgeIds).toEqual(["k-1", "k-2", "k-3"]);
   });
 
   test("Fortsetzung nach einem Neustart: Der Stand liegt in der Datei", async () => {
@@ -97,6 +101,7 @@ describe("Gezeigte Fakten je Session", () => {
     setSessionsFileForTests(file);
     await turn();
     expect(resumes[0]?.shownFactIds).toEqual(["1", "2"]);
+    expect(resumes[0]?.shownKnowledgeIds).toEqual(["k-1", "k-2"]);
   });
 
   test("Abbruch: Der Fakt der Folgenachricht bleibt ungezeigt", async () => {
@@ -104,6 +109,41 @@ describe("Gezeigte Fakten je Session", () => {
     replies.push({ aborted: true, text: "" });
     await turn();
     expect((await stored())?.shownFactIds).toEqual(["1", "2"]);
+    expect((await stored())?.shownKnowledgeIds).toEqual(["k-1", "k-2"]);
+  });
+
+  test("Zeitlimit: Session bleibt fortsetzbar, neues Wissen wird nicht als gezeigt verbucht", async () => {
+    await turn();
+    replies.push({ timedOut: true, isError: true, text: "" });
+    await turn();
+    expect((await stored())?.engineSessionId).toBe("S-1");
+    expect((await stored())?.shownKnowledgeIds).toEqual(["k-1", "k-2"]);
+  });
+
+  test("Merkliste wird erst nach der Antwort gespeichert", async () => {
+    await turn();
+    setEngineForTests("claude", {
+      ...engine("claude"),
+      run: async () => {
+        expect((await stored())?.shownKnowledgeIds).toEqual(["k-1", "k-2"]);
+        return { engine: "claude", sessionId: "S-1", isError: false, text: "Antwort" };
+      },
+    });
+    await turn();
+    expect((await stored())?.shownKnowledgeIds).toEqual(["k-1", "k-2", "k-3"]);
+  });
+
+  test("/new während eines Laufs: keine Merkliste aus dem verspäteten Ergebnis", async () => {
+    await turn();
+    setEngineForTests("claude", {
+      ...engine("claude"),
+      run: async () => {
+        await resetSession(KEY);
+        return { engine: "claude", sessionId: "S-1", isError: false, text: "Antwort" };
+      },
+    });
+    await turn();
+    expect(await stored()).toBeUndefined();
   });
 
   test("gescheiterte Fortsetzung: neue Session, sie kennt nur den vollen Prompt", async () => {
@@ -115,6 +155,8 @@ describe("Gezeigte Fakten je Session", () => {
     expect(session?.engineSessionId).toBe("S-3");
     expect(session?.shownFactIds).toEqual(["1", "2"]);
     expect(session?.shownFactIds).not.toContain("3");
+    expect(session?.shownKnowledgeIds).toEqual(["k-1", "k-2"]);
+    expect(session?.shownKnowledgeIds).not.toContain("k-3");
   });
 
   test("alle Läufe gescheitert: nichts wird verbucht", async () => {
@@ -132,6 +174,7 @@ describe("Gezeigte Fakten je Session", () => {
     await turn();
     expect(resumes).toEqual([]);
     expect((await stored())?.shownFactIds).toEqual(["1", "2"]);
+    expect((await stored())?.shownKnowledgeIds).toEqual(["k-1", "k-2"]);
   });
 
   test("Motorwechsel: frische Session unter dem neuen Motor, der alte Stand zählt nicht", async () => {
@@ -139,21 +182,24 @@ describe("Gezeigte Fakten je Session", () => {
     await turn("claude");
     resumes = [];
     await turn("codex", {
-      buildPromptContext: async () => ({ fullPrompt: "voll", fallbackContext: "", shownFactIds: ["8"] }),
+      buildPromptContext: async () => ({ fullPrompt: "voll", fallbackContext: "", shownFactIds: ["8"], shownKnowledgeIds: ["k-8"] }),
       getAgentConfig: () => ({ model: "modell" }) as ReturnType<ChatTurnDeps["getAgentConfig"]>,
     });
     expect(resumes).toEqual([]);
     const session = await stored();
     expect(session?.engine).toBe("codex");
     expect(session?.shownFactIds).toEqual(["8"]);
+    expect(session?.shownKnowledgeIds).toEqual(["k-8"]);
   });
 
   test("Turn ohne Angabe (Rückfrage, Routine): dieselbe Session behält den Stand, eine neue beginnt leer", async () => {
-    await recordSessionTurn(KEY, "general", "m", "claude", "S-a", 1, undefined, ["1"]);
+    await recordSessionTurn(KEY, "general", "m", "claude", "S-a", 1, undefined, ["1"], ["k-1"]);
     await recordSessionTurn(KEY, "general", "m", "claude", "S-a");
     expect((await stored())?.shownFactIds).toEqual(["1"]);
+    expect((await stored())?.shownKnowledgeIds).toEqual(["k-1"]);
     await recordSessionTurn(KEY, "general", "m", "claude", "S-b");
     expect((await stored())?.shownFactIds).toBeUndefined();
+    expect((await stored())?.shownKnowledgeIds).toBeUndefined();
   });
 
   test("alte oder kaputte Einträge: ohne Liste kein Stand", () => {
@@ -161,5 +207,10 @@ describe("Gezeigte Fakten je Session", () => {
     expect(normalizeSession(base).shownFactIds).toBeUndefined();
     expect(normalizeSession({ ...base, shownFactIds: "kaputt" as unknown as string[] }).shownFactIds).toBeUndefined();
     expect(normalizeSession({ ...base, shownFactIds: ["1"] }).shownFactIds).toEqual(["1"]);
+    expect(normalizeSession(base).shownKnowledgeIds).toBeUndefined();
+    for (const invalid of ["kaputt", null, [1], ["k-1", null], [""]]) {
+      expect(normalizeSession({ ...base, shownKnowledgeIds: invalid as unknown as string[] }).shownKnowledgeIds).toBeUndefined();
+    }
+    expect(normalizeSession({ ...base, shownKnowledgeIds: ["k-1"] }).shownKnowledgeIds).toEqual(["k-1"]);
   });
 });

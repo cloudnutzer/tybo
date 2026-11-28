@@ -354,3 +354,18 @@ describe("Verdrahtung für src/bot.ts (createBotNotices)", () => {
     expect(h.recorded.map(m => [m.chat_id, m.content])).toEqual([["web", "a"], ["web", "b"], ["web", "c"], ["web", "d"]]);
   });
 });
+
+for (const telegram of [false, true]) {
+  test(`Web-Zielstatus mit telegram=${telegram}: Outbox im eigenen Gespräch, kein Zwischenstand`, async () => {
+    const h = harness({ telegram });
+    const chatId = "web:11111111-2222-4333-8444-555555555555";
+    const target = { chatId, sessionKey: chatId, agentName: "general", goal: "Recherche", createdAt: 123 };
+    const status = h.notices.goalStatus({});
+    await status(target, { kind: "waiting", text: "Ziel wartet" });
+    await status(target, { kind: "turn", text: "Zwischenstand" });
+    expect(h.calls).toEqual([]);
+    expect(h.direct).toEqual([]);
+    expect(h.recorded).toHaveLength(1);
+    expect(h.recorded[0]).toMatchObject({ chat_id: chatId, content: "Ziel wartet", metadata: { display_only: true, source: "ziel" } });
+  });
+}

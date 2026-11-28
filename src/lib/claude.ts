@@ -38,7 +38,7 @@ import { StreamPhaseTracker, stallPhaseLogText, type StallPhase } from "./stream
 import { PRINT_MODE_DISALLOWED_TOOLS, subprocessEnv } from "./subprocess-env";
 import { toolUsesFromEvent, type TurnTools } from "./turn-tools";
 import { runClaudeProcess, STOP_GRACE_MS, type ClaudeProcessOutcome, type ClaudeRuntime } from "./claude/process";
-import { claudeLimitError, claudeLimitText, judgeClaudeResult, type CliErrorSignal } from "./claude/result";
+import { claudeAuthError, claudeLimitError, claudeLimitText, judgeClaudeResult, type CliErrorSignal } from "./claude/result";
 import {
   classifyExit,
   classifySpawnError,
@@ -119,9 +119,10 @@ export interface ClaudeResult {
   isError: boolean;
   /**
    * Bei gescheitertem Start "not_installed" oder "other" (Issue #565), bei
-   * erkanntem Limit "usage_limit" oder "quota" (Issue #652). Nur bei isError.
+   * erkanntem Limit "usage_limit" oder "quota" (Issue #652), bei fehlender
+   * Anmeldung "auth" (Issue #587). Nur bei isError.
    */
-  errorKind?: Extract<EngineErrorKind, "not_installed" | "other" | "usage_limit" | "quota">;
+  errorKind?: Extract<EngineErrorKind, "not_installed" | "other" | "usage_limit" | "quota" | "auth">;
   /** Session für ein späteres --resume */
   sessionId?: string;
   /**
@@ -308,6 +309,7 @@ const failedCall = (): ClaudeResult => ({ text: "", isError: true });
 /** Gemeinsames Urteil für Text, JSON und Strom; ohne Fehler nie eine Fehlerart. */
 function resultStatus(text: string, signal?: CliErrorSignal, rateLimit?: EngineRateLimit, quiet = false): Pick<ClaudeResult, "isError" | "errorKind"> {
   const isError = judgeClaudeResult(signal, text, rateLimit);
+  if (isError && claudeAuthError(text, signal)) return { isError, errorKind: "auth" };
   return { isError, ...limitErrorDetails(isError, text, rateLimit, signal, quiet) };
 }
 
@@ -339,7 +341,7 @@ function blockedByAuth(quiet = false): ClaudeResult | null {
   const problem = claudeAuthProblem();
   if (!problem) return null;
   if (!quiet) console.error(`[Claude] Nicht gestartet: ${problem}`);
-  return { text: problem, isError: true };
+  return { text: problem, isError: true, errorKind: "auth" };
 }
 
 // ---------------------------------------------------------------------------

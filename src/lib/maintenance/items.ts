@@ -2,7 +2,7 @@
  * Postenliste der Wartung (Issue #485): feste Liste, je Posten eine Prüfung
  * (plan), die Größe vorher und ein Löschbefehl je Ziel (remove), der vor dem
  * Löschen noch einmal prüft. Was nicht hier steht, fasst die Wartung nie an:
- * ~/Downloads, Projektordner, tmp/ im Projekt, der Homebrew-Cellar,
+ * ~/Downloads, übrige Projektdateien, tmp/ im Projekt, der Homebrew-Cellar,
  * Ollama- und Sprachmodelle, ~/Library/Caches als Ganzes.
  *
  * Posten in dieser Reihenfolge:
@@ -40,6 +40,14 @@
  *    dass logs/ und die Datei noch dieselben wie beim Planen sind. Sichern,
  *    Aufräumen und Kürzen laufen im geprüften Ordner selbst (inDir). Die
  *    Dienste schreiben im Anhängemodus weiter, kein Neustart nötig.
+ * 6. outbox, jobs: nach 90 Tagen; Jobs nur sicher beendet und zugestellt,
+ *    unter status.lock. Regeln und Pfadschutz in retention-files.ts.
+ * 7. uploads, web-uploads: nur mit gültiger Frist aus config/settings.json;
+ *    Arbeitskopien nach mtime, gesendete Web-Anhänge nach createdAt.
+ * 8. messages, scheduled-tasks, file-scheduled-tasks: dieselbe Frist für
+ *    Nachrichten samt Abschnitten/Vektoren und erledigte einmalige Aufgaben.
+ *    Ohne Datenbank übernimmt der Datei-Adapter die Erinnerungen; Details
+ *    in retention-data.ts. memory und data/web bleiben immer unberührt.
  *
  * Verknüpfungen und Nicht-Ordner sind erwartbare Ablehnungen (Hinweis);
  * Zugriffsfehler wie EACCES oder ein scheiterndes realpath sind Fehler und
@@ -48,9 +56,12 @@
 
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath, rename, rm, type FileHandle } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { matchesPattern, type CacheId, type MaintenanceConfig } from "./config";
 import type { ServiceDeps } from "./services";
+import type { RetentionPolicy } from "../retention";
+import { retentionFileItems } from "./retention-files";
+import { retentionDataItems } from "./retention-data";
 
 export interface CommandResult {
   ok: boolean;
@@ -65,6 +76,8 @@ export interface MaintenanceDeps {
   home: string;
   /** Projektordner (logs/, data/, config/) */
   root: string;
+  /** Umgebung samt Projekt-.env; niemals still auf process.env zurückfallen. */
+  env?: Record<string, string | undefined>;
   now(): number;
   /** Befehl ohne Shell; hier nur xcrun */
   run(cmd: string[]): Promise<CommandResult>;
@@ -85,13 +98,16 @@ export interface MaintenanceDeps {
 export interface ItemContext {
   deps: MaintenanceDeps;
   config: MaintenanceConfig;
+  retention?: RetentionPolicy;
 }
 
 /** Ergebnis eines remove: gelöscht, oder ein Grund, warum es nicht mehr passt */
-export type RemoveOutcome = { removed: true } | { skipped: string };
+export type RemoveOutcome = { removed: true; count?: number } | { skipped: string };
 
 export interface Target {
   label: string;
+  /** Anzahl logischer Einträge, wenn das Ziel ein Stapel ist. */
+  count?: number;
   /** Größe vorher; null, wenn unbekannt */
   bytes: number | null;
   /** nur melden, nie löschen */
@@ -432,6 +448,7 @@ export type SafeDir =
  * und Nicht-Ordner werden abgewiesen (refused), Zugriffsfehler sind Fehler.
  */
 export async function safeDir(base: string, rel: string): Promise<SafeDir> {
+  if (isAbsolute(rel) || rel.split(sep).includes("..")) return { refused: "Pfad außerhalb des erlaubten Ordners, bleibt" };
   const path = join(base, rel);
   let st;
   try {
@@ -484,7 +501,7 @@ let cwdQueue: Promise<unknown> = Promise.resolve();
  * Gedacht für die Wartung als eigener Prozess (src/maintenance.ts, tybo
  * wartung), nie für den Bot.
  */
-async function inDir(base: string, rel: string, planned: FileId, fn: () => Promise<RemoveOutcome>): Promise<RemoveOutcome> {
+export async function inDir(base: string, rel: string, planned: FileId, fn: () => Promise<RemoveOutcome>): Promise<RemoveOutcome> {
   const task = cwdQueue.then(async (): Promise<RemoveOutcome> => {
     const again = await sameDir(base, rel, planned);
     if (!("path" in again)) return again;
@@ -671,7 +688,7 @@ const logs: MaintenanceItem = {
 };
 
 /** Alle Posten, in der Reihenfolge der Wartung */
-export const MAINTENANCE_ITEMS: readonly MaintenanceItem[] = [testSimulators, unavailableSimulators, unusedRuntimes, caches, logs];
+export const MAINTENANCE_ITEMS: readonly MaintenanceItem[] = [testSimulators, unavailableSimulators, unusedRuntimes, caches, logs, ...retentionFileItems, ...retentionDataItems];
 
 /** Posten dieser Plattform: unter Linux ohne die Xcode-Posten */
 export function itemsFor(platform: NodeJS.Platform, items: readonly MaintenanceItem[] = MAINTENANCE_ITEMS): MaintenanceItem[] {

@@ -396,3 +396,12 @@ describe("Festhalten scheitert", () => {
     expect(result.file!.path.startsWith(resolve(outboxDir) + sep)).toBe(true);
   });
 });
+
+test("Web-Ziel mit Telegram ohne Forum-Gruppe: nur im eigenen Gespräch gespeichert", async () => {
+  const h = fakeDeps({ groupId: null });
+  const chatId = "web:11111111-2222-4333-8444-555555555555";
+  expect(await sendAndRecord({ chatId, source: "ziel", text: "Ziel wartet", choiceId: "abc123" }, h.deps)).toMatchObject({ sent: false, recorded: true });
+  expect(h.sent).toEqual([]);
+  expect(h.recorded).toHaveLength(1);
+  expect(h.recorded[0]).toMatchObject({ chat_id: chatId, metadata: { choiceId: "abc123", source: "ziel" } });
+});

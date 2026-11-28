@@ -17,6 +17,7 @@ import { CANCEL_SCHEDULED, LIST_SCHEDULED, OWN_TOOL_NAMES, realScheduleToolDeps,
 import { runExecution } from "../src/lib/execution-context";
 import { createReminderSender } from "../src/lib/reminder-choices";
 import { fileScheduleStore } from "../src/lib/schedule/file";
+import { createReminderPlanner } from "../src/lib/schedule/planner";
 import type { ScheduledTask, ScheduleStore } from "../src/lib/schedule/contract";
 import { reminderChat } from "../src/lib/schedule/remind";
 import { reminderRef } from "../src/lib/schedule/overview";
@@ -37,6 +38,7 @@ let n = 0;
 let fake: ApiFake;
 let store: ScheduleStore;
 let approvals: { tool: string; args: Record<string, unknown> }[];
+let approvalDescriptions: string[];
 let approve: boolean;
 let spies: { mockRestore(): void }[];
 
@@ -44,9 +46,11 @@ beforeEach(() => {
   const path = join(base, `reminders-${++n}.json`);
   store = fileScheduleStore(() => path);
   approvals = [];
+  approvalDescriptions = [];
   approve = true;
   setToolApprovalHandler(async (tool: BuiltinTool, args) => {
     approvals.push({ tool: tool.name, args });
+    approvalDescriptions.push(tool.description);
     return approve;
   });
   spies = [spyOn(console, "log").mockImplementation(() => {})];
@@ -105,7 +109,7 @@ describe("schedule_task", () => {
   test("unlesbare Zeit: is_error mit Grund, keine Freigabe, nichts angelegt", async () => {
     const { result } = await callTool(`dm:${DM}`, SCHEDULE_TASK, { text: "A", when: "irgendwann mal" });
     expect(result).toMatchObject({ is_error: true });
-    expect(result.content).toContain("nicht lesbar");
+    expect(result.content).toContain("Die Zeitangabe verstehe ich nicht");
     expect(approvals).toEqual([]);
     expect(await store.listAll()).toEqual([]);
   });
@@ -124,6 +128,86 @@ describe("schedule_task", () => {
     expect(unknownKey.result).toMatchObject({ is_error: true });
     expect(await store.listAll()).toEqual([]);
     expect(approvals).toEqual([]);
+  });
+
+  for (const c of [
+    { rule: "daily", when: "morgen 7:30", recurrence: "daily 07:30", due: "2026-10-22T05:30:00.000Z", label: "täglich 07:30" },
+    { rule: "weekdays", when: "morgen 7:30", recurrence: "weekdays 07:30", due: "2026-10-22T05:30:00.000Z", label: "werktags 07:30" },
+    { rule: "weekly", when: "Montag 8:00", recurrence: "weekly mon 08:00", due: "2026-10-26T07:00:00.000Z", label: "jeden Montag 08:00" },
+    { rule: "every 2h", when: "in 2 Stunden", recurrence: "every 2h", due: "2026-10-21T12:00:00.000Z", label: "alle 2 Stunden" },
+  ]) {
+    test(`${c.rule}: Freigabefrage, Ablage, Ergebnis und Liste nennen die Wiederholung`, async () => {
+      const { result } = await callTool(`topic:${GROUP}:5`, SCHEDULE_TASK, { text: "Plan", when: c.when, recurrence: c.rule });
+      expect(result.is_error).toBeUndefined();
+      const all = (await store.listAll())!;
+      expect(all).toHaveLength(1);
+      expect(all[0]).toMatchObject({ text: "Plan", dueAt: c.due, recurrence: c.recurrence, chatId: GROUP, topicId: 5 });
+      expect(approvals).toEqual([{ tool: SCHEDULE_TASK, args: { text: "Plan", when: c.due, recurrence: c.recurrence } }]);
+      expect(approvalDescriptions[0]).toContain(`Serie anlegen: Plan (${c.label})`);
+      expect(result.content).toContain("Serie angelegt");
+      expect(result.content).toContain(c.label);
+      const listed = await callTool(`topic:${GROUP}:5`, LIST_SCHEDULED, {});
+      expect(listed.result.content).toContain(c.label);
+    });
+  }
+
+  for (const recurrence of ["", "täglich", "monthly", "daily 07:30", "weekly mon 08:00", "every 0h", "every 1.5h", "every 999999999999h", null, 2, {}]) {
+    test(`ungültige Regel ${JSON.stringify(recurrence)}: keine Freigabe, kein Speicherzugriff, keine Einzel-Erinnerung`, async () => {
+      let writes = 0;
+      const original = store;
+      store = { ...original, add: async () => { writes++; return null; } };
+      const { result } = await callTool(`dm:${DM}`, SCHEDULE_TASK, { text: "A", when: "morgen", recurrence });
+      expect(result.is_error).toBe(true);
+      expect(result.content).toContain("Die Wiederholung verstehe ich nicht");
+      expect(approvals).toEqual([]);
+      expect(writes).toBe(0);
+      expect(await original.listAll()).toEqual([]);
+    });
+  }
+
+  test("Serien-Freigabe abgelehnt: nichts angelegt", async () => {
+    approve = false;
+    const { result } = await callTool(`dm:${DM}`, SCHEDULE_TASK, { text: "Plan", when: "Montag 8:00", recurrence: "weekly" });
+    expect(result.is_error).toBe(true);
+    expect(await store.listAll()).toEqual([]);
+    expect(approvalDescriptions[0]).toContain("jeden Montag 08:00");
+  });
+
+  test("Werktags am Freitagabend: erster Termin und Freigabe nennen Montag nach der Zeitumstellung", async () => {
+    fake.use({ schedule: { ...realScheduleToolDeps, store: () => store, now: () => Date.parse("2026-10-23T18:00:00Z"), timeZone: () => "Europe/Berlin" } });
+    await callTool(`dm:${DM}`, SCHEDULE_TASK, { text: "Plan", when: "7:30", recurrence: "weekdays" });
+    expect((await store.listAll())![0]).toMatchObject({ dueAt: "2026-10-26T06:30:00.000Z", recurrence: "weekdays 07:30" });
+    expect(approvals[0].args.when).toBe("2026-10-26T06:30:00.000Z");
+  });
+
+  test("wöchentliche Serie: nach Zustellung derselbe Eintrag am nächsten Montag über die Zeitumstellung", async () => {
+    let now = Date.parse("2026-10-18T10:00:00Z");
+    fake.use({ schedule: { ...realScheduleToolDeps, store: () => store, now: () => now, timeZone: () => "Europe/Berlin" } });
+    await callTool(`dm:${DM}`, SCHEDULE_TASK, { text: "Wochenplan", when: "Montag 8:00", recurrence: "weekly" });
+    const [first] = (await store.listAll())!;
+    expect(first.dueAt).toBe("2026-10-19T06:00:00.000Z");
+    now = Date.parse(first.dueAt);
+    const planner = createReminderPlanner({ store: () => store, now: () => now, timeZone: () => "Europe/Berlin", log: () => {}, send: async () => "delivered" });
+    expect(await planner.tick()).toMatchObject({ sent: 1 });
+    expect(await store.listAll()).toHaveLength(1);
+    expect(await store.byId(first.id)).toMatchObject({ dueAt: "2026-10-26T07:00:00.000Z", recurrence: "weekly mon 08:00", status: "pending" });
+  });
+
+  test("unerwarteter Ablagefehler: Fehlerergebnis ohne Details", async () => {
+    store = { ...store, add: async () => { throw new Error("Privater Ablageinhalt"); } };
+    const { result } = await callTool(`dm:${DM}`, SCHEDULE_TASK, { text: "Plan", when: "morgen", recurrence: "daily" });
+    expect(result.is_error).toBe(true);
+    expect(result.content).toContain("Die Ablage ist nicht erreichbar");
+    expect(result.content).not.toContain("Privater Ablageinhalt");
+  });
+
+  test("Werkzeugangebot erklärt die Kurzregeln und den Wochentag im ersten Termin", async () => {
+    await callTool(`dm:${DM}`, SCHEDULE_TASK, { text: "Plan", when: "morgen" });
+    const definition = fake.lastBody().tools.find((tool: { name: string }) => tool.name === SCHEDULE_TASK);
+    expect(definition.description).toContain("Serie");
+    expect(definition.description).toContain("Montag 8:00");
+    expect(definition.input_schema.required).toEqual(["text", "when"]);
+    for (const rule of ["daily", "weekdays", "weekly", "every Nh", "every 2h"]) expect(definition.input_schema.properties.recurrence.description).toContain(rule);
   });
 });
 

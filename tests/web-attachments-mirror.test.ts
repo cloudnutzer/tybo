@@ -18,6 +18,7 @@ import {
 import type { WebServer } from "../src/web/server";
 import { GROUP, TOPIC, USER, fakeTelegramChat, listen, makeRoot, startAttachmentServer, waitUntil, type AttachmentCtx } from "./attachments-fixture";
 import { OGG_OPUS, PDF, PNG, padTo } from "./media-fixture";
+import { DOCUMENTS } from "./document-fixture";
 
 /** Kleines echtes Video, siehe tests/fixtures/recordings/README.md */
 const VIDEO = new Uint8Array(await readFile(join(import.meta.dir, "fixtures", "recordings", "video-faststart.mp4")));
@@ -58,6 +59,11 @@ async function idle(ctx: AttachmentCtx, conversationId: string): Promise<void> {
 const png = (size = 100) => ({ kind: "image" as const, mime: "image/png", size });
 
 describe("attachmentMirrorPlan", () => {
+  test("Größenhinweis nennt Dokument auch bei Office statt PDF", () => {
+    expect(attachmentMirrorPlan("", "web", [{ kind: "document", mime: DOCUMENTS[0].mime, size: TELEGRAM_UPLOAD_MAX_BYTES + 1, name: "Angebot.docx" }]).files).toEqual([
+      { as: "note", caption: "Du (Web)\n[Dokument Angebot.docx nur in der WebUI: Telegram nimmt von Bots keine Dateien über 50 MB an]" },
+    ]);
+  });
   test("erster Anhang trägt den Text, weitere nur die Herkunft; ohne Text nur die Herkunft", () => {
     expect(attachmentMirrorPlan("Schau mal", "web", [png(), { kind: "document", mime: "application/pdf", size: 10 }])).toEqual({
       files: [
@@ -120,6 +126,26 @@ describe("mirrorChunks: lange Nachrichten", () => {
 });
 
 describe("Spiegel im Turn", () => {
+  test("DOCX im Topic: unveränderte Bytes, Name und MIME als Dokument, fremder Inhalt beim Turn", async () => {
+    const { ctx, rec } = await start();
+    const doc = DOCUMENTS[0];
+    rec.sendFile = async (file, as) => {
+      expect(file.bytes).toEqual(doc.bytes);
+      expect(as).toBe("document");
+    };
+    const id = await upload(ctx, TOPIC, doc.bytes, doc.name);
+    expect((await send(ctx, TOPIC, { text: "Prüfe das Angebot", attachments: [id] })).status).toBe(202);
+    await idle(ctx, TOPIC);
+    expect(rec.files).toEqual([
+      { chatId: GROUP, name: doc.name, mime: doc.mime, size: doc.bytes.length, as: "document", caption: "Du (Web): Prüfe das Angebot", threadId: 443, ok: true },
+    ]);
+    expect(rec.turns[0].foreignInput).toBe("hochgeladene Datei");
+    expect(rec.intents[0].turn.foreignInput).toBe("hochgeladene Datei");
+    const history = await (await ctx.api(`/api/conversations/${TOPIC}/messages`)).json();
+    expect(history.messages.find((m: any) => m.role === "user").attachments).toEqual([
+      { id, name: doc.name, mime: doc.mime, size: doc.bytes.length, kind: "document", url: `/api/conversations/${TOPIC}/attachments/${id}` },
+    ]);
+  });
   test("Topic: Foto mit Beschriftung „Du (Web): …“ ins selbe Topic, vor dem Claude-Aufruf; Datei unverändert", async () => {
     const { ctx, rec } = await start();
     let filesBeforeClaude = -1;

@@ -30,6 +30,7 @@ export const TELEGRAM_TURN_FAILED_TEXT =
 /** Angaben, mit denen der Kanal den Turn startet (askWithProgress, src/app/bot-turns.ts) */
 export interface TelegramTurnRun {
   userMessage: string;
+  currentMessageId?: string;
   chatId: string;
   agentName: string;
   topicId?: number;
@@ -59,6 +60,7 @@ export interface TelegramReplyInput<Ctx> {
   ctx: Ctx;
   chatId: string;
   userMessage: string;
+  currentMessageId?: string;
   agentName: string;
   topicId?: number;
   /** Offene Fäden (Issue #290): nur bei Nachrichten, nicht bei Befehlen */
@@ -71,7 +73,7 @@ export function createTelegramReply<Ctx>(deps: TelegramReplyDeps<Ctx>): (input: 
   const logError = deps.logError ?? logErrorMasked;
   const abortText = () => (deps.isShuttingDown() ? SHUTDOWN_ABORT_REPLY : ABORT_REPLY);
 
-  return async ({ ctx, chatId, userMessage, agentName, topicId, threads }) => {
+  return async ({ ctx, chatId, userMessage, currentMessageId, agentName, topicId, threads }) => {
     const typing = deps.typing(ctx);
     typing.start();
     const turnStartedAt = now();
@@ -83,6 +85,7 @@ export function createTelegramReply<Ctx>(deps: TelegramReplyDeps<Ctx>): (input: 
       let question: TurnQuestion | undefined;
       const text = await deps.runTurn(ctx, {
         userMessage,
+        ...(currentMessageId ? { currentMessageId } : {}),
         chatId,
         agentName,
         ...(topicId !== undefined ? { topicId } : {}),

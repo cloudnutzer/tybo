@@ -1,7 +1,11 @@
 /**
- * Fachlicher Teil von search-memory: Suche in den Nachrichten eines Chats. Erst
+ * Fachlicher Teil von search-memory: Nachrichten eines Chats, mit chat_ids
+ * optional über die vom Bot bestimmte eigene Menge. Erst
  * nach Bedeutung (Vektor vom eingestellten Anbieter, Vergleich in der Datenbank
- * nur mit Vektoren desselben Modells), ohne Treffer oder ohne Vektor nach Text.
+ * nur mit Vektoren desselben Modells), ohne verbleibende Treffer oder ohne
+ * Vektor nach Stichwörtern. exclude_ids entfernt Zeilen schon vor dieser
+ * Entscheidung; eine Reserve hält Plätze für ältere Treffer frei. Textsuche
+ * und Wortzerlegung sind mit dem direkten Weg im Bot geteilt (message-search.ts).
  *
  * Die Suche nach Bedeutung durchsucht auch die Abschnitte langer Nachrichten
  * (message_chunks, chunks.ts); jede Nachricht kommt höchstens einmal. Treffer
@@ -10,7 +14,9 @@
  *
  * Mit dem Feld facts (Issue #523) sucht derselbe Vektor auch in den Fakten, ohne
  * zweiten Aufruf beim Anbieter; die Antwort ist dann { messages, facts } statt
- * der Liste. facts null heißt: nach Bedeutung war keine Suche möglich (kein
+ * der Liste. Mit chat_ids immer ein Objekt mit memory_scope (own oder chat),
+ * damit der Bot den Rückfall einer alten Datenbank erkennt. Ohne Liste bleibt
+ * das Antwortformat unverändert. facts null heißt: nach Bedeutung war keine Suche möglich (kein
  * Vektor, Migration fehlt, Datenbankfehler), der Bot sucht dann selbst nach Text.
  *
  * Ohne Deno-API und ohne esm.sh, damit Bun-Tests den Weg gegen echtes PostgreSQL
@@ -19,7 +25,7 @@
 import { shapeHits } from "./chunks.ts";
 import { FACT_MATCH_THRESHOLD, MISSING_FUNCTION_CODES, type EmbedResult } from "./embedding.ts";
 import { jsonResponse, type DbResult, type EdgeFunction } from "./handler.ts";
-import { containsPattern } from "./like-pattern.ts";
+import { messageCandidateLimit, messageTextArgs, messageTextQuery, MESSAGE_SEARCH_COLUMNS, rankMessageTextHits, validSearchChatIds, withoutMessageIds, type MessageSearchOptions } from "./message-search.ts";
 
 /** Was die Suche vom Client braucht; createClient aus supabase-js passt */
 export interface SearchDb {
@@ -32,12 +38,20 @@ export interface SearchDb {
 const MATCH_THRESHOLD = 0.5;
 /** So viele Fakten höchstens, gleich was der Aufrufer verlangt */
 const MAX_FACTS = 20;
-/** Nachrichten mit metadata.display_only (Entscheidung 0006) zählen nie als Treffer */
-const NOT_DISPLAY_ONLY = "metadata->>display_only.is.null,metadata->>display_only.neq.true";
 
 /** Treffer nach Bedeutung; leer, wenn kein Vektor da ist oder nichts passt */
-async function byMeaning(db: SearchDb, embedded: EmbedResult | null, chatId: unknown, limit: unknown): Promise<unknown[]> {
+async function byMeaning(db: SearchDb, embedded: EmbedResult | null, chatId: unknown, limit: unknown, options: MessageSearchOptions): Promise<unknown[]> {
   if (!embedded?.ok || !embedded.config) return [];
+  if (options.chatIds) {
+    const result = await db.rpc("match_messages_in_chats_checked", {
+      p_provider: embedded.config.provider, p_model: embedded.config.model,
+      query_embedding: embedded.vector, filter_chat_ids: options.chatIds,
+      match_threshold: MATCH_THRESHOLD, match_count: limit,
+    });
+    if (!result.error || !MISSING_FUNCTION_CODES.includes(String(result.error.code))) return (result.data as unknown[] | null) ?? [];
+    // Ab jetzt bleibt auch der Stichwort-Rückfall im Einzelchat.
+    options.chatIds = undefined;
+  }
   const search = { query_embedding: embedded.vector, filter_chat_id: chatId, match_threshold: MATCH_THRESHOLD, match_count: limit };
   // Die geprüften Suchen vergleichen nur Vektoren desselben Modells und während einer Umstellung gar nichts (Issue #168)
   const checkedArgs = { p_provider: embedded.config.provider, p_model: embedded.config.model, ...search };
@@ -54,12 +68,16 @@ async function byMeaning(db: SearchDb, embedded: EmbedResult | null, chatId: unk
   return (checked.data as unknown[] | null) ?? [];
 }
 
-/** Textsuche: Suchtext wörtlich, Nur-Anzeige-Einträge vor dem Limit heraus, neueste zuerst */
-async function byText(db: SearchDb, chatId: unknown, query: string, limit: unknown): Promise<unknown[]> {
-  const ofChat = db.from("messages").select("*").eq("chat_id", chatId);
-  const matching = ofChat.ilike("content", containsPattern(query)).or(NOT_DISPLAY_ONLY);
-  const newestFirst = matching.order("created_at", { ascending: false });
-  return ((await newestFirst.limit(limit as number)).data as unknown[] | null) ?? [];
+/** Gemeinsame Stichwortsuche, meiste Wörter vor Alter; Kurztext ohne Suchwörter bleibt wörtlich. */
+async function byText(db: SearchDb, chatId: unknown, query: string, limit: number, options: MessageSearchOptions): Promise<unknown[]> {
+  if (options.chatIds) {
+    const result = await db.rpc("search_messages_in_chats", messageTextArgs(options.chatIds, query, limit, options));
+    if (!result.error || !MISSING_FUNCTION_CODES.includes(String(result.error.code))) return (result.data as unknown[] | null) ?? [];
+    options.chatIds = undefined;
+  }
+  const ofChat = db.from("messages").select(MESSAGE_SEARCH_COLUMNS).eq("chat_id", chatId);
+  const result = await messageTextQuery(ofChat, query, limit, options);
+  return rankMessageTextHits(result.data ?? [], query, limit, options);
 }
 
 interface FactWish {
@@ -97,7 +115,11 @@ export const searchMemory: EdgeFunction<SearchDb> = {
   failure: (error) => ({ error }),
   async run({ body, db, embed }) {
     const query = String(body.query);
-    const limit = body.limit === undefined ? 10 : body.limit;
+    const limit = messageCandidateLimit(Number(body.limit ?? 10));
+    const excludeIds = Array.isArray(body.exclude_ids) ? body.exclude_ids.map(String) : [];
+    const options: MessageSearchOptions = { excludeIds, minTerms: Number(body.min_terms) >= 2 ? 2 : 1,
+      chatIds: validSearchChatIds(body.chat_ids, body.chat_id) };
+    const candidates = messageCandidateLimit(limit, excludeIds);
     const client = db();
     const wish = factWish(body.facts);
 
@@ -105,10 +127,11 @@ export const searchMemory: EdgeFunction<SearchDb> = {
     const embedded = await embed(query.substring(0, 8000)).catch(() => null);
 
     // Scheitert die Suche nach Bedeutung, bleibt die Textsuche
-    const hits = await byMeaning(client, embedded, body.chat_id, limit).catch(() => []);
-    const rows = hits.length ? hits : await byText(client, body.chat_id, query, limit);
+    const hits = withoutMessageIds(await byMeaning(client, embedded, body.chat_id, candidates, options).catch(() => []) as { id?: unknown }[], excludeIds);
+    const rows = (hits.length ? hits : await byText(client, body.chat_id, query, limit, options)).slice(0, limit);
     const messages = shapeHits(rows as object[], query);
-    if (!wish) return jsonResponse(messages);
-    return jsonResponse({ messages, facts: await factsByMeaning(client, embedded, wish).catch(() => null) });
+    const scope = "chat_ids" in body ? { memory_scope: options.chatIds ? "own" : "chat" } : {};
+    if (!wish) return jsonResponse("chat_ids" in body ? { messages, ...scope } : messages);
+    return jsonResponse({ messages, facts: await factsByMeaning(client, embedded, wish).catch(() => null), ...scope });
   },
 };

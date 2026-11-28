@@ -203,7 +203,7 @@ describe("Telegram: Antwort und Rückfrage (ohne bot.ts)", () => {
     ]);
     expect(s.saved).toEqual([READABLE]);
     // Merk-Tags durchs Tor, mit Werkzeugen und Ziel des Turns
-    expect(s.intents).toEqual([{ text: READABLE, tools, target: { chatId: GROUP, topicId: 7, origin: "Telegram" } }]);
+    expect(s.intents).toEqual([{ text: READABLE, tools: { ...tools, conversationEpoch: expect.any(Number) }, target: { chatId: GROUP, topicId: 7, origin: "Telegram" } }]);
     // Modell, Motor und Dauer der Antwort am gespeicherten Verlauf
     expect(s.metadata).toEqual([{ agent: "research", topicId: 7, model: "claude-agent-modell", engine: "claude", durationMs: 0 }]);
   });

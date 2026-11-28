@@ -170,7 +170,7 @@ Pro Gerät gibt es vier Schalter:
 
 - **Antworten:** eine Antwort ist fertig.
 - **Rückfragen:** tybo braucht eine Entscheidung (Freigabe, Merken, „Weiter?").
-- **Meldungen:** Nachrichten anderer Dienste (Pipeline, Jobs, Briefing,
+- **Meldungen:** Nachrichten anderer Dienste (Hintergrund-Jobs, Briefing,
   Check-in, Dateien). Mit eingerichtetem Telegram standardmäßig aus, damit
   nichts doppelt kommt.
 - **Inhalt zeigen:** Ohne diesen Schalter nennt die Benachrichtigung nur
@@ -180,6 +180,148 @@ Pro Gerät gibt es vier Schalter:
 Für das Gespräch, das gerade offen auf dem Bildschirm ist, kommt keine
 Benachrichtigung. Ein Tipp auf eine Benachrichtigung öffnet genau das
 Gespräch.
+
+## Handy verloren oder Zugang in fremden Händen
+
+Wer tybo bedienen kann, kann Befehle auf deinem Rechner ausführen lassen.
+Benutze für die folgenden Schritte ein anderes, vertrauenswürdiges Gerät.
+Ist das verlorene Handy gesperrt und gibt es keinen Hinweis auf fremde
+Nutzung, genügt zunächst der kurze Weg. War es entsperrt, kennt jemand das
+WebUI-Passwort oder könnte jemand tybo bedient haben, nimm den Ablauf bei
+Fremdzugriff. Im Zweifel gilt dieser zweite Fall.
+
+### Gesperrtes Handy verloren, kein Hinweis auf fremde Nutzung
+
+Für den Widerruf musst du tybo nicht anhalten. Gehe in dieser Reihenfolge vor:
+
+1. **WebUI-Sitzungen sofort beenden.** Auf dem Rechner mit tybo im eigenen
+   Terminal `tybo web abmelden` ausführen. Alternativ in der WebUI
+   **Einstellungen → Status → Angemeldete Geräte → Alle Geräte abmelden**
+   wählen und bestätigen. Die eigene Sitzung darf angemeldet bleiben.
+   Der Befehl beendet alle Browser-Sitzungen, auch die eigene. Bei einer
+   Fehlermeldung ist die Abmeldung nicht bestätigt; dann tybo wie unten
+   anhalten, bis der Fehler behoben ist.
+2. **Push-Abo des Handys entfernen.** Falls du durch Schritt 1 abgemeldet
+   wurdest, auf dem vertrauenswürdigen Gerät erneut anmelden. Unter
+   **Einstellungen → Benachrichtigungen → Andere Geräte** beim verlorenen
+   Handy **Entfernen** wählen. Die Abmeldung beendet Push-Abos nicht: Das
+   Handy bekäme weiter Benachrichtigungen, mit **Inhalt zeigen** sogar samt
+   Text. Bereits zugestellte Benachrichtigungen werden nicht zurückgeholt.
+3. **Zugang von unterwegs sperren.** Nur den eingerichteten Weg ausführen;
+   nutzt du beide, beide sperren:
+
+   - **Tailscale:** In der Admin-Konsole unter **Machines** das Handy suchen,
+     sein Menü mit den drei Punkten öffnen, **Remove** wählen und mit
+     **Remove machine** bestätigen
+     ([Tailscale-Anleitung](https://tailscale.com/docs/features/access-control/device-management/how-to/remove)).
+     Das Gerät verliert den Netzzugang. Ohne Gerätefreigabe kann es nach
+     erneuter Anmeldung wieder beitreten; ist auch das Anmeldekonto auf dem
+     Handy zugänglich, dessen Sitzung beim Anmeldeanbieter ebenfalls sperren.
+   - **Cloudflare Access mit Einmal-Code:** Hier widerrufst du die Sitzungen
+     des Nutzers, kein einzelnes Gerät. Im Cloudflare-Dashboard unter
+     **Zero Trust → Team & Resources → Users** den Nutzer anhaken, dann
+     **Action → Revoke** wählen
+     ([Cloudflare-Anleitung](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/#per-user)).
+     Ist das Mail-Postfach auf dem Handy zugänglich, kann der Finder einen
+     neuen Einmal-Code holen; dann bleibt nur das WebUI-Passwort als Hürde.
+     Beim Mail-Anbieter unter den Konto-Sicherheitseinstellungen die Sitzung
+     des Handys beenden und das Konto absichern. Ist das nicht möglich oder
+     das WebUI-Passwort dort gespeichert, tybo wie unten anhalten.
+4. **Telegram-Sitzung des Handys beenden, falls du Telegram nutzt.** Von
+   einem anderen, bereits angemeldeten Gerät aus **Telegram → Einstellungen
+   → Geräte** öffnen, das verlorene Handy auswählen und **Sitzung beenden**
+   wählen. Je nach App steht die Liste unter **Privatsphäre und Sicherheit
+   → Aktive Sitzungen**. Ein neues Bot-Token sperrt das Handy nicht aus:
+   tybo erkennt dein Konto an der Nutzer-ID. Kannst du die Sitzung nicht
+   beenden, tybo wie unten anhalten und ausgeschaltet lassen, bis das gelingt.
+   Die [Telegram-Hilfe bei gestohlenem Handy](https://telegram.org/faq#my-phone-was-stolen-what-do-i-do)
+   erklärt auch das Sperren der SIM und die zweistufige Bestätigung gegen
+   eine erneute Anmeldung.
+
+### Jemand hat tybo bedient oder Fremdzugriff ist möglich
+
+Anhalten und Starten nur aus einem eigenen Terminal, nie aus einer Antwort
+des Bots heraus und nie als Auftrag an tybo. Die Befehle gelten auf dem
+Rechner mit der betroffenen Installation, als der Benutzer, der tybo
+eingerichtet hat. Bis alles gesperrt und getauscht ist, den Rechner nicht
+neu starten und nicht ab- und wieder anmelden: Der Autostart könnte tybo
+sonst vorzeitig zurückholen.
+
+1. **tybo anhalten.** Nur die Zeile deiner Dienstart ausführen:
+
+   | Dienstart | Anhalten |
+   |---|---|
+   | macOS, launchd | `launchctl unload ~/Library/LaunchAgents/ai.tybo.telegram-relay.plist` |
+   | Linux, systemd | `systemctl --user stop tybo-telegram-relay` |
+   | PM2 | `pm2 stop tybo-telegram-relay` |
+
+   Die Namen gelten für die Einrichtung mit `tybo setup`. Bei einem Deploy
+   kann der PM2-Name abweichen, siehe [Prozessnamen](troubleshooting.md#ports-und-firewall).
+   Wurde tybo von Hand im Terminal gestartet, dort **Strg+C** drücken.
+   Nicht nur den Prozess beenden: `KeepAlive` unter launchd holt ihn nach
+   `kill` oder `launchctl stop` sofort zurück. Bei einem Fehler nicht
+   weitergehen, solange tybo noch erreichbar ist.
+2. **WebUI-Sitzungen verwerfen und Passwort ändern.** Im eigenen Terminal
+   `tybo web abmelden` ausführen; der Befehl funktioniert auch bei
+   angehaltenem Bot. Danach die `.env` im Installationsordner im Texteditor
+   öffnen und `WEB_PASSWORD` durch ein neues, nur dir bekanntes Passwort
+   ersetzen. Die Datei allein ändert den laufenden Bot nicht: Das neue
+   Passwort gilt **erst beim nächsten Start der WebUI** und verwirft dann
+   alte Sitzungen. Sofort wirkt nur der Knopf oder der Befehl. Die
+   [Übergangsregel für Dateien ohne Fingerabdruck](webui/README.md#passwort-ändern-und-geräte-abmelden)
+   und der [Notweg für ältere Fassungen](troubleshooting.md#webui-handy-verloren-oder-alle-geräte-abmelden)
+   stehen in den verlinkten Anleitungen.
+3. **Push-Abos vor dem Start unbrauchbar machen.** Bei angehaltenem Bot ist
+   die WebUI nicht erreichbar. Entferne deshalb im Texteditor beide
+   Schlüssel `WEB_PUSH_PUBLIC_KEY` und `WEB_PUSH_PRIVATE_KEY` aus der
+   `.env`; falls sie zusätzlich in der Dienstumgebung gesetzt sind, auch
+   dort. Beim nächsten Start erzeugt tybo ein neues Schlüsselpaar. Mit diesen
+   neuen `WEB_PUSH_*`-Schlüsseln kann tybo keine Benachrichtigungen mehr an
+   die alten Abos senden. Das betrifft alle Geräte, nicht nur das verlorene.
+   Bereits zugestellte Meldungen bleiben auf dem Handy.
+4. **Fernzugang und Telegram sperren.** Jetzt die Schritte 3 und 4 des
+   [kurzen Wegs](#gesperrtes-handy-verloren-kein-hinweis-auf-fremde-nutzung)
+   ausführen: Handy unter **Tailscale → Machines** entfernen bzw. die
+   Nutzersitzungen bei **Cloudflare Access** widerrufen, danach unter
+   **Telegram → Einstellungen → Geräte** die Sitzung des Handys beenden.
+   **Solange die Telegram-Sitzung nicht beendet ist, bleibt tybo aus.** Ein
+   neues Bot-Token ersetzt diesen Schritt nicht.
+5. **Bot-Tokens und weitere Zugänge tauschen.** Nach fremder Bedienung
+   gelten alle Schlüssel als bekannt, denn der Motor kann die `.env` lesen.
+   In Telegram den verifizierten **@BotFather** öffnen, `/revoke` senden
+   und den betroffenen Bot auswählen, um sein altes Token zu entwerten.
+   Falls nötig mit `/token` das neue Token abrufen. Den neuen Wert im
+   Texteditor in `TELEGRAM_BOT_TOKEN` eintragen. Für jeden Agenten-Bot
+   wiederholen und dessen `TELEGRAM_BOT_TOKEN_<KENNUNG>` ersetzen.
+   Ohne Telegram entfallen diese Bot-Tokens.
+
+   Bei den übrigen verwendeten Anbietern im Bereich für API-Schlüssel die
+   alten Schlüssel widerrufen, neue erzeugen und in der `.env` ersetzen.
+   Auch Anmeldungen außerhalb der `.env` berücksichtigen, etwa Claude Code,
+   Codex und Google: beim jeweiligen Anbieter widerrufen und neu anmelden.
+   `tybo setup --liste` zeigt die eingerichteten Verbindungen; nach dem
+   sicheren Start hilft auch **Einstellungen → Status** bei der Übersicht.
+   Alte Werte liegen weiterhin in `data/backups/env-<zeit>`; diese
+   Sicherungen nicht zurückspielen. Löschen einer Sicherung ersetzt keinen
+   Widerruf beim Anbieter. Der laufende Bot übernimmt geänderte Tokens und
+   Schlüssel nicht von selbst.
+6. **Erst nach dem Sperren und Tauschen starten und prüfen.** Nur die
+   passende Zeile ausführen, danach im eigenen Terminal `tybo pruefen`:
+
+   | Dienstart | Starten |
+   |---|---|
+   | macOS, launchd | `launchctl load ~/Library/LaunchAgents/ai.tybo.telegram-relay.plist` |
+   | Linux, systemd | `systemctl --user start tybo-telegram-relay` |
+   | PM2 | `pm2 start tybo-telegram-relay` |
+
+   Ohne Dienst im Installationsordner wieder `bun run start` öffnen und
+   `tybo pruefen` in einem zweiten Terminal ausführen. Fehler zur Anmeldung
+   oder Einrichtung erst beheben; der Prüfbericht ist kein Nachweis, dass
+   fremde Befehle keine Spuren hinterlassen haben.
+   In der WebUI mit dem neuen Passwort anmelden. Unter **Einstellungen →
+   Benachrichtigungen → Andere Geräte** das verlorene Gerät entfernen und
+   auf den behaltenen Geräten Benachrichtigungen einmal aus- und wieder
+   einschalten, damit sie mit den neuen Push-Schlüsseln angemeldet sind.
 
 ## Nur Web-App, nur Telegram oder beides
 

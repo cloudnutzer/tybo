@@ -56,7 +56,7 @@ export type StepId = (typeof STEP_IDS)[number];
 
 export type StepState = "erledigt" | "fehlt" | "teilweise";
 
-export type FieldKind = "text" | "secret" | "choice" | "yesno";
+export type FieldKind = "text" | "secret" | "choice" | "yesno" | "confirm";
 
 export interface FieldChoice {
   value: string;
@@ -123,6 +123,8 @@ export interface StepStatus {
   detail: string;
   fields: FieldState[];
   items?: StatusItem[];
+  /** Bedingte Einzelbestätigung des Schritts ist jetzt verfügbar; sonst nur prüfen. */
+  canConfirm?: boolean;
   /**
    * Nur ein Hinweis (Issue #561): der Schritt ist offen, damit „tybo setup“
    * ihn anbietet, im Prüfbericht zählt er aber als Warnung, auch als
@@ -179,6 +181,14 @@ export interface SetupStep {
   /** Optional: darf übersprungen werden und zählt nicht für „fertig“ */
   optional: boolean;
   fields: SetupField[];
+  /**
+   * Einzelne Zustimmung statt Formular und Speicherfrage. Nur bei
+   * status.canConfirm anzeigen; apply prüft Zustimmung und Voraussetzung
+   * erneut. input wird nie aus gespeicherten Werten oder Standards ergänzt.
+   */
+  confirmation?: { input: string; question: string; acceptLabel: string };
+  /** Dieselben Felder mit kontextabhängigen Hinweisen und Sichtbarkeit; apply prüft selbst erneut. */
+  describeFields?(ctx: SetupContext): SetupField[];
   status(ctx: SetupContext): Promise<StepStatus>;
   /**
    * Verbindungstest; fehlt bei Schritten ohne Gegenstelle. signal: Abbruch
@@ -347,7 +357,7 @@ export function validateValues(fields: SetupField[], values: SetupValues, existi
       }
       continue;
     }
-    if (f.kind === "yesno" && v !== "true" && v !== "false") {
+    if ((f.kind === "yesno" || f.kind === "confirm") && v !== "true" && v !== "false") {
       errors[f.name] = `${f.label}: bitte ja oder nein`;
       continue;
     }

@@ -1,6 +1,6 @@
 {
   "name": "tybo",
-  "version": "2.18.0",
+  "version": "2.20.0",
   "description": "Always-on AI assistant on Telegram and in the browser, powered by Claude Code, with agents, persistent memory and background jobs",
   "homepage": "https://tybo.ai",
   "repository": {
@@ -16,7 +16,6 @@
     "tybo": "bun --no-env-file scripts/tybo.ts",
     "start": "bun run src/bot.ts",
     "vps": "bun run src/bot.ts --profile server",
-    "whatsapp": "bun run src/whatsapp-gateway.ts",
     "voice": "bun run src/voice-bridge.ts",
     "restart:request": "bun run scripts/request-restart.ts",
     "notify": "bun run scripts/notify.ts",
@@ -37,8 +36,14 @@
     "test:tools": "bun run setup/probe-tools.ts",
     "web:dev": "bun run scripts/web-dev.ts",
     "typecheck": "tsc --noEmit --pretty false",
-    "test": "bun test --timeout 30000 --preload ./tests/preload-env.ts tests src/lib/voice-bridge",
-    "check": "bun run typecheck && bun run test"
+    "typecheck:tests": "bun --no-env-file scripts/check-quality.ts --tests",
+    "typecheck:browser": "bun --no-env-file scripts/check-quality.ts --browser",
+    "test": "bun --no-env-file scripts/check-tests.ts",
+    "test:rauch": "bun --no-env-file test --timeout 30000 --preload ./tests/preload-env.ts ./tests/web-config.test.ts ./tests/server-routes.test.ts",
+    "check:lint": "bun --no-env-file scripts/check-quality.ts --lint",
+    "check:quality": "bun --no-env-file scripts/check-quality.ts",
+    "check:schnell": "bun --no-env-file scripts/check-fast.ts",
+    "check": "bun run check:quality && bun run test"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
@@ -57,7 +62,9 @@
     "css-select": "^7.0.0",
     "css-tree": "^3.2.1",
     "domutils": "^4.0.2",
-    "typescript": "^5.9.3"
+    "eslint": "10.15.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "8.73.0"
   },
   "engines": {
     "bun": ">=1.3.10"

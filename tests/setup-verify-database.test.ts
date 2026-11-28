@@ -7,11 +7,15 @@
  * Datenbank, die schon scheitert). Ein Fehler bei memory ist eine Warnung.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { collectReport, reportExitCode } from "../src/setup/checks/report";
+import { collectReport, formatReport, reportExitCode } from "../src/setup/checks/report";
 import { databaseCheck } from "../src/setup/checks/specials";
 import type { HttpFetch } from "../src/setup/context";
+import { LOCAL_SUPABASE_URL } from "../src/setup/local-supabase";
+import type { SetupStep } from "../src/setup/model";
 import { createProviders } from "../src/setup/providers";
-import { cleanup, FAKE, fakeRun, makeCtx } from "./setup-fixture";
+import { databaseStep } from "../src/setup/steps/database";
+import { FULL_SCHEMA_SQL_HINT } from "../src/setup/supabase-manual";
+import { cleanup, FAKE, fakeRun, leakedSecrets, makeCtx, SELF_DB_URL } from "./setup-fixture";
 import { fakeDb, fakeFetch } from "./schema-probe-fixture";
 
 afterAll(cleanup);
@@ -21,17 +25,21 @@ const ENV = `WEB_ENABLED=true\nWEB_PASSWORD=${FAKE.webPassword}\nSUPABASE_URL=${
 
 const SERVICE_ENV = `WEB_ENABLED=true\nWEB_PASSWORD=${FAKE.webPassword}\nSUPABASE_URL=${FAKE.supabaseUrl}\nSUPABASE_SERVICE_ROLE_KEY=${FAKE.serviceKey}\n`;
 
-async function report(respond: (path: string, url: string) => Response | Promise<Response>, env = ENV) {
+async function report(respond: (path: string, url: string) => Response | Promise<Response>, env = ENV, steps: readonly SetupStep[] = []) {
   const paths: string[] = [];
+  const requests: { url: string; method: string }[] = [];
   const fetch: HttpFetch = async (url, init) => {
     const path = new URL(url).pathname;
     paths.push(path);
+    requests.push({ url, method: init?.method ?? "GET" });
     return respond(path, url);
   };
   const ctx = await makeCtx({ env, overrides: { fetch } });
   const providers = createProviders({ fetch, run: fakeRun(), subprocessEnv: () => ({}) });
-  const r = await collectReport({ ctx: { ...ctx, providers }, steps: [], specials: [databaseCheck] });
-  return { paths, lines: r.lines.filter(l => l.section === "Datenbank").map(l => ({ label: l.label, status: l.status, detail: l.detail })), exit: reportExitCode(r) };
+  const realCtx = { ...ctx, providers };
+  const r = await collectReport({ ctx: realCtx, steps, specials: [databaseCheck] });
+  return { ctx: realCtx, report: r, setup: r.lines.find(l => l.section === "Einrichtung" && l.label === "Datenbank"), requests, paths,
+    lines: r.lines.filter(l => l.section === "Datenbank").map(l => ({ label: l.label, status: l.status, detail: l.detail })), exit: reportExitCode(r) };
 }
 
 describe("Datenbank im Prüfbericht", () => {
@@ -43,7 +51,7 @@ describe("Datenbank im Prüfbericht", () => {
     );
     // Danach nur die erste Frage der Schemaprobe (messages, limit=0): HTTP 500 heißt nicht prüfbar, keine weitere Anfrage, keine Zeile „Schema“
     expect(r.paths).toEqual(["/rest/v1/messages", "/rest/v1/messages"]);
-    expect(r.lines).toEqual([{ label: "Verbindung", status: "fail", detail: "Supabase antwortet mit einem Fehler (HTTP 500)." }]);
+    expect(r.lines).toEqual([{ label: "Verbindung", status: "fail", detail: "Das Projekt antwortet nicht (HTTP 500). Ist es pausiert? Im Dashboard von Supabase „Restore project“ bzw. „Resume project“ wählen." }]);
     expect(r.exit).toBe(1);
   });
 
@@ -66,6 +74,11 @@ describe("Datenbank im Prüfbericht", () => {
       return Response.json([]);
     });
     expect(r.lines[1]).toEqual({ label: "Tabelle memory", status: "warn", detail: "nicht erreichbar (TypeError)" });
+  });
+
+  test("memory fehlt: Hinweis auf die vollständige SQL-Folge bleibt auch im gekürzten Bericht erhalten", async () => {
+    const r = await report(path => path === "/rest/v1/memory" ? new Response("", { status: 404 }) : Response.json([]));
+    expect(r.lines[1]).toEqual({ label: "Tabelle memory", status: "warn", detail: `fehlt: das Gedächtnis (Fakten, Ziele) ist nicht verfügbar. ${FULL_SCHEMA_SQL_HINT}` });
   });
   // Issue #560: Schemazeile auch, wenn schon messages scheitert; echte Anbieter-Logik (createProviders), Netz-Attrappe von PostgREST
   describe("Schemaprobe, wenn messages scheitert", () => {
@@ -90,7 +103,7 @@ describe("Datenbank im Prüfbericht", () => {
       const db = fakeDb();
       db.tables.delete("messages");
       const r = await report(viaDb(db), SERVICE_ENV);
-      expect(r.lines[0]).toEqual({ label: "Verbindung", status: "fail", detail: "Die Tabelle messages fehlt. db/schema.sql im SQL-Editor von Supabase ausführen." });
+      expect(r.lines[0]).toEqual({ label: "Verbindung", status: "fail", detail: `Die Tabelle messages fehlt. ${FULL_SCHEMA_SQL_HINT}` });
       const schema = r.lines.find(l => l.label === "Schema");
       expect(schema?.status).toBe("fail");
       expect(schema?.detail).toStartWith("Nachholen mit tybo setup datenbank.");
@@ -114,4 +127,84 @@ describe("Datenbank im Prüfbericht", () => {
       expect(r.paths).toEqual(["/rest/v1/messages", "/rest/v1/messages"]);
     });
   });
+});
+
+describe.each([
+  ["Cloud", FAKE.supabaseUrl],
+  ["selbst eingetragen", SELF_DB_URL],
+])("Einrichtung und Verbindung im selben Bericht: %s", (_name, url) => {
+  const env = SERVICE_ENV.replace(FAKE.supabaseUrl, url);
+
+  const failures = [
+    ...[540, 500, 503, 544, 401, 403, 404, 406, 429].map(status => ({
+      name: `HTTP ${status}`,
+      respond: () => new Response(`Rohantwort ${FAKE.serviceKey}`, { status }),
+    })),
+    { name: "Zeitüberschreitung", respond: () => { throw new DOMException(`Zeitlimit ${FAKE.serviceKey}`, "TimeoutError"); } },
+    { name: "DNS-Fehler", respond: () => { throw new TypeError(`ENOTFOUND ${FAKE.serviceKey}`); } },
+    { name: "Verbindung abgelehnt", respond: () => { throw new TypeError(`ECONNREFUSED ${FAKE.serviceKey}`); } },
+  ];
+
+  test.each(failures)("$name: Einrichtung warnt mit Verweis, Verbindung scheitert, Exit 1", async ({ respond }) => {
+    const r = await report(respond, env, [databaseStep]);
+    expect(r.setup?.status).toBe("warn");
+    expect(r.setup?.detail).toContain("Datenbank / Verbindung");
+    expect(r.setup?.detail).not.toContain("ist eingerichtet");
+    expect(r.lines[0]).toMatchObject({ label: "Verbindung", status: "fail" });
+    expect(r.exit).toBe(1);
+    const text = formatReport(r.report).join("\n");
+    expect(text).toContain("~ Datenbank:");
+    expect(text).toContain("✗ Verbindung:");
+    expect(leakedSecrets(r.report)).toEqual([]);
+    expect(text).not.toContain("Rohantwort");
+    // Die Schemaprobe darf Strukturen lesen, aber weder eine zweite Leseprobe noch eine Schreibprobe auslösen.
+    expect(r.requests.filter(r => r.url.endsWith("/messages?select=id&limit=1"))).toHaveLength(1);
+    expect(r.requests.filter(r => r.url.endsWith("/memory?select=id&limit=1"))).toHaveLength(0);
+    expect(r.requests.every(r => r.method === "GET")).toBe(true);
+    // Die Übersicht der Einrichtung bleibt erledigt und fragt weiterhin nicht das Netz ab.
+    const requestCount = r.requests.length;
+    expect((await databaseStep.status(r.ctx)).state).toBe("erledigt");
+    expect(r.requests).toHaveLength(requestCount);
+  });
+
+  test.each([540, 503, 544])("HTTP %i: Restore-Hinweis nur in der Cloud, nach der Kürzung vollständig", async status => {
+    const r = await report(() => new Response("", { status }), env, [databaseStep]);
+    const detail = r.lines[0].detail;
+    if (url === FAKE.supabaseUrl) {
+      expect(detail).toContain("pausiert");
+      expect(detail).toContain("Restore project");
+      expect(detail).toContain("Resume project");
+      expect(detail).toEndWith("wählen.");
+    } else {
+      expect(detail).not.toContain("pausiert");
+      expect(detail).not.toContain("Restore project");
+    }
+    expect(detail.length).toBeLessThanOrEqual(300);
+  });
+
+  test("lesbare messages: Einrichtung bleibt bestanden, auch bei einer Warnung für memory", async () => {
+    const r = await report(path => path === "/rest/v1/memory" ? new Response("", { status: 500 }) : Response.json([]), env, [databaseStep]);
+    expect(r.setup?.status).toBe("pass");
+    expect(r.lines[0]).toMatchObject({ label: "Verbindung", status: "pass" });
+    expect(r.lines[1]).toMatchObject({ label: "Tabelle memory", status: "warn" });
+    expect(r.exit).toBe(0);
+  });
+
+  test("ohne Schlüssel: Einrichtung bleibt Fehler, Verbindung übersprungen, keine Anfrage", async () => {
+    const r = await report(() => Response.json([]), env.replace(`SUPABASE_SERVICE_ROLE_KEY=${FAKE.serviceKey}\n`, ""), [databaseStep]);
+    expect(r.setup?.status).toBe("fail");
+    expect(r.lines[0]).toMatchObject({ label: "Verbindung", status: "skip" });
+    expect(r.requests).toEqual([]);
+    expect(r.exit).toBe(1);
+  });
+});
+
+test("lokale Supabase mit HTTP 500: Einrichtung und Verbindung bleiben Fehler, Leseprobe nur einmal", async () => {
+  const env = SERVICE_ENV.replace(FAKE.supabaseUrl, LOCAL_SUPABASE_URL);
+  const r = await report(() => new Response("", { status: 500 }), env, [databaseStep]);
+  expect(r.setup?.status).toBe("fail");
+  expect(r.lines[0]).toEqual({ label: "Verbindung", status: "fail", detail: "Supabase antwortet mit einem Fehler (HTTP 500)." });
+  expect(formatReport(r.report).join("\n")).not.toMatch(/pausiert|Restore project/);
+  expect(r.requests.filter(r => r.url.endsWith("/messages?select=id&limit=1"))).toHaveLength(1);
+  expect(r.exit).toBe(1);
 });

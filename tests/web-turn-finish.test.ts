@@ -143,8 +143,9 @@ describe("createBotChat über den gemeinsamen Abschluss", () => {
       { chat_id: `web:${WEB_UUID}`, role: "assistant", content: "Antwort [REMEMBER: Alex mag Tee]", metadata: { agent: "general", channel: "web" } },
     ]);
     expect(state.intents).toEqual([{ text: "Antwort [REMEMBER: Alex mag Tee]", turn: { tools: undefined, chatId: `web:${WEB_UUID}`, origin: "Web-Gespräch" } }]);
-    // Reines Web-Gespräch: weder /goal noch Telegram (wie vor Issue #340)
-    expect(state.steps).toEqual(["save:user", "claude:general", "finish", "save:assistant", "intents"]);
+    // Reines Web-Gespräch: Ziel-Prüfung nach Merk-Tags, kein Telegram-Versand
+    expect(state.steps).toEqual(["save:user", "claude:general", "finish", "save:assistant", "intents", "goal"]);
+    expect(state.goals).toEqual([[`web:${WEB_UUID}`, "general", "Antwort [REMEMBER: Alex mag Tee]"]]);
   });
 
   test("[INVOKE:] im reinen Web-Gespräch: keine Konsultation, keine Rückfrage", async () => {
@@ -169,6 +170,7 @@ describe("createBotChat über den gemeinsamen Abschluss", () => {
     expect(chat.stop(WEB_UUID)).toBe(true);
     expect((await running).aborted).toBe(true);
     expect(state.finished).toEqual([]);
+    expect(state.goals).toEqual([]);
     expect(state.saved.map(m => m.role)).toEqual(["user"]);
   });
 
@@ -263,6 +265,7 @@ describe("createTelegramChat über den gemeinsamen Abschluss", () => {
     expect(chat.stop("topic-443")).toBe(true);
     expect(await running).toEqual({ text: "", aborted: true });
     expect(state.finished).toEqual([]);
+    expect(state.goals).toEqual([]);
     expect(state.saved).toEqual([]);
   });
 

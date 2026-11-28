@@ -67,17 +67,30 @@ import { createWebServer } from "../src/web/server";
 import { accessIssuer } from "../src/web/access";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { ConversationStore } from "../src/web/store";
+import { DOCUMENTS } from "../tests/document-fixture";
+import { createRememberedNavigation, createTurnHold, isRecentSidebarMeta, sidebarMetaExpression, waitUntil, type SidebarMeta } from "./web-check-shared";
 
 /**
  * --nur <abschnitt,...> (Issue #323): nur Abschnitte, die ihren eigenen
  * Demo-Server starten; der übrige Durchlauf entfällt
  */
 const ONLY_SECTIONS: Record<string, () => Promise<void>> = {
+  anhaenge: () => attachmentChecks(),
+  titel: () => titleChecks(),
+  topics: () => topicChecks(),
+  telegram: () => telegramChecks(),
+  loeschen: () => historyDeleteChecks(),
   einstellungen: () => settingsChecks(),
+  seitenleiste: () => sidebarChecks(),
+  geraet: () => deviceChecks(),
+  agenten: () => agentsManageChecks(),
   status: () => modelsStatusChecks(),
+  abmelden: () => logoutChecks(),
   motor: () => engineChecks(),
   schluessel: () => keysChecks(),
   routinen: () => routinesChecks(),
+  briefing: () => proactiveSettingsChecks(),
+  aufbewahrung: () => retentionChecks(),
   erinnerungen: () => remindersChecks(),
   faeden: () => threadsChecks(),
   rueckfragen: () => choiceChecks(),
@@ -257,9 +270,15 @@ async function pressKey(key: string, code: string, keyCode: number, text?: strin
 
 // --- Telegram in der Seitenleiste (Issue #18) --------------------------------
 const LAST_KEY = "tybo-last-conversation";
+/** Lädt die Seite mit einem gemerkten Gespräch, ohne Wettlauf mit dem Start der vorigen Seite */
+const gotoRemembered = createRememberedNavigation({ cdp, goto, key: LAST_KEY });
 const entryCount = (list: string) => count(`#${list} .conversation`);
 const entryTitles = (list: string) => js<string[]>(`[...document.querySelectorAll("#${list} .conversation-title")].map(t => t.textContent)`);
-const clickEntry = (id: string) => js(`document.querySelector('.conversation[data-id="${id}"]').click()`);
+/** Klickt einen Eintrag der Seitenleiste; wartet vorher, bis der Start der Seite ihn eingefügt hat */
+const clickEntry = async (id: string) => {
+  await waitFor(`document.querySelector('.conversation[data-id="${id}"]')`);
+  return js(`document.querySelector('.conversation[data-id="${id}"]').click()`);
+};
 /** Seitenbreite ohne horizontales Scrollen, auch nicht in der offenen Schublade */
 const noHorizontalScroll = (width: number) =>
   js<boolean>(`document.documentElement.scrollWidth <= ${width} && document.body.scrollWidth <= ${width} && (() => { const s = document.getElementById("sidebar"); return s.scrollWidth <= s.clientWidth; })()`);
@@ -305,8 +324,9 @@ async function manageChecks(cookie: string) {
   check("Web-Gespräch mit Research wieder geöffnet",
     await waitFor(`document.getElementById("agent-name").textContent === "Research" && !${shown("agent-picker")}`));
   check("Server: Gespräch mit Agent research", (await serverConversations(cookie)).some(c => c.id === created.id && c.agent === "research" && c.title === "Neues Gespräch"));
-  check("Seitenleiste: Eintrag mit Research-Punkt oben",
-    await js<boolean>(`(() => { const m = document.querySelector("#conversation-list .conversation .conversation-meta"); return m.dataset.agent === "research" && m.textContent === "Research"; })()`));
+  // Seit Issue #609 steht auch bei Web-Gesprächen die letzte Aktivität hinter dem Agenten
+  const createdMeta = await js<SidebarMeta>(sidebarMetaExpression("#conversation-list .conversation .conversation-meta"));
+  check("Seitenleiste: Eintrag mit Research-Punkt oben", isRecentSidebarMeta(createdMeta, { agent: "research", name: "Research" }), createdMeta.text);
 
   // Umbenennen: Escape bricht ab
   await js(`document.getElementById("chat-title").click()`);
@@ -335,6 +355,7 @@ async function manageChecks(cookie: string) {
   check("Löschen während einer Antwort: abgelehnt mit Hinweis, Gespräch bleibt",
     (await waitFor(`[...document.querySelectorAll(".msg-error")].some(m => m.textContent.includes("nicht löschen"))`)) &&
     (await serverConversations(cookie)).some(c => c.id === created.id));
+  await js(`document.getElementById("conversation-menu").click()`);
   await turnDone();
   await Bun.sleep(300);
   check("erste Nachricht überschreibt den gesetzten Titel nicht",
@@ -348,7 +369,7 @@ async function manageChecks(cookie: string) {
     JSON.stringify(await js<string[]>(`[...document.querySelectorAll("#conversation-actions button")].map(b => b.textContent)`)) === JSON.stringify(["Umbenennen", "Löschen"]));
   await js(`[...document.querySelectorAll("#conversation-actions button")].find(b => b.textContent === "Löschen").click()`);
   check(`Rückfrage „Gespräch löschen?", Fokus auf Abbrechen`,
-    await waitFor(`document.querySelector("#conversation-actions .actions-question")?.textContent === "Gespräch löschen?" && document.activeElement?.textContent === "Abbrechen"`));
+    await waitFor(`document.querySelector("#conversation-actions .actions-question")?.textContent === "Gespräch löschen?" && document.querySelector("#conversation-actions .actions-hint")?.textContent.includes("lokale Verlauf") && document.activeElement?.textContent === "Abbrechen"`));
   check("Server: vor der Bestätigung nichts gelöscht", (await serverConversations(cookie)).some(c => c.id === created.id));
   await js(`document.querySelector("#conversation-actions .action-confirm").click()`);
   check("nach dem Löschen: jüngstes anderes Gespräch offen, Menü zu",
@@ -366,7 +387,7 @@ async function manageChecks(cookie: string) {
   await js(`document.querySelector("#conversation-list .entry-menu").click()`);
   await js(`[...document.querySelectorAll("#conversation-list .entry-actions button")].find(b => b.textContent === "Löschen").click()`);
   check("Eintrag: Rückfrage erscheint unter dem Eintrag",
-    await waitFor(`document.querySelector("#conversation-list .entry-actions .actions-question")?.textContent === "Gespräch löschen?"`));
+    await waitFor(`document.querySelector("#conversation-list .entry-actions .actions-question")?.textContent === "Gespräch löschen?" && document.querySelector("#conversation-list .actions-hint")?.textContent.includes("lokale Verlauf")`));
   await pressKey("Enter", "Enter", 13, "\r");
   check("Eintrag: Enter auf Abbrechen löscht nicht",
     (await waitFor(`!document.querySelector("#conversation-list .entry-actions")`)) && (await serverConversations(cookie)).some(c => c.id === firstId));
@@ -432,11 +453,17 @@ async function openDrawer() {
 /**
  * Seitenleiste und Telegram-Verlauf im Demo-Modus, je 1280 und 390 px.
  * Die Demo liefert Direktchat (120 Nachrichten), vier aktuelle (darunter Pipeline mit Meldungen, Issue #47) und zwei ältere
- * Topics (src/web/demo.ts). Erwartet die EventSource-Mitschrift window.__sources.
+ * Topics (src/web/demo.ts). Auch einzeln mit --nur telegram ausführbar.
  */
 async function telegramChecks() {
   // fetch mitzählen, damit sich „Filter ohne Serveranfrage" prüfen lässt
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+    if (!window.__sources) {
+      const Original = window.EventSource;
+      window.__sources = [];
+      window.EventSource = function (url, init) { const s = new Original(url, init); window.__sources.push(s); return s; };
+      window.EventSource.prototype = Original.prototype;
+    }
     const original = window.fetch;
     window.__fetches = 0;
     window.fetch = function (...args) { window.__fetches++; return original.apply(this, args); };
@@ -497,8 +524,9 @@ async function telegramChecks() {
       (await waitFor(`document.querySelectorAll(".msg").length === 50 && document.getElementById("chat-title").textContent === "Direktchat"`)) &&
       (await js<string>(`document.getElementById("agent-name").textContent`)) === "General");
     if (size.mobile) check(`${label}: Schublade nach der Wahl zu`, await waitFor(`document.getElementById("sidebar").dataset.open === "false"`));
-    check(`${label}: Eingabe frei mit Platzhalter „Nachricht an Direktchat"`,
-      await js<boolean>(`(() => { const i = document.getElementById("input"); return !i.disabled && i.placeholder === "Nachricht an Direktchat" && document.getElementById("send").disabled; })()`));
+    const dmPlaceholder = size.mobile ? "Nachricht" : "Nachricht an Direktchat";
+    check(`${label}: Eingabe frei mit Platzhalter „${dmPlaceholder}"`,
+      await js<boolean>(`(() => { const i = document.getElementById("input"); return !i.disabled && i.placeholder === ${JSON.stringify(dmPlaceholder)} && document.getElementById("send").disabled; })()`));
     // Der Sammelstrom der Seitenleiste (Issue #20) bleibt dabei offen
     check(`${label}: Ereignisstrom für den Direktchat offen, Web-Strom geschlossen`,
       await waitFor(`window.__sources.length === ${sourcesBefore + 1} && window.__sources.at(-1).url.endsWith("/api/conversations/dm/events") && window.__sources.at(-1).readyState !== 2 && window.__sources.slice(0, -1).filter(s => !s.url.endsWith("/api/telegram/events")).every(s => s.readyState === 2) && window.__sources.some(s => s.url.endsWith("/api/telegram/events") && s.readyState !== 2)`));
@@ -542,7 +570,7 @@ async function telegramChecks() {
     // In ein Topic schreiben (Issue #19): Nachricht sofort, Fortschritt, Antwort der Attrappe
     if (size.mobile) await openDrawer();
     await clickEntry("topic-443");
-    await waitFor(`document.getElementById("chat-title").textContent === "Recherche" && document.getElementById("input").placeholder === "Nachricht an Recherche" && document.querySelectorAll(".msg").length === 4`);
+    await waitFor(`document.getElementById("chat-title").textContent === "Recherche" && document.getElementById("input").placeholder === ${JSON.stringify(size.mobile ? "Nachricht" : "Nachricht an Recherche")} && document.querySelectorAll(".msg").length === 4`);
     const topicBefore = await count(".msg");
     await js(`(() => { const i = document.getElementById("input"); i.value = "Frage aus dem Browser"; i.dispatchEvent(new Event("input")); })()`);
     await js(`document.getElementById("send").click()`);
@@ -560,7 +588,7 @@ async function telegramChecks() {
     check(`${label}: zurück im Web-Gespräch, Eingabe frei, Ereignisstrom offen`,
       (await waitFor(`document.querySelector(".msg-assistant table")`)) &&
       (await waitFor(`window.__sources.length === ${sourcesBack + 1} && window.__sources.at(-1).readyState !== 2`)) &&
-      (await js<boolean>(`!document.getElementById("input").disabled && document.getElementById("input").placeholder === ${JSON.stringify(`Nachricht an ${BRAND.name}`)}`)));
+      (await js<boolean>(`!document.getElementById("input").disabled && document.getElementById("input").placeholder === ${JSON.stringify(size.mobile ? "Nachricht" : `Nachricht an ${BRAND.name}`)}`)));
     await js(`localStorage.removeItem(${JSON.stringify(LAST_KEY)})`);
   }
 }
@@ -588,8 +616,7 @@ async function liveChecks() {
       const label = `Live ${size.width} px`;
       await cdp("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1 });
       await goto(url);
-      await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "topic-12")`);
-      await goto(url);
+      await gotoRemembered(url, "topic-12");
       await waitFor(`document.getElementById("chat-title").textContent === "Finanzen" && document.querySelectorAll(".msg").length > 0`);
       // Beide Ströme brauchen einen Moment zum Verbinden
       await Bun.sleep(400);
@@ -658,8 +685,7 @@ async function noticeChecks() {
       try {
         const url = `${noticeDemo.server.url}/`;
         await goto(url);
-        await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "topic-60")`);
-        await goto(url);
+        await gotoRemembered(url, "topic-60");
         check(`${label}: drei Meldungen im Topic Pipeline`,
           await waitFor(`document.getElementById("chat-title").textContent === "Pipeline" && document.querySelectorAll(".msg-notice").length === 3`),
           `${await count(".msg-notice")}`);
@@ -753,8 +779,7 @@ async function commandChecks() {
         await goto(url);
         // Beispiel-Unterhaltung (Web-Gespräch): Meldungen bleiben dort im Verlauf
         const webId = await js<string>(`fetch("/api/conversations").then(r => r.json()).then(d => d.conversations[0].id)`);
-        await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, ${JSON.stringify(webId)})`);
-        await goto(url);
+        await gotoRemembered(url, webId);
         await waitFor(`!document.getElementById("input").disabled`);
         await js(`document.getElementById("input").focus()`);
         await cdp("Input.insertText", { text: "/" });
@@ -936,9 +961,11 @@ async function attachmentChecks() {
       try {
         const url = `${attachDemo.server.url}/`;
         await goto(url);
-        await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "topic-443")`);
-        await goto(url);
+        // Den ersten Gesprächswechsel abschließen lassen, bevor die nächste
+        // Auswahl gesetzt wird; sonst überschreibt der Start den Merker.
         await waitFor(`!document.getElementById("input").disabled && document.querySelectorAll("#messages .msg").length > 0`);
+        await gotoRemembered(url, "topic-443");
+        check(`${label}: gewähltes Topic ist geöffnet`, await waitFor(`!document.getElementById("input").disabled && document.querySelector('.conversation[aria-current="true"]')?.dataset.id === "topic-443"`));
 
         const layout = await js<{ shown: boolean; left: boolean; inside: boolean; size: number }>(`(() => {
           const a = document.getElementById("attach"), t = document.getElementById("input"), box = document.querySelector(".composer-box");
@@ -1047,6 +1074,48 @@ async function attachmentChecks() {
           await waitFor(`[...document.querySelectorAll("#messages .msg-user")].some(m => m.querySelectorAll(".msg-attachments .file").length === 4 &&
             m.textContent.includes("Hier die Unterlagen zur Heizung"))`));
 
+        // Issue #596: alle neuen Dokumenttypen mit echten ZIP-Bytes, auch
+        // CSV als Excel-Typ. Kein Motoraufruf, die Demo antwortet selbst.
+        const documents = DOCUMENTS.map(doc => ({ name: doc.name, type: doc.ext === "csv" ? "application/vnd.ms-excel" : doc.mime, bytes: [...doc.bytes] }));
+        await js(`(() => {
+          const dt = new DataTransfer();
+          for (const doc of ${JSON.stringify(documents)}) dt.items.add(new File([new Uint8Array(doc.bytes)], doc.name, { type: doc.type }));
+          const picker = document.getElementById("file-input");
+          picker.files = dt.files; picker.dispatchEvent(new Event("change"));
+        })()`);
+        check(`${label}: DOCX, XLSX, PPTX, CSV und TXT als fünf Chips ohne Vorschau`,
+          (await chipCount()) === 5 && await js<boolean>(`document.querySelectorAll("#attachments img").length === 0`) && await noHorizontalScroll(size.width));
+        await shoot(`dokumente-chips-${size.width}${suffix}`);
+        const docsUsers = await count("#messages .msg-user");
+        await js(`document.getElementById("send").click()`);
+        check(`${label}: alle fünf Dokumente werden gesendet und als Downloadkarten angezeigt`,
+          await waitFor(`document.querySelectorAll("#messages .msg-user").length === ${docsUsers + 1} &&
+            document.querySelectorAll("#messages .msg-user")[${docsUsers}].querySelectorAll(".file-download").length === 5`, 8000));
+        await turnDone();
+        await goto(url);
+        check(`${label}: Dokumentkarten nach Neuladen ohne Bildvorschau oder Player`,
+          await waitFor(`(() => {
+            const m = [...document.querySelectorAll("#messages .msg-user")].find(m => m.querySelectorAll(".file-download").length === 5);
+            return m && ${JSON.stringify(documents.map(doc => doc.name))}.every(name => m.textContent.includes(name)) && !m.querySelector("img, audio, video");
+          })()`));
+        await js(`document.getElementById("chat-log").scrollTop = document.getElementById("chat-log").scrollHeight`);
+        await shoot(`dokumente-verlauf-${size.width}${suffix}`);
+        check(`${label}: Dokument-Download hat attachment und nosniff`, await js<boolean>(`(async () => {
+          const m = [...document.querySelectorAll("#messages .msg-user")].find(m => m.querySelectorAll(".file-download").length === 5);
+          const r = await fetch(m.querySelector(".file-download").href);
+          return r.ok && r.headers.get("Content-Type") === "application/octet-stream" && r.headers.get("Content-Disposition").startsWith("attachment;") && r.headers.get("X-Content-Type-Options") === "nosniff";
+        })()`));
+
+        await js(`(() => {
+          const dt = new DataTransfer(); dt.items.add(new File(["MZ ausführbar"], "getarnt.docx"));
+          const picker = document.getElementById("file-input"); picker.files = dt.files; picker.dispatchEvent(new Event("change"));
+          document.getElementById("send").click();
+        })()`);
+        check(`${label}: getarnte ausführbare Datei abgelehnt, PDF-Ausweg sichtbar`,
+          await waitFor(`document.querySelector('#attachments .attachment-chip[data-status="error"]')?.textContent.includes("Als PDF speichern")`));
+        check(`${label}: Ablehnung sendet keine Nachricht`, (await count("#messages .msg-user")) === docsUsers + 1);
+        await js(`document.querySelector("#attachments .attachment-remove").click()`);
+
         // Ungültiger Code: Meldung, nichts gesendet, auch nicht als Text
         const before = await count("#messages .msg");
         await js(`(() => { const i = document.getElementById("input"); i.focus(); i.value = "/b64 das ist kaputt!"; i.dispatchEvent(new Event("input")); })()`);
@@ -1059,8 +1128,7 @@ async function attachmentChecks() {
 
         // Reines Web-Gespräch: Büroklammer auch dort (Issue #112, Einzelheiten in webConversationAttachmentChecks)
         const webId = await js<string>(`fetch("/api/conversations").then(r => r.json()).then(d => d.conversations[0].id)`);
-        await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, ${JSON.stringify(webId)})`);
-        await goto(url);
+        await gotoRemembered(url, webId);
         await waitFor(`!document.getElementById("input").disabled`);
         check(`${label}: reines Web-Gespräch mit Büroklammer`, await js<boolean>(shown("attach")));
         await js(`localStorage.removeItem(${JSON.stringify(LAST_KEY)})`);
@@ -1111,8 +1179,7 @@ async function recordingChecks() {
     const ids: string[] = [];
     for (const source of scripts) ids.push((await cdp("Page.addScriptToEvaluateOnNewDocument", { source })).identifier);
     await goto(url);
-    await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "topic-443")`);
-    await goto(url);
+    await gotoRemembered(url, "topic-443");
     await waitFor(`!document.getElementById("input").disabled && document.querySelectorAll("#messages .msg").length > 0`);
     for (const identifier of ids) await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     await js(trackSpy);
@@ -1259,8 +1326,7 @@ async function webConversationAttachmentChecks() {
     if (insecure) ids.push((await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `Object.defineProperty(window, "isSecureContext", { value: false })` })).identifier);
     await goto(url);
     const webId = await js<string>(`fetch("/api/conversations").then(r => r.json()).then(d => d.conversations[0].id)`);
-    await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, ${JSON.stringify(webId)})`);
-    await goto(url);
+    await gotoRemembered(url, webId);
     await waitFor(`!document.getElementById("input").disabled && document.querySelectorAll("#messages .msg").length > 0`);
     for (const identifier of ids) await cdp("Page.removeScriptToEvaluateOnNewDocument", { identifier });
     return webId;
@@ -1496,6 +1562,170 @@ async function footerChecks() {
  * Namensbestätigung. Dazu eine Demo ohne Recht „Nachrichten löschen".
  * Jede Runde mit frischer Demo; nichts geht nach Telegram.
  */
+async function historyDeleteChecks() {
+  const click = (label: string) => js(`[...document.querySelectorAll("#conversation-actions button")].find(b => b.textContent === ${JSON.stringify(label)}).click()`);
+  for (const width of [1280, 390]) {
+    await cdp("Emulation.setDeviceMetricsOverride", { width, height: 844, mobile: width === 390, deviceScaleFactor: 1 });
+    for (const storeBackend of ["file", "supabase"] as const) {
+      const folder = await mkdtemp(join(tmpdir(), "web-delete-browser-"));
+      const store = new ConversationStore({ dir: join(folder, "web") });
+      await store.load();
+      const conversation = await store.createConversation("general");
+      let failed = true;
+      let deleted = 0;
+      const testServer = await createWebServer({ host: "127.0.0.1", port: 0, password: PASSWORD, allowedHosts: [] }, {
+        demo: true, storeBackend, conversationStore: store, dataDir: join(folder, "web"), sessionFile: join(folder, "sessions.json"), log: () => {},
+        deleteMessageHistory: async () => { if (failed) throw new Error("Datenbankfehler"); deleted++; },
+      });
+      try {
+        await goto(testServer.url + "/");
+        await waitFor(`document.getElementById("conversation-menu") && !document.getElementById("conversation-menu").hidden`);
+        await js(`document.getElementById("conversation-menu").click()`);
+        await click("Löschen");
+        check(`Löschen ${width} ${storeBackend}: Fokus auf Abbrechen`, await waitFor(`document.activeElement?.textContent === "Abbrechen"`));
+        check(`Löschen ${width} ${storeBackend}: kein waagrechtes Scrollen`, await js<boolean>(`document.documentElement.scrollWidth <= ${width}`));
+        const text = await js<string>(`document.getElementById("conversation-actions").textContent`);
+        check(`Löschen ${width} ${storeBackend}: vollständiger Hinweis`, ["Fakten", "Ziele", "Wissenseinträge", "Bilder", "Fäden", "Rückfragen", "Dateien von Meldungen", "Job-Logs"].every(word => text.includes(word)));
+        check(`Löschen ${width} ${storeBackend}: Datenbankweg nur mit Supabase`, text.includes("Samt Verlauf im Gedächtnis löschen") === (storeBackend === "supabase"));
+        if (storeBackend === "supabase") {
+          await click("Samt Verlauf im Gedächtnis löschen");
+          check(`Löschen ${width}: Datenbankfehler sichtbar, Gespräch bleibt`, await waitFor(`document.querySelector("#conversation-actions [role=alert]")?.textContent.includes("sichtbar")`) && !!(await store.getConversation(conversation.id)));
+          failed = false;
+          await click("Samt Verlauf im Gedächtnis löschen");
+        } else await click("Löschen");
+        check(`Löschen ${width} ${storeBackend}: entfernt nach Erfolg`, await waitFor(`!document.querySelector('.conversation[data-id="${conversation.id}"]')`) && !(await store.getConversation(conversation.id)));
+        check(`Löschen ${width} ${storeBackend}: Datenbankaufrufe stimmen`, deleted === (storeBackend === "supabase" ? 1 : 0));
+      } finally { await testServer.stop(); await rm(folder, { recursive: true, force: true }); }
+    }
+  }
+}
+
+/**
+ * Titelbreite und Fokusring (Issue #592): vier kurze Titel, 80 und 128 Zeichen,
+ * stets hell/dunkel bei 390, 700 und ausdrücklich 1440 px. Die vier Bilder
+ * zeigen „Recherche“ nach dem Umbenennen mit Tastaturfokus. Nur Demo-Daten.
+ */
+async function titleChecks() {
+  const shots = process.argv.includes("--screenshots");
+  const out = join(import.meta.dir, "..", "docs", "webui", "screenshots");
+  const titleIs = (title: string) => `document.getElementById("chat-title").textContent === ${JSON.stringify(title)}`;
+  const metrics = () => js<{
+    scroll: number; client: number; width: number; textLeft: number;
+    inside: boolean; ellipsis: boolean; focused: boolean; ringInside: boolean;
+    badgesFit: boolean; fillsHeading: boolean;
+  }>(`(() => {
+    const b = document.getElementById("chat-title"), r = b.getBoundingClientRect();
+    const h = b.parentElement.getBoundingClientRect(), s = getComputedStyle(b);
+    const bar = b.closest(".topbar").getBoundingClientRect();
+    const inside = r.left >= h.left - 0.1 && r.right <= h.right + 0.1
+      && r.top >= h.top - 0.1 && r.bottom <= h.bottom + 0.1
+      && r.left >= bar.left && r.right <= bar.right && r.top >= bar.top && r.bottom <= bar.bottom;
+    const badgesFit = ["agent-name", "engine-name"].every(id => {
+      const e = document.getElementById(id), a = e.getBoundingClientRect();
+      const separate = a.top >= r.bottom || a.left >= r.right;
+      return !e.hidden && a.width > 0 && a.left >= bar.left && a.right <= bar.right
+        && a.left >= 0 && a.right <= innerWidth && a.top >= bar.top && a.bottom <= bar.bottom
+        && e.scrollWidth <= e.clientWidth && separate;
+    });
+    return { scroll: b.scrollWidth, client: b.clientWidth, width: r.width,
+      textLeft: r.left + parseFloat(s.paddingLeft), inside, badgesFit,
+      fillsHeading: Math.abs(r.right - h.right) < 0.1,
+      ellipsis: s.textOverflow === "ellipsis" && s.overflowX === "hidden" && s.whiteSpace === "nowrap",
+      focused: document.activeElement === b && b.matches(":focus-visible"),
+      ringInside: inside && s.outlineStyle === "solid" && s.outlineWidth === "2px" && s.outlineOffset === "-2px" };
+  })()`);
+  async function rename(title: string) {
+    await pressKey("Enter", "Enter", 13, "\r");
+    if (!(await waitFor(`document.activeElement.id === "title-input"`))) throw new Error("Titelfeld nicht fokussiert");
+    await cdp("Input.insertText", { text: title });
+    await pressKey("Enter", "Enter", 13, "\r");
+    if (!(await waitFor(`${titleIs(title)} && document.activeElement.id === "chat-title"`))) throw new Error("Titel nicht gespeichert");
+  }
+  try {
+    for (const scheme of ["light", "dark"] as const) {
+      await emulateScheme(scheme);
+      for (const width of [390, 700, 1440]) {
+        const label = `Titel ${width} px ${scheme === "dark" ? "dunkel" : "hell"}`;
+        await cdp("Emulation.setDeviceMetricsOverride", { width, height: 844, mobile: width === 390, deviceScaleFactor: 1 });
+        const d = await startDemoServer({ host: "127.0.0.1", port: 0, password: PASSWORD, allowedHosts: [] }, { log: () => {} });
+        try {
+          await goto(d.server.url + "/");
+          // Auch bei wiederverwendetem Port keine frühere Darstellung übernehmen.
+          await js(`window.WebTheme.choose("system")`);
+          await waitFor(`!!document.querySelector('.conversation[data-id="topic-443"]')`);
+          check(`${label}: Darstellung und Kopfzeilen-Layout stimmen`, await js<boolean>(`document.documentElement.clientWidth === ${width}
+            && getComputedStyle(document.body).backgroundColor === ${JSON.stringify(scheme === "dark" ? DARK_BG : LIGHT_BG)}
+            && getComputedStyle(document.querySelector(".topbar")).display === ${JSON.stringify(width === 390 ? "grid" : "flex")}`));
+          for (const [id, title] of [["dm", "Direktchat"], ["topic-31", "Strategie"], ["topic-443", "Recherche"]]) {
+            await clickEntry(id);
+            const opened = await waitFor(titleIs(title));
+            const m = await metrics();
+            check(`${label}: „${title}“ vollständig im Knopf und in der Überschrift`, opened && m.scroll <= m.client && m.inside,
+              `scrollWidth/clientWidth ${m.scroll}/${m.client}`);
+          }
+          if (width < 896) await openDrawer();
+          await js(`document.getElementById("new-chat").click()`);
+          await waitFor(`document.activeElement?.dataset.agentOption === "general"`);
+          await pressKey("Enter", "Enter", 13, "\r");
+          check(`${label}: neues Gespräch geöffnet`, await waitFor(titleIs("Neues Gespräch")));
+          const fresh = await metrics();
+          check(`${label}: „Neues Gespräch“ vollständig im Knopf und in der Überschrift`, fresh.scroll <= fresh.client && fresh.inside,
+            `scrollWidth/clientWidth ${fresh.scroll}/${fresh.client}`);
+
+          await clickEntry("topic-443");
+          if (!(await waitFor(`${titleIs("Recherche")} && ${shown("engine-name")}`))) throw new Error("Recherche nicht geladen");
+          // Den Titel tatsächlich per Tab erreichen, nicht nur programmgesteuert fokussieren.
+          await js(`document.getElementById("input").focus()`);
+          for (let i = 0; i < 60; i++) {
+            await pressKey("Tab", "Tab", 9);
+            if (await js<boolean>(`document.activeElement.id === "chat-title"`)) break;
+          }
+          const before = await metrics();
+          check(`${label}: per Tab erreichbar, Fokusring an allen vier Seiten innerhalb der Überschrift`, before.focused && before.ringInside);
+          await pressKey("Enter", "Enter", 13, "\r");
+          await waitFor(`document.activeElement.id === "title-input"`);
+          const input = await js<{ textLeft: number; headingHidden: boolean }>(`(() => {
+            const i = document.getElementById("title-input"), s = getComputedStyle(i);
+            return { textLeft: i.getBoundingClientRect().left + parseFloat(s.paddingLeft) + parseFloat(s.borderLeftWidth),
+              headingHidden: document.getElementById("chat-title").parentElement.getClientRects().length === 0 };
+          })()`);
+          check(`${label}: beim Umbenennen gleiche Textkante und kein leerer Platz`, input.headingHidden && Math.abs(input.textLeft - before.textLeft) < 0.1,
+            `Titel/Feld ${before.textLeft.toFixed(2)}/${input.textLeft.toFixed(2)} px`);
+          await pressKey("Escape", "Escape", 27);
+          check(`${label}: Escape bringt Titel und Fokus ohne Versatz zurück`, (await metrics()).focused
+            && Math.abs((await metrics()).textLeft - before.textLeft) < 0.1);
+
+          // Breite Buchstaben erzwingen Platzmangel auch am Desktop mit einer Kopfzeilen-Reihe.
+          for (const length of [80, 128]) {
+            await rename("W".repeat(length));
+            const m = await metrics();
+            check(`${label}: ${length} Zeichen nur am verfügbaren rechten Rand gekürzt`, m.scroll > m.client && m.ellipsis && m.inside && m.fillsHeading && m.width >= 64,
+              `scrollWidth/clientWidth ${m.scroll}/${m.client}`);
+            check(`${label}: ${length} Zeichen lassen Agent-Chip und Motor-Pille vollständig im Fenster`, m.badgesFit && await noHorizontalScroll(width));
+            check(`${label}: Fokusring nach Enter auch am langen Titel vollständig`, m.focused && m.ringInside);
+          }
+          await rename("Recherche");
+          const saved = await metrics();
+          check(`${label}: kurzer Titel nach Enter vollständig, Textkante und Fokusring bleiben`, saved.scroll <= saved.client
+            && saved.focused && saved.ringInside && Math.abs(saved.textLeft - before.textLeft) < 0.1);
+          check(`${label}: Einstellungen, Jobs, Pipelines und Fäden ohne negativen Rand`, await js<boolean>(`(() => {
+            const headings = [...document.querySelectorAll(".chat-title.settings-title")];
+            return headings.length === 4 && headings.every(h => getComputedStyle(h).marginLeft === "0px");
+          })()`));
+          if (shots && width !== 700) {
+            await js(`document.querySelector(".conversations").scrollTop = 0`);
+            await Bun.sleep(300);
+            const { data } = await cdp("Page.captureScreenshot", { format: "png" });
+            const file = `kopfzeilentitel-${width}${scheme === "dark" ? "-dunkel" : ""}.png`;
+            await Bun.write(join(out, file), Buffer.from(data, "base64"));
+            console.log(`Bild ${file}`);
+          }
+        } finally { await d.stop(); }
+      }
+    }
+  } finally { await cdp("Emulation.setEmulatedMedia", { features: [] }); }
+}
+
 async function topicChecks() {
   const out = join(import.meta.dir, "..", "docs", "webui", "screenshots");
   const shots = process.argv.includes("--screenshots");
@@ -1606,9 +1836,10 @@ async function topicChecks() {
           await js(`document.getElementById("conversation-menu").click()`);
           await waitFor(`[...document.querySelectorAll("#conversation-actions button")].some(b => b.textContent === "Löschen …" && !b.disabled)`);
           await clickMenu("Löschen …");
-          check(`${label}: Rückfrage mit Namen, Fokus im Feld, roter Knopf gesperrt`,
+          check(`${label}: Rückfrage mit Namen, Fokus auf Abbrechen, roter Knopf gesperrt`,
             await waitFor(`document.querySelector("#conversation-actions .actions-question")?.textContent === "Topic ‚VPS Vergleich' in Telegram endgültig löschen?" &&
-              document.activeElement?.classList.contains("confirm-input") && document.querySelector("#conversation-actions .danger-button").disabled`));
+              document.activeElement?.textContent === "Abbrechen" && document.querySelector("#conversation-actions .danger-button").disabled`));
+          await js(`document.querySelector("#conversation-actions .confirm-input").focus()`);
           await cdp("Input.insertText", { text: "VPS vergleich" });
           check(`${label}: falsche Schreibweise: Knopf bleibt gesperrt`, await js<boolean>(`document.querySelector("#conversation-actions .danger-button").disabled`));
           await js(`document.activeElement.select()`);
@@ -1634,10 +1865,11 @@ async function topicChecks() {
         // Ohne Recht „Nachrichten löschen"
         const noDelete = await fresh({ manageTopics: true, deleteMessages: false });
         try {
-          await goto(`${noDelete.server.url}/`);
-          await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "topic-443")`);
-          await goto(`${noDelete.server.url}/`);
-          await waitFor(`document.getElementById("chat-title").textContent === "Recherche"`);
+          // Direktlink statt Speicheränderung während des noch laufenden Starts.
+          await goto(`${noDelete.server.url}/#/gespraech/topic-443`);
+          // Der vorige Prüfserver kann denselben Titel noch anzeigen, während
+          // Chrome navigiert. Erst im neuen Ursprung mit dem Test fortfahren.
+          if (!await waitFor(`location.origin === ${JSON.stringify(new URL(noDelete.server.url).origin)} && document.getElementById("chat-title").textContent === "Recherche"`)) throw new Error("Prüfgespräch ohne Löschrecht nicht geladen");
           await js(`document.getElementById("conversation-menu").click()`);
           check(`${label}: ohne Löschrecht: „Löschen …" gesperrt mit Erklärung`,
             await waitFor(`(() => { const b = [...document.querySelectorAll("#conversation-actions button")].find(b => b.textContent === "Löschen …");
@@ -1653,15 +1885,14 @@ async function topicChecks() {
         const longDemo = await fresh();
         try {
           const long = "Langername".repeat(12) + "Ende1234";
-          await goto(`${longDemo.server.url}/`);
-          await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "topic-443")`);
-          await goto(`${longDemo.server.url}/`);
-          await waitFor(`document.getElementById("chat-title").textContent === "Recherche"`);
+          await goto(`${longDemo.server.url}/#/gespraech/topic-443`);
+          if (!await waitFor(`location.origin === ${JSON.stringify(new URL(longDemo.server.url).origin)} && document.getElementById("chat-title").textContent === "Recherche"`)) throw new Error("Prüfgespräch für langen Titel nicht geladen");
           const renamed = await js<number>(`fetch("/api/conversations/topic-443", { method: "PATCH", headers: { "content-type": "application/json" },
             body: JSON.stringify({ title: ${JSON.stringify(long)} }) }).then(r => r.status)`);
           await goto(`${longDemo.server.url}/`);
           check(`${label}: langer Name (${long.length} Zeichen) gesetzt`,
-            renamed === 200 && (await waitFor(`document.getElementById("chat-title").textContent === ${JSON.stringify(long)}`)));
+            renamed === 200 && (await waitFor(`document.getElementById("chat-title").textContent === ${JSON.stringify(long)}`)),
+            `PATCH ${renamed}, Titel ${await title()}`);
           // Alle Elemente der Rückfrage in ihren Grenzen, das Menü im Fenster (bzw. in der Seitenleiste)
           const inBounds = (panel: string, frame: string) => js<{ ok: boolean; detail: string }>(`(() => {
             const p = document.querySelector(${JSON.stringify(panel)}); if (!p) return { ok: false, detail: "kein Menü" };
@@ -1751,11 +1982,11 @@ async function settingsChecks() {
           await goto(url);
           await waitFor(`document.querySelectorAll(".msg").length > 0`);
 
-          // Einstieg: Zahnrad im Seitenleisten-Fuß, über dem Darstellungs-Schalter
+          // Einstieg: letztes Symbol in der festen Fußzeile.
           if (size.mobile) await openDrawer();
-          check(`${label}: „Einstellungen" im Fuß über dem Darstellungs-Schalter`,
-            await js<boolean>(`(() => { const b = document.getElementById("open-settings"); const t = document.getElementById("theme-switch");
-              return b.closest(".sidebar-foot") === t.closest(".sidebar-foot") && b.getBoundingClientRect().bottom <= t.getBoundingClientRect().top && !!b.querySelector("svg"); })()`));
+          check(`${label}: „Einstellungen" als letztes Symbol im Fuß`,
+            await js<boolean>(`(() => { const b = document.getElementById("open-settings");
+              return !!b.closest(".sidebar-foot") && b === b.parentElement.lastElementChild && b.title === "Einstellungen" && !!b.querySelector("svg"); })()`));
           await click("#open-settings");
           await waitFor(`location.hash === "#/einstellungen/agenten" && document.querySelectorAll(".settings-agent-head").length > 0`);
           check(`${label}: Adresse #/einstellungen/agenten, Chat ausgeblendet, Einstellungen sichtbar`,
@@ -1766,9 +1997,9 @@ async function settingsChecks() {
               (await js<string>(`document.getElementById("sidebar").dataset.open`)) === "false" &&
               (await js<boolean>(`(() => { const r = document.getElementById("settings").getBoundingClientRect(); return r.left === 0 && Math.round(r.width) === ${size.width}; })()`)));
           }
-          check(`${label}: Reiter Agenten gewählt, Modelle, Sprechen, Schlüssel, Status, Routinen, Erinnerungen und Benachrichtigungen frei (Issue #39, #63, #225, #248, #284, #323)`,
+          check(`${label}: Reiter Agenten gewählt, Modelle, Sprechen, Schlüssel, Status, Routinen, Erinnerungen, Benachrichtigungen und Gerät frei (Issue #39, #63, #225, #248, #284, #323)`,
             JSON.stringify(await js<string[]>(`[...document.querySelectorAll("#settings-tabs [role=tab]")].map(t => t.textContent + ":" + t.getAttribute("aria-selected") + ":" + t.disabled)`)) ===
-              JSON.stringify(["Agenten:true:false", "Modelle:false:false", "Sprechen:false:false", "Schlüssel:false:false", "Status:false:false", "Routinen:false:false", "Erinnerungen:false:false", "Benachrichtigungen:false:false"]));
+              JSON.stringify(["Agenten:true:false", "Modelle:false:false", "Sprechen:false:false", "Schlüssel:false:false", "Status:false:false", "Routinen:false:false", "Erinnerungen:false:false", "Benachrichtigungen:false:false", "Gerät:false:false"]));
           check(`${label}: acht Agenten mit Farbpunkt`,
             (await count(".settings-agent-head .agent-dot")) === 8 &&
               (await js<string>(`getComputedStyle(document.querySelector('.settings-agent-name[data-agent="research"] .agent-dot')).backgroundColor`)) !==
@@ -1929,10 +2160,12 @@ async function agentsManageChecks() {
         try {
           const url = `${agentsDemo.server.url}/`;
           await goto(url);
-          await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "topic-443")`);
-          await goto(`${url}#/einstellungen/agenten`);
+          await gotoRemembered(`${url}#/einstellungen/agenten`, "topic-443");
           await waitFor(`document.querySelectorAll(".settings-agent-head").length === 8 && !!document.querySelector('[data-focus-key="create-open"]')`);
           check(`${label}: „Neuer Agent" oben, acht Agenten`, (await count(".settings-agent-head")) === 8);
+          check(`${label}: Doku-Weg über Reiter „Agenten“ und „Neuer Agent“`,
+            (await text('[role="tab"][aria-selected="true"]')) === "Agenten" &&
+            (await text(key("create-open"))) === "Neuer Agent");
 
           // Prompt: Kennzeichnung, feste Höhe mit Scrollen, als Text
           await clickKey("agent:research");
@@ -1960,6 +2193,8 @@ async function agentsManageChecks() {
           check(`${label}: zurückgesetzt auf „Standard"`, (await text(key("prompt-view:research"))).includes("Research-Agent"));
 
           // Board-Schalter
+          check(`${label}: Schalter heißt „Bei /board dabei“`,
+            await js<boolean>(`[...document.querySelectorAll(".settings-label")].some(e => e.textContent === "Bei /board dabei")`));
           await clickKey("board:research:off");
           await waitFor(`document.querySelector('[data-focus-key="board:research:off"]').getAttribute("aria-checked") === "true"`);
           check(`${label}: Board-Schalter auf Aus`, true);
@@ -2059,9 +2294,11 @@ async function engineChecks() {
       let demoEngineNow = Date.now();
       const engineSettings = createDemoSettings(structuredClone(DEMO_SETTINGS));
       const engineExample = { delayMs: 300, stepMs: 700, notice: DEMO_ENGINE_HINT, replyInfo: { engine: "codex" as const, model: "gpt-6-astra" } };
+      // Hält die Antwort offen, solange „während einer Antwort" geprüft und fotografiert wird
+      const turns = createTurnHold();
       const d = await startDemoServer(
         { host: "127.0.0.1", port: 0, password: PASSWORD, allowedHosts: [] },
-        { chat: createFakeChat(engineExample), telegramChat: createFakeChat(engineExample),
+        { chat: turns.wrap(createFakeChat(engineExample)), telegramChat: turns.wrap(createFakeChat(engineExample)),
           settings: engineSettings, engines: createDemoEngines(engineSettings, { now: () => demoEngineNow }),
           openrouterKey: { read: async () => structuredClone(keyStatus) }, log: () => {} }
       );
@@ -2236,7 +2473,7 @@ async function engineChecks() {
         const headerFits = `(() => {
           const p = document.getElementById("engine-name"), r = p.getBoundingClientRect();
           const h = document.querySelector(".topbar").getBoundingClientRect();
-          const t = document.querySelector(".chat-title").getBoundingClientRect();
+          const t = document.getElementById("chat-title").getBoundingClientRect();
           return r.left >= h.left && r.right <= h.right && r.top >= h.top && r.bottom <= h.bottom
             && p.scrollWidth <= p.clientWidth + 1 && t.width >= 64;
         })()`;
@@ -2350,6 +2587,7 @@ async function engineChecks() {
         await shoot(`motor-chat-standard-${size.width}${suffix}`);
         await patchSettings({ engine: { auto: { enabled: true } } });
         await waitFor(`${pillText} === "Codex · springt ein"`, 6000);
+        turns.hold();
         await js(`(() => { const i = document.getElementById("input"); i.value = "Eine Probe mit Ersatzmotor"; i.dispatchEvent(new Event("input")); document.getElementById("send").click(); })()`);
         await waitFor(`document.querySelector("#progress .step-notice")?.textContent === ${JSON.stringify(DEMO_ENGINE_HINT)}`, 10000);
         await js(`document.getElementById("activity-toggle").click()`);
@@ -2361,6 +2599,7 @@ async function engineChecks() {
         await js(`document.getElementById("engine-name").click()`);
         check(`${label}: während einer Antwort Wahl gesperrt, Hinweis und Link erreichbar`, await js<boolean>(`[...document.querySelectorAll('#engine-menu [role="menuitemradio"]')].every(e => e.getAttribute("aria-disabled") === "true") && document.getElementById("engine-menu").textContent.includes("Erst die laufende Antwort abwarten oder stoppen.") && !!document.querySelector('#engine-menu a[role="menuitem"]')`));
         await pressKey("Escape", "Escape", 27);
+        turns.release();
         await turnDone();
         check(`${label}: Ersatzantwort nennt Motor und Modell`, await js<boolean>(`[...document.querySelectorAll(".msg-assistant .msg-meta")].at(-1).textContent.includes("General · Codex · gpt-6-astra")`));
 
@@ -2431,6 +2670,7 @@ async function engineChecks() {
         await js(`window.__agentSource.close()`);
 
       } finally {
+        turns.release();
         await d.stop();
       }
     }
@@ -2583,7 +2823,15 @@ async function modelsStatusChecks() {
           await waitFor(`${statusText}.includes("Gespeichert.")`);
           check(`${label}: Aux gespeichert als ollama:qwen3:8b`, settings.data().aux?.judge === "ollama:qwen3:8b", JSON.stringify(settings.data().aux));
 
-          // Fallback: Filter ohne Serveranfrage, dann Kimi K3 und „Nur offline: Aus"
+          // Fallback: Reihenfolge, K3-Schalter und unabhängige Modellwahl
+          check(`${label}: vier Stufen, K3-Modell, bevorzugter Unteranbieter und Voraussetzungen`, await js<boolean>(`(() => {
+            const section = document.getElementById("settings-g-title-fallback").parentElement;
+            const text = section.textContent;
+            return text.includes("Reihenfolge: Kimi K3, Claude-CLI, OpenRouter-Modell, Ollama.") &&
+              text.includes("Modell: moonshotai/kimi-k3. Bevorzugter Unteranbieter: Fireworks.") &&
+              text.includes("OpenRouter darf davon abweichen.") &&
+              text.includes("nur mit OpenRouter-Schlüssel und ohne „Nur offline“");
+          })()`));
           // Ein engine-Ereignis nach dem Speichern darf parallel Gesprächs- und Motordaten nachladen.
           const modelRequests = `performance.getEntriesByType("resource").filter(e => new URL(e.name).pathname === "/api/models").length`;
           const requestsBefore = await js<number>(modelRequests);
@@ -2594,11 +2842,18 @@ async function modelsStatusChecks() {
               (await js<number>(modelRequests)) === requestsBefore);
           await setSelect("settings-g-fallback-openrouterModel", "moonshotai/kimi-k3");
           await click('[data-focus-key="g-offline:false"]');
-          await shoot(`einstellungen-modelle-fallback-${size.width}${suffix}`);
           await click('[data-focus-key="save:section-fallback"]');
-          await waitFor(`document.querySelector('[data-focus-key="save:section-fallback"]').disabled`);
+          await waitFor(`document.querySelector('[aria-labelledby="settings-g-title-fallback"] .settings-status')?.textContent.includes("Gespeichert.")`);
           check(`${label}: Fallback gespeichert (reine ID, offlineOnly false)`,
             JSON.stringify(settings.data().fallback) === JSON.stringify({ openrouterModel: "moonshotai/kimi-k3", offlineOnly: false }), JSON.stringify(settings.data().fallback));
+          // Unberührt bleibt K3 ungepinnt; Ausschalten speichert ausdrücklich false.
+          await click('[data-focus-key="g-k3:false"]');
+          await click('[data-focus-key="save:section-fallback"]');
+          await waitFor(`document.querySelector('[aria-labelledby="settings-g-title-fallback"] .settings-status')?.textContent.includes("Gespeichert.")`);
+          check(`${label}: K3 aus gespeichert, übrige Einstellungen erhalten`,
+            JSON.stringify(settings.data().fallback) === JSON.stringify({ openrouterModel: "moonshotai/kimi-k3", offlineOnly: false, k3: false }));
+          await js(`document.getElementById("settings-g-title-fallback").scrollIntoView({ block: "start" })`);
+          await shoot(`einstellungen-modelle-fallback-${size.width}${suffix}`);
 
           // Neuladen bleibt im Reiter und zeigt den gespeicherten Stand
           await cdp("Page.reload", {});
@@ -2606,7 +2861,13 @@ async function modelsStatusChecks() {
           await waitFor(`document.readyState === "complete" && !!document.getElementById("settings-g-aux-judge")`);
           check(`${label}: Neuladen unter #/einstellungen/modelle zeigt den gespeicherten Stand`,
             (await js<string>(`document.getElementById("settings-g-aux-judge").value`)) === "qwen3:8b" &&
-              (await js<string>(`document.querySelector('[data-focus-key="g-offline:false"]').getAttribute("aria-checked")`)) === "true");
+              (await js<string>(`document.querySelector('[data-focus-key="g-offline:false"]').getAttribute("aria-checked")`)) === "true" &&
+              (await js<string>(`document.querySelector('[data-focus-key="g-k3:false"]').getAttribute("aria-checked")`)) === "true");
+          await click('[data-focus-key="g-k3: standard"]');
+          await click('[data-focus-key="save:section-fallback"]');
+          await waitFor(`document.querySelector('[aria-labelledby="settings-g-title-fallback"] .settings-status')?.textContent.includes("Gespeichert.")`);
+          check(`${label}: K3 Standard entfernt nur den eigenen Eintrag`,
+            JSON.stringify(settings.data().fallback) === JSON.stringify({ openrouterModel: "moonshotai/kimi-k3", offlineOnly: false }));
 
           // --- Sprechen (Issue #248): Demo-Anbieter mit verfügbaren und nicht verfügbaren je Stufe ---
           await click("#settings-tab-sprechen");
@@ -2811,6 +3072,75 @@ async function modelsStatusChecks() {
   }
 }
 
+/** Issue #584: echte Browser-Anmeldung, Rückfrage und Umleitung nach fremdem Widerruf. */
+async function logoutChecks() {
+  const shots = process.argv.includes("--screenshots");
+  const out = join(import.meta.dir, "..", "docs", "webui", "screenshots");
+  const focus = (key: string) => `document.querySelector('[data-focus-key="${key}"]')`;
+  for (const scheme of shots ? ["light", "dark"] : ["light"]) {
+    await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
+    for (const size of [{ width: 1280, height: 900, mobile: false }, { width: 390, height: 844, mobile: true }]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 2 });
+      const dataDir = join(dir, `logout-${scheme}-${size.width}`);
+      const store = new ConversationStore({ dir: join(dataDir, "web") });
+      await store.createConversation("general");
+      const s = await createWebServer(
+        { host: "127.0.0.1", port: 0, password: PASSWORD, allowedHosts: [] },
+        { sessionFile: join(dataDir, "sessions.json"), conversationStore: store,
+          settings: createDemoSettings(), status: createDemoStatus(), log: () => {} },
+      );
+      const label = `Abmelden ${size.width} px ${scheme}`;
+      const loginBrowser = async () => {
+        await goto(s.url + "/login");
+        await js(`fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: ${JSON.stringify(PASSWORD)} }) }).then(r => r.ok)`);
+        await goto(s.url + "/#/einstellungen/status");
+        await waitFor(`${focus("status-logout-all")} && document.querySelector(".settings-facts")`);
+      };
+      const loginOther = async () => {
+        const r = await fetch(s.url + "/api/login", { method: "POST", headers: { origin: s.url }, body: JSON.stringify({ password: PASSWORD }) });
+        return r.headers.get("set-cookie")!.split(";")[0];
+      };
+      try {
+        await loginBrowser();
+        const other = await loginOther();
+        await js(`${focus("status-logout-all")}.click()`);
+        check(`${label}: Rückfrage, Abbrechen fokussiert und eigene Sitzung vorausgewählt`,
+          await waitFor(`document.activeElement === ${focus("status-logout-no")} && ${focus("status-logout-current")}.value === "keep"`));
+        await js(`${focus("status-logout-no")}.scrollIntoView({ block: "center" })`);
+        check(`${label}: kein seitliches Scrollen`, await noHorizontalScroll(size.width));
+        if (size.mobile) check(`${label}: Knöpfe und Auswahl mindestens 44 px`, await js<boolean>(
+          `[${focus("status-logout-yes")}, ${focus("status-logout-no")}, ${focus("status-logout-current")}].every(e => e.getBoundingClientRect().height >= 44)`));
+        if (shots) {
+          const { data } = await cdp("Page.captureScreenshot", { format: "png" });
+          const name = `einstellungen-abmelden-${size.width}${scheme === "dark" ? "-dunkel" : ""}.png`;
+          await Bun.write(join(out, name), Buffer.from(data, "base64"));
+          console.log(`Bild ${name}`);
+        }
+        await js(`${focus("status-logout-no")}.click()`);
+        check(`${label}: Abbrechen lässt das andere Gerät angemeldet`,
+          (await fetch(s.url + "/api/me", { headers: { cookie: other } })).status === 200);
+        await js(`${focus("status-logout-all")}.click(); ${focus("status-logout-yes")}.click()`);
+        check(`${label}: Erfolg sichtbar, eigene Sitzung bleibt`, await waitFor(`document.querySelector("#settings-panel").textContent.includes("Die anderen Geräte sind abgemeldet")`));
+        check(`${label}: anderes Gerät ungültig`, (await fetch(s.url + "/api/me", { headers: { cookie: other } })).status === 401);
+        await js(`${focus("status-logout-all")}.click(); const select = ${focus("status-logout-current")}; select.value = "logout"; select.dispatchEvent(new Event("change")); ${focus("status-logout-yes")}.click()`);
+        check(`${label}: eigene Sitzung auf Wunsch beendet, Login sichtbar`, await waitFor(`location.pathname === "/login"`));
+        await loginBrowser();
+        await js(`document.getElementById("settings-tab-geraet").click()`);
+        check(`${label}: Geräte-Reiter verlinkt die getrennte Abmeldung aller Geräte`, await waitFor(`document.querySelector('#settings-panel a[href="#/einstellungen/status"]')`));
+        await js(`document.getElementById("theme-dark").click(); document.getElementById("logout").click()`);
+        check(`${label}: nur dieses Gerät abmelden führt zum Login und behält die Darstellung`, await waitFor(`location.pathname === "/login" && document.documentElement.dataset.theme === "dark"`));
+        await loginBrowser();
+        await js(`window.WebTheme.choose("system")`);
+        check(`${label}: Live-Verbindung offen`, await waitFor(`performance.getEntriesByType("resource").some(e => e.name.includes("/api/status"))`) && await waitUntil(() => s.eventStreamCount() > 0));
+        const remoteCookie = await loginOther();
+        const revoked = await fetch(s.url + "/api/logout-all", { method: "POST", headers: { origin: s.url, cookie: remoteCookie } });
+        check(`${label}: fremder Widerruf bringt den offenen Browser ohne Neuladen zum Login`, revoked.status === 200 && await waitFor(`location.pathname === "/login"`));
+      } finally { await s.stop(); }
+    }
+  }
+  await cdp("Emulation.setEmulatedMedia", { features: [] });
+}
+
 /**
  * Status-Karte eines Ziels (Issue #76) je 1280 und 390 px, hell und (mit
  * --screenshots) dunkel: Topic „Strategie" der Demo mit laufendem Ziel.
@@ -2912,8 +3242,7 @@ async function goalBudgetChecks() {
           await goalChoices.settled();
           const url = `${demo.server.url}/`;
           await goto(url);
-          await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "topic-${topicId}")`);
-          await goto(url);
+          await gotoRemembered(url, `topic-${topicId}`);
           check(`${label}: Karte im Topic Finanzen, pausiert, Runde 10 von 10, Knöpfe Weiter (+5) und Stopp`,
             await waitFor(`document.getElementById("chat-title").textContent === "Finanzen" && !document.getElementById("goal-card").hidden && ${cardState} === "pausiert" && ${cardMeta} === "Runde 10 von 10 · Finance" && ${cardLabels} === "Weiter (+5),Stopp"`),
             await js<string>(`${cardState} + " | " + ${cardMeta} + " | " + ${cardLabels}`));
@@ -3037,8 +3366,7 @@ async function topicMapChecks() {
           check(`${label}: Frage im Register und im Topic`, asked);
           const url = `${demo.server.url}/`;
           await goto(url);
-          await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "topic-${topicId}")`);
-          await goto(url);
+          await gotoRemembered(url, `topic-${topicId}`);
           const expected = listAgents().map(a => a.displayName).join(",");
           check(`${label}: Topic „Neues Projekt", Chip General, ein Knopf je Agent (${listAgents().length})`,
             await waitFor(`document.getElementById("chat-title").textContent === "Neues Projekt" && ${chip} === "General" && ${labels} === ${JSON.stringify(expected)} && ${box}.closest(".msg").textContent.includes(${JSON.stringify(TOPIC_MAP_TEXT.question(topicId).slice(0, 40))})`),
@@ -3087,6 +3415,144 @@ async function topicMapChecks() {
  * Ausgabe beim Fehler, leerer Verlauf und ein Ladefehler (watchdog). Daten
  * aus createDemoRoutines, nie launchctl oder pm2.
  */
+/** Issue #597: eigene Breiten 1440/390, echte Zeitfelder und Demo-PATCH. */
+async function proactiveSettingsChecks() {
+  const out = join(import.meta.dir, "..", "docs", "webui", "screenshots");
+  const shots = process.argv.includes("--screenshots");
+  const field = (key: string) => `document.getElementById("settings-proactive-${key}")`;
+  const section = `document.querySelector('[aria-labelledby="settings-g-title-proactive"]')`;
+  const save = `document.querySelector('[data-focus-key="save:section-proactive"]')`;
+  for (const scheme of ["light", "dark"] as const) {
+    await emulateScheme(scheme);
+    for (const size of [{ width: 1440, height: 1000, mobile: false }, { width: 390, height: 844, mobile: true }]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1 });
+      const label = `Briefing ${size.width} px ${scheme}`;
+      const settings = createDemoSettings({});
+      const d = await startDemoServer({ host: "127.0.0.1", port: 0, password: PASSWORD, allowedHosts: [] }, { settings, log: () => {} });
+      const change = async (key: string, value: string) => {
+        await js(`(() => { const e = ${field(key)}; e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+      };
+      const shoot = async (name: string) => {
+        if (!shots) return;
+        // Die ganze Einstellungssektion, auch bei 390 px, in einem hohen Bild zeigen.
+        await js(`document.getElementById("settings-panel").closest(".settings-scroll").scrollTop = 0`);
+        const height = await js<number>(`Math.ceil(${section}.getBoundingClientRect().bottom) + 40`);
+        await cdp("Emulation.setDeviceMetricsOverride", { ...size, height, deviceScaleFactor: 1 });
+        await Bun.sleep(100);
+        const { data } = await cdp("Page.captureScreenshot", { format: "png" });
+        const file = `briefing-checkin-${name}-${size.width}${scheme === "dark" ? "-dunkel" : ""}.png`;
+        await Bun.write(join(out, file), Buffer.from(data, "base64"));
+        console.log(`Bild ${file}`);
+        await cdp("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1 });
+      };
+      try {
+        await goto(d.server.url + "/#/einstellungen/routinen");
+        check(`${label}: Abschnitt geladen`, await waitFor(`!!${field("briefingEnabled")}`));
+        check(`${label}: Standards und keine Änderungen`, await js<boolean>(`${save}.disabled && ${section}.textContent.includes("10:30, 11:30") && ${section}.textContent.includes("Zeitzone für Ruhezeit und Zeitfenster: UTC")`));
+        await change("briefingWindow", "own");
+        await change("briefingWindow-from", "07:30");
+        await change("briefingWindow-to", "09:00");
+        check(`${label}: Ruhezeit-Konflikt sichtbar`, await js<boolean>(`${section}.textContent.includes("Kein Morgenbriefing:")`));
+        await change("quietHours", "own");
+        await change("quietHours-to", "07:30");
+        check(`${label}: Warnung nach Anpassung weg`, await js<boolean>(`!${section}.textContent.includes("Kein Morgenbriefing:")`));
+        check(`${label}: Zeitfelder ohne Sekunden und mit sichtbaren Labels`, await js<boolean>(`[...${section}.querySelectorAll('input[type="time"]')].every(e => e.step === "60" && !!document.querySelector('label[for="' + e.id + '"]'))`));
+        check(`${label}: kein seitliches Scrollen`, await noHorizontalScroll(size.width));
+        if (size.mobile) check(`${label}: Tippflächen mindestens 44 px`, await js<boolean>(`[...${section}.querySelectorAll("input, select, button")].every(e => e.getBoundingClientRect().height >= 44)`));
+        await js(`${save}.click()`);
+        check(`${label}: gespeichert mit gezieltem Hinweis`, await waitFor(`document.getElementById("settings-proactive-saved")?.textContent.includes("${BRAND.cli} dienste morning-briefing")`));
+        check(`${label}: Datei-Attrappe enthält 07:30 bis 09:00`, JSON.stringify(settings.data().proactive?.briefing?.window) === JSON.stringify({ from: "07:30", to: "09:00" }));
+        check(`${label}: Altdatei im Speicherhinweis`, await js<boolean>(`document.getElementById("settings-proactive-saved").textContent.includes("config/schedule.json")`));
+        await shoot("gespeichert");
+
+        await change("briefingWindow-to", "10:00");
+        await js(`${save}.click()`);
+        check(`${label}: Fensterende ohne Dienste-Befehl`, await waitFor(`document.getElementById("settings-proactive-saved")?.textContent === "Zeiten gespeichert. Die Änderungen gelten ab dem nächsten Lauf."`));
+        await goto(d.server.url + "/#/einstellungen/routinen");
+        check(`${label}: nach Neuladen erhalten`, await waitFor(`${field("briefingWindow-from")}?.value === "07:30" && ${field("briefingWindow-to")}?.value === "10:00"`));
+        const invalid = await js<{ status: number; body: any }>(`fetch("/api/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ proactive: { briefing: { window: { from: "7.30", to: "09:00" } } } }) }).then(async r => ({ status: r.status, body: await r.json() }))`);
+        check(`${label}: Demo lehnt 7.30 ab`, invalid.status === 400 && invalid.body.issues.some((i: any) => i.path === "proactive.briefing.window.from" && i.message === "Uhrzeit als HH:MM"));
+        await change("briefingWindow-from", "7.30");
+        await js(`${save}.click()`);
+        check(`${label}: Browser ordnet fehlende/ungültige Zeit dem Beginn zu`, await waitFor(`${field("briefingWindow-from")}.getAttribute("aria-invalid") === "true" && ${field("briefingWindow-error")}.textContent.includes("HH:MM")`));
+        await change("briefingWindow-from", "10:00");
+        await js(`${save}.click()`);
+        check(`${label}: gleiche Grenzen an beiden Eingaben markiert`, await waitFor(`${field("briefingWindow-from")}.getAttribute("aria-invalid") === "true" && ${field("briefingWindow-to")}.getAttribute("aria-invalid") === "true" && ${field("briefingWindow-error")}.textContent.includes("verschieden")`));
+        check(`${label}: Fehler ohne seitliches Scrollen`, await noHorizontalScroll(size.width));
+        await shoot("fehler");
+        await change("briefingWindow-from", "07:30");
+        await change("checkinWindow", "own");
+        await change("checkinWindow-from", "07:30");
+        await change("checkinWindow-to", "09:00");
+        check(`${label}: Fenster ohne Startzeit warnt`, await js<boolean>(`${section}.textContent.includes("Keine wirksame Check-in-Startzeit")`));
+        await change("checkinEnabled", "false");
+        check(`${label}: Aus erklärt Wirkung und entfernt Warnung`, await js<boolean>(`!${section}.textContent.includes("Keine wirksame Check-in-Startzeit") && ${section}.textContent.includes("Ein eingerichteter Dienst bleibt bestehen")`));
+      } finally { await d.stop(); }
+    }
+  }
+}
+
+async function retentionChecks() {
+  const out = join(import.meta.dir, "..", "docs", "webui", "screenshots");
+  const shots = process.argv.includes("--screenshots");
+  for (const scheme of shots ? ["light", "dark"] as const : ["light"] as const) {
+    await emulateScheme(scheme);
+    for (const size of [{ width: 1280, height: 900, mobile: false }, { width: 390, height: 844, mobile: true }]) {
+      await cdp("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 2 });
+      const label = `Aufbewahrung ${size.width} px ${scheme}`;
+      const settings = createDemoSettings({ ...DEMO_SETTINGS, retention: { history: "90d" } });
+      const d = await startDemoServer(
+        { host: "127.0.0.1", port: 0, password: PASSWORD, allowedHosts: [] },
+        { chat: createFakeChat({ delayMs: 300 }), telegramChat: createFakeChat({ delayMs: 300 }), settings, routines: createDemoRoutines("empty"), log: () => {} }
+      );
+      const shoot = async (name: string) => {
+        if (!shots) return;
+        await Bun.sleep(300);
+        const { data } = await cdp("Page.captureScreenshot", { format: "png" });
+        const file = `${name}-${size.width}${scheme === "dark" ? "-dunkel" : ""}.png`;
+        await Bun.write(join(out, file), Buffer.from(data, "base64"));
+        console.log(`Bild ${file}`);
+      };
+      try {
+        await goto(`${d.server.url}/#/einstellungen/routinen`);
+        await waitFor(`!!document.getElementById("settings-retention-history")`);
+        check(`${label}: 90 Tage, Warnung bei fehlender Wartung und Doku-Link`,
+          await js<boolean>(`document.getElementById("settings-retention-history").value === "90d" &&
+            document.querySelector('[data-retention-status]').textContent.includes("nicht als aktiv bestätigt") &&
+            !!document.querySelector('a[href$="/docs/aufbewahrung.md"]')`));
+        check(`${label}: Einstellung ohne seitliches Scrollen`, await noHorizontalScroll(size.width));
+        await shoot("aufbewahrung");
+        await js(`(() => { const s = document.getElementById("settings-retention-history"); s.value = "unlimited"; s.dispatchEvent(new Event("change")); document.querySelector('[data-focus-key="save:section-retention"]').click(); })()`);
+        await waitFor(`document.querySelector('[data-focus-key="save:section-retention"]').disabled`);
+        check(`${label}: Unbegrenzt gespeichert`, settings.data().retention?.history === "unlimited");
+
+        // Echte Upload-API mit Demo-Turn, danach nur die temporären Dateien entfernen.
+        await goto(`${d.server.url}/`);
+        await waitFor(`!!document.getElementById("chat-title")`);
+        const uploaded = await js<string>(`(async () => {
+          const canvas = document.createElement("canvas"); canvas.width = canvas.height = 32;
+          const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+          const r = await fetch("/api/conversations/topic-60/attachments", { method: "POST", headers: { "x-file-name": "Diagramm.png" }, body: blob });
+          const a = await r.json();
+          await fetch("/api/conversations/topic-60/messages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "Ein älterer Anhang bleibt als Eintrag sichtbar.", attachments: [a.id] }) });
+          return a.id;
+        })()`);
+        await waitFor(`fetch("/api/conversations/topic-60/messages").then(r => r.json()).then(s => s.running === false)`);
+        await rm(d.filesDir, { recursive: true });
+        await rm(join(d.dir, "uploads", "topic-60", uploaded), { recursive: true });
+        await gotoRemembered(`${d.server.url}/`, "topic-60");
+        await waitFor(`document.querySelectorAll(".file-expired").length === 3`);
+        check(`${label}: drei abgelaufene Dateien ohne Download, Vorschau oder Player`,
+          await js<boolean>(`[...document.querySelectorAll(".file")].every(e => e.textContent.includes("Datei abgelaufen") && !e.querySelector("a, button, img, audio, video"))`));
+        check(`${label}: Verlauf ohne seitliches Scrollen`, await noHorizontalScroll(size.width));
+        await js(`document.querySelector(".file-expired").scrollIntoView({ block: "start" })`);
+        await shoot("datei-abgelaufen");
+      } finally { await d.stop(); }
+    }
+  }
+  await cdp("Emulation.setEmulatedMedia", { features: [] });
+}
+
 async function routinesChecks() {
   const out = join(import.meta.dir, "..", "docs", "webui", "screenshots");
   const shots = process.argv.includes("--screenshots");
@@ -3262,6 +3728,12 @@ async function remindersChecks() {
           await goto(url);
           await waitFor(`!!document.getElementById("open-settings")`);
           await goto(`${url}#/einstellungen/erinnerungen`);
+          await waitFor(`document.querySelectorAll(".settings-reminders-unconfirmed li").length === 2`);
+          check(`${label}: unbestätigte Zustellungen eigener Abschnitt ohne Absageknöpfe`,
+            (await js<string>(`document.querySelector("#settings-g-title-reminders-unconfirmed").textContent`)) === "Unbestätigte Zustellungen" &&
+            (await js<string>(`document.querySelector(".settings-reminders-unconfirmed").textContent`)).includes("Nach drei Ablehnungen nicht zugestellt") &&
+            (await js<number>(`document.querySelectorAll(".settings-reminders-unconfirmed button").length`)) === 0 &&
+            (await noHorizontalScroll(size.width)));
           if (variant === "empty") {
             await waitFor(`!!document.querySelector(".settings-reminders-empty")`);
             check(`${label}: leer als ruhiger Hinweis, kein Fehler`,
@@ -3285,6 +3757,8 @@ async function remindersChecks() {
               (await js<boolean>(`[...document.querySelectorAll(".settings-reminders li")].every(li => li.getBoundingClientRect().right <= innerWidth + 1)`)) &&
               (await noHorizontalScroll(size.width)));
           await shoot(`einstellungen-erinnerungen-${size.width}${suffix}`);
+          await js(`document.querySelector("#settings-g-title-reminders-unconfirmed").scrollIntoView()`);
+          await shoot(`issue-572-unbestaetigt-${size.width}${suffix}`);
           // Absagen der Serie: erst die Rückfrage
           const series = "d3e00004-0000-4000-8000-000000000000";
           await js(`document.querySelector('[data-focus-key="reminder-${series}"]').click()`);
@@ -3528,10 +4002,10 @@ async function keysChecks() {
           await waitFor(`!!document.getElementById("open-settings")`);
           await goto(`${url}#/einstellungen/schluessel`);
           await waitFor(`document.querySelectorAll("li[data-key]").length > 10`);
-          // Acht Reiter (Issue #225, #248, #284, #323): breit in einer Zeile, am Handy drei Zeilen, keiner ragt über den Rand
-          check(`${label}: acht Reiter (${size.mobile ? "drei Zeilen" : "eine Zeile"}), Schlüssel gewählt`,
-            JSON.stringify(await js<string[]>(`[...document.querySelectorAll(".settings-tab")].map(t => t.textContent)`)) === JSON.stringify(["Agenten", "Modelle", "Sprechen", "Schlüssel", "Status", "Routinen", "Erinnerungen", "Benachrichtigungen"]) &&
-              (await js<number>(`new Set([...document.querySelectorAll(".settings-tab")].map(t => Math.round(t.getBoundingClientRect().top))).size`)) === (size.mobile ? 3 : 1) &&
+          // Neun Reiter in drei Zeilen, keiner ragt über den Rand.
+          check(`${label}: neun Reiter (drei Zeilen), Schlüssel gewählt`,
+            JSON.stringify(await js<string[]>(`[...document.querySelectorAll(".settings-tab")].map(t => t.textContent)`)) === JSON.stringify(["Agenten", "Modelle", "Sprechen", "Schlüssel", "Status", "Routinen", "Erinnerungen", "Benachrichtigungen", "Gerät"]) &&
+              (await js<number>(`new Set([...document.querySelectorAll(".settings-tab")].map(t => Math.round(t.getBoundingClientRect().top))).size`)) === 3 &&
               (await js<boolean>(`[...document.querySelectorAll(".settings-tab")].every(t => t.scrollWidth <= t.clientWidth + 1 && t.getBoundingClientRect().right <= innerWidth)`)) &&
               (await js<string>(`document.querySelector(".settings-tab[aria-selected=true]").textContent`)) === "Schlüssel");
           check(`${label}: Gruppen, gesetzt ••••c3d4, gesperrte ohne Knöpfe, kein seitliches Scrollen`,
@@ -3739,8 +4213,8 @@ async function updateChecks() {
         const url = `${current.server.url}/`;
         await goto(url);
         // Direktchat: seine ID bleibt über den Neustart (das Web-Gespräch der Demo entsteht jedes Mal neu)
-        await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "dm"); sessionStorage.clear()`);
-        await goto(url);
+        await js(`sessionStorage.clear()`);
+        await gotoRemembered(url, "dm");
         await waitFor(`document.querySelectorAll(".msg").length > 0`);
         const loaded = await js<string>(`document.getElementById("ui-version").content`);
         check(`${label}: Seite trägt die Version im Meta-Tag`, /^[0-9a-f]{16}$/.test(loaded), loaded);
@@ -3824,8 +4298,7 @@ async function goalChecks() {
       try {
         const url = `${goalDemo.server.url}/`;
         await goto(url);
-        await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "topic-31")`);
-        await goto(url);
+        await gotoRemembered(url, "topic-31");
         check(`${label}: Karte im Topic Strategie sichtbar`,
           await waitFor(`document.getElementById("chat-title").textContent === "Strategie" && !document.getElementById("goal-card").hidden`));
         check(`${label}: Ziel, Zustand, Runde 3 von 10, letzter Stand`,
@@ -4174,8 +4647,7 @@ async function choiceChecks() {
       try {
         const url = `${choiceDemo.server.url}/`;
         await goto(url);
-        await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "topic-31")`);
-        await goto(url);
+        await gotoRemembered(url, "topic-31");
         check(`${label}: offene Rückfrage mit Knöpfen Erlauben und Ablehnen`,
           await waitFor(`document.getElementById("chat-title").textContent === "Strategie" && ${box(DEMO_CHOICES.open)} && ${labels} === "Erlauben,Ablehnen"`),
           await js<string>(`${box(DEMO_CHOICES.open)} ? ${labels} : "keine"`));
@@ -4568,8 +5040,7 @@ async function screenshots() {
         try {
           await cdp("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 2 });
           await goto(`${liveDemo.server.url}/`);
-          await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, "topic-443")`);
-          await goto(`${liveDemo.server.url}/`);
+          await gotoRemembered(`${liveDemo.server.url}/`, "topic-443");
           await waitFor(`document.getElementById("chat-title").textContent === "Recherche" && document.querySelectorAll(".msg").length === 4`);
           await Bun.sleep(400);
           liveDemo.receiveTelegram("topic-443", "user", "Und was kostet Netcup im Vergleich?");
@@ -5430,8 +5901,7 @@ try {
   check("Neues Gespräch: Web-Gespräch auf dem Server angelegt", list.conversations.length === 2);
   // Älteres leeres Web-Gespräch, zuletzt geöffnet: bleibt nach dem Neuladen offen
   const empty = await plainStore.createConversation("general");
-  await js(`localStorage.setItem(${JSON.stringify(LAST_KEY)}, ${JSON.stringify(empty.id)})`);
-  await goto(`${base}/`);
+  await gotoRemembered(`${base}/`, empty.id);
   check("nach Neuladen bleibt das gemerkte (leere) Gespräch offen", await waitFor(`document.getElementById("agent-name").textContent === "General"`) && (await count(".msg")) === 0);
 
   // --- Web-Gespräch mit Research anlegen, umbenennen, löschen (Issue #21) -----
@@ -5439,6 +5909,8 @@ try {
 
   // --- Abmelden (vorher „Dunkel" gewählt, System hell) ------------------------
   await emulateScheme("light");
+  await js(`location.hash = "#/einstellungen/geraet"`);
+  await waitFor(`document.getElementById("theme-dark")`);
   await js(`document.getElementById("theme-dark").click()`);
   check("Wahl Dunkel vor dem Abmelden gespeichert", (await storedTheme()) === "dark");
   await js(`document.getElementById("logout").click()`);
@@ -5517,13 +5989,17 @@ try {
   await toolApprovalChecks();
   await reviewChecks();
   await footerChecks();
+  await titleChecks();
   await topicChecks();
   await settingsChecks();
   await agentsManageChecks();
   await modelsStatusChecks();
+  await logoutChecks();
   await engineChecks();
   await keysChecks();
   await routinesChecks();
+  await proactiveSettingsChecks();
+  await retentionChecks();
   await remindersChecks();
   await threadsChecks();
   await updateChecks();
@@ -5560,99 +6036,8 @@ try {
   const lightBg = await js<string>(`getComputedStyle(document.body).backgroundColor`);
   check("Dunkelmodus über prefers-color-scheme", darkBg !== lightBg, `hell ${lightBg}, dunkel ${darkBg}`);
 
-  // --- Schalter System / Hell / Dunkel (Issue #15), Demo-Origin ---------------
-  await cdp("Emulation.setTouchEmulationEnabled", { enabled: false });
-  await cdp("Emulation.setEmitTouchEventsForMouse", { enabled: false });
-  // Hält fest, welches data-theme <html> trägt, sobald <body> entsteht: vor dem
-  // ersten Zeichnen muss die Wahl schon gesetzt sein (kein Aufblitzen)
-  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
-    window.__themeAtBody = "unbekannt";
-    new MutationObserver((_, obs) => {
-      if (!document.body) return;
-      window.__themeAtBody = document.documentElement.getAttribute("data-theme");
-      obs.disconnect();
-    }).observe(document, { childList: true, subtree: true });
-  })()` });
-  const demoUrl = `${demo.server.url}/`;
-  for (const size of [{ width: 1280, height: 800, mobile: false }, { width: 390, height: 844, mobile: true }]) {
-    const label = `${size.width} px`;
-    await cdp("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1 });
-    await emulateScheme("light");
-    await goto(demoUrl);
-    await js(`localStorage.removeItem("tybo-theme")`);
-    await goto(demoUrl);
-    await waitFor(`document.getElementById("theme-switch") && document.querySelector(".msg")`);
-    check(`${label}: Standard System, hell, kein data-theme`,
-      (await themeAttr()) === null && (await bodyBg()) === LIGHT_BG && JSON.stringify(await checkedTheme()) === '["theme-system"]');
-    check(`${label}: theme-color bei System mit beiden Media-Varianten`, JSON.stringify(await themeColors()) === JSON.stringify(["#ffffff", "#1f2023"]));
-    check(`${label}: berechnetes color-scheme bei System`, (await computedScheme()) === "light dark", await computedScheme());
-    check(`${label}: Schalter ist benannte Radiogruppe mit genau einem Tab-Stopp`,
-      await js<boolean>(`(() => { const g = document.getElementById("theme-switch"); return g.getAttribute("role") === "radiogroup" && g.getAttribute("aria-label") === "Darstellung" && g.querySelectorAll('[tabindex="0"]').length === 1 && g.querySelectorAll("[role=radio]").length === 3; })()`));
-    if (size.mobile) {
-      await js(`document.getElementById("menu").click()`);
-      await waitFor(`document.getElementById("sidebar").dataset.open === "true"`);
-      await Bun.sleep(300);
-      const heights = await js<number[]>(`[...document.querySelectorAll("#theme-switch [role=radio]")].map(b => b.getBoundingClientRect().height)`);
-      check(`${label}: Schalter-Knöpfe mindestens 44 px hoch`, heights.every(h => h >= 44), heights.join(", "));
-    } else {
-      const heights = await js<number[]>(`[...document.querySelectorAll("#theme-switch [role=radio]")].map(b => b.getBoundingClientRect().height)`);
-      check(`${label}: Schalter liegt in der Seitenleiste über Abmelden`,
-        await js<boolean>(`document.getElementById("theme-switch").getBoundingClientRect().bottom <= document.getElementById("logout").getBoundingClientRect().top`),
-        `Höhe ${heights.join(", ")} px`);
-    }
-
-    // System hell, Wahl „Dunkel"
-    await js(`document.getElementById("theme-dark").click()`);
-    check(`${label}: Wahl Dunkel bei hellem System wirkt sofort`,
-      (await bodyBg()) === DARK_BG && (await themeAttr()) === "dark" && JSON.stringify(await checkedTheme()) === '["theme-dark"]', await bodyBg());
-    check(`${label}: Wahl Dunkel gespeichert, theme-color fest, color-scheme dark`,
-      (await storedTheme()) === "dark" && JSON.stringify(await themeColors()) === JSON.stringify(["#1f2023", "#1f2023"]) && (await computedScheme()) === "dark");
-    await cdp("Page.reload");
-    await Bun.sleep(200);
-    await waitFor(`document.readyState === "complete" && document.getElementById("theme-switch")`);
-    check(`${label}: nach Neuladen bleibt es dunkel`,
-      (await bodyBg()) === DARK_BG && JSON.stringify(await checkedTheme()) === '["theme-dark"]' && JSON.stringify(await themeColors()) === JSON.stringify(["#1f2023", "#1f2023"]));
-    check(`${label}: data-theme steht schon, bevor <body> entsteht`, (await js<string | null>(`window.__themeAtBody`)) === "dark", String(await js(`window.__themeAtBody`)));
-
-    // Zurück zu System: folgt wieder der Emulation
-    await js(`document.getElementById("theme-system").click()`);
-    check(`${label}: System folgt wieder der Emulation (hell)`, (await bodyBg()) === LIGHT_BG && (await themeAttr()) === null);
-    check(`${label}: System stellt theme-color und color-scheme wieder her`,
-      JSON.stringify(await themeColors()) === JSON.stringify(["#ffffff", "#1f2023"]) && (await computedScheme()) === "light dark");
-    await emulateScheme("dark");
-    check(`${label}: System folgt wieder der Emulation (dunkel)`, (await bodyBg()) === DARK_BG);
-
-    // System dunkel, Wahl „Hell"
-    await js(`document.getElementById("theme-light").click()`);
-    check(`${label}: Wahl Hell bei dunklem System wirkt sofort`,
-      (await bodyBg()) === LIGHT_BG && (await themeAttr()) === "light" && (await computedScheme()) === "light" && (await storedTheme()) === "light");
-    await cdp("Page.reload");
-    await Bun.sleep(200);
-    await waitFor(`document.readyState === "complete" && document.getElementById("theme-switch")`);
-    check(`${label}: nach Neuladen bleibt es hell`,
-      (await bodyBg()) === LIGHT_BG && JSON.stringify(await checkedTheme()) === '["theme-light"]' && (await js<string | null>(`window.__themeAtBody`)) === "light");
-
-    // Tastatur: Pfeiltasten wechseln Fokus und Wahl, Leertaste wählt
-    if (size.mobile) {
-      await js(`document.getElementById("menu").click()`);
-      await waitFor(`document.getElementById("sidebar").dataset.open === "true"`);
-      await Bun.sleep(300);
-    }
-    await js(`document.getElementById("theme-light").focus()`);
-    await pressKey("ArrowRight", "ArrowRight", 39);
-    check(`${label}: Pfeil rechts wählt und fokussiert Dunkel`,
-      JSON.stringify(await checkedTheme()) === '["theme-dark"]' && (await js<string>(`document.activeElement.id`)) === "theme-dark" && (await bodyBg()) === DARK_BG);
-    await pressKey("ArrowRight", "ArrowRight", 39);
-    check(`${label}: Pfeil rechts am Ende springt zu System`,
-      JSON.stringify(await checkedTheme()) === '["theme-system"]' && (await js<string>(`document.activeElement.id`)) === "theme-system");
-    await pressKey("ArrowLeft", "ArrowLeft", 37);
-    check(`${label}: Pfeil links am Anfang springt zu Dunkel`, JSON.stringify(await checkedTheme()) === '["theme-dark"]');
-    await js(`document.getElementById("theme-light").focus()`);
-    await pressKey(" ", "Space", 32, " ");
-    check(`${label}: Leertaste wählt Hell`, JSON.stringify(await checkedTheme()) === '["theme-light"]' && (await bodyBg()) === LIGHT_BG);
-    await js(`localStorage.removeItem("tybo-theme")`);
-  }
-  await cdp("Emulation.setEmulatedMedia", { features: [] });
+  await sidebarChecks();
+  await deviceChecks();
 
   if (process.argv.includes("--screenshots")) await screenshots();
 } catch (e) {
@@ -5756,4 +6141,251 @@ async function pipelineViewChecks() {
       } finally { await d.stop(); }
     }
   }
+}
+
+/** Darstellung im Geräte-Reiter: Speicherung, System, Tastatur und Neuladen. */
+async function deviceChecks() {
+  // --- Schalter System / Hell / Dunkel (Issue #15), Demo-Origin ---------------
+  await cdp("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp("Emulation.setEmitTouchEventsForMouse", { enabled: false });
+  // Hält fest, welches data-theme <html> trägt, sobald <body> entsteht: vor dem
+  // ersten Zeichnen muss die Wahl schon gesetzt sein (kein Aufblitzen)
+  await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `(() => {
+    window.__themeAtBody = "unbekannt";
+    new MutationObserver((_, obs) => {
+      if (!document.body) return;
+      window.__themeAtBody = document.documentElement.getAttribute("data-theme");
+      obs.disconnect();
+    }).observe(document, { childList: true, subtree: true });
+  })()` });
+  const demoUrl = `${demo.server.url}/#/einstellungen/geraet`;
+  for (const size of [{ width: 1280, height: 800, mobile: false }, { width: 390, height: 844, mobile: true }]) {
+    const label = `${size.width} px`;
+    await cdp("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 1 });
+    await emulateScheme("light");
+    await goto(demoUrl);
+    await js(`localStorage.removeItem("tybo-theme")`);
+    await cdp("Page.reload", { ignoreCache: true });
+    await Bun.sleep(200);
+    if (!await waitFor(`document.readyState === "complete" && document.getElementById("theme-switch")`)) throw new Error("Geräte-Reiter fehlt");
+    check(`${label}: Standard System, hell, kein data-theme`,
+      (await themeAttr()) === null && (await bodyBg()) === LIGHT_BG && JSON.stringify(await checkedTheme()) === '["theme-system"]');
+    check(`${label}: theme-color bei System mit beiden Media-Varianten`, JSON.stringify(await themeColors()) === JSON.stringify(["#ffffff", "#1f2023"]));
+    check(`${label}: berechnetes color-scheme bei System`, (await computedScheme()) === "light dark", await computedScheme());
+    check(`${label}: Schalter ist benannte Radiogruppe mit genau einem Tab-Stopp`,
+      await js<boolean>(`(() => { const g = document.getElementById("theme-switch"); return g.getAttribute("role") === "radiogroup" && g.getAttribute("aria-label") === "Darstellung" && g.querySelectorAll('[tabindex="0"]').length === 1 && g.querySelectorAll("[role=radio]").length === 3; })()`));
+    const heights = await js<number[]>(`[...document.querySelectorAll("#theme-switch [role=radio]")].map(b => b.getBoundingClientRect().height)`);
+    check(`${label}: Darstellung im Reiter Gerät, Schalter über Abmelden, mindestens 44 px`,
+      await js<boolean>(`document.getElementById("theme-switch").closest("#settings-panel") && document.getElementById("theme-switch").getBoundingClientRect().bottom <= document.getElementById("logout").getBoundingClientRect().top`) && heights.every(h => h >= 44));
+
+    // System hell, Wahl „Dunkel"
+    await js(`document.getElementById("theme-dark").click()`);
+    check(`${label}: Wahl Dunkel bei hellem System wirkt sofort`,
+      (await bodyBg()) === DARK_BG && (await themeAttr()) === "dark" && JSON.stringify(await checkedTheme()) === '["theme-dark"]', await bodyBg());
+    check(`${label}: Wahl Dunkel gespeichert, theme-color fest, color-scheme dark`,
+      (await storedTheme()) === "dark" && JSON.stringify(await themeColors()) === JSON.stringify(["#1f2023", "#1f2023"]) && (await computedScheme()) === "dark");
+    await cdp("Page.reload");
+    await Bun.sleep(200);
+    await waitFor(`document.readyState === "complete" && document.getElementById("theme-switch")`);
+    check(`${label}: nach Neuladen bleibt es dunkel`,
+      (await bodyBg()) === DARK_BG && JSON.stringify(await checkedTheme()) === '["theme-dark"]' && JSON.stringify(await themeColors()) === JSON.stringify(["#1f2023", "#1f2023"]));
+    check(`${label}: data-theme steht schon, bevor <body> entsteht`, (await js<string | null>(`window.__themeAtBody`)) === "dark", String(await js(`window.__themeAtBody`)));
+
+    // Zurück zu System: folgt wieder der Emulation
+    await js(`document.getElementById("theme-system").click()`);
+    check(`${label}: System folgt wieder der Emulation (hell)`, (await bodyBg()) === LIGHT_BG && (await themeAttr()) === null);
+    check(`${label}: System stellt theme-color und color-scheme wieder her`,
+      JSON.stringify(await themeColors()) === JSON.stringify(["#ffffff", "#1f2023"]) && (await computedScheme()) === "light dark");
+    await emulateScheme("dark");
+    check(`${label}: System folgt wieder der Emulation (dunkel)`, (await bodyBg()) === DARK_BG);
+
+    // System dunkel, Wahl „Hell"
+    await js(`document.getElementById("theme-light").click()`);
+    check(`${label}: Wahl Hell bei dunklem System wirkt sofort`,
+      (await bodyBg()) === LIGHT_BG && (await themeAttr()) === "light" && (await computedScheme()) === "light" && (await storedTheme()) === "light");
+    await cdp("Page.reload");
+    await Bun.sleep(200);
+    await waitFor(`document.readyState === "complete" && document.getElementById("theme-switch")`);
+    check(`${label}: nach Neuladen bleibt es hell`,
+      (await bodyBg()) === LIGHT_BG && JSON.stringify(await checkedTheme()) === '["theme-light"]' && (await js<string | null>(`window.__themeAtBody`)) === "light");
+
+    // Tastatur im Reiter Gerät: Pfeiltasten wechseln Fokus und Wahl.
+    await js(`document.getElementById("theme-light").focus()`);
+    await pressKey("ArrowRight", "ArrowRight", 39);
+    check(`${label}: Pfeil rechts wählt und fokussiert Dunkel`,
+      JSON.stringify(await checkedTheme()) === '["theme-dark"]' && (await js<string>(`document.activeElement.id`)) === "theme-dark" && (await bodyBg()) === DARK_BG);
+    await pressKey("ArrowRight", "ArrowRight", 39);
+    check(`${label}: Pfeil rechts am Ende springt zu System`,
+      JSON.stringify(await checkedTheme()) === '["theme-system"]' && (await js<string>(`document.activeElement.id`)) === "theme-system");
+    await pressKey("ArrowLeft", "ArrowLeft", 37);
+    check(`${label}: Pfeil links am Anfang springt zu Dunkel`, JSON.stringify(await checkedTheme()) === '["theme-dark"]');
+    await js(`document.getElementById("theme-light").focus()`);
+    await pressKey(" ", "Space", 32, " ");
+    check(`${label}: Leertaste wählt Hell`, JSON.stringify(await checkedTheme()) === '["theme-light"]' && (await bodyBg()) === LIGHT_BG);
+    await js(`localStorage.removeItem("tybo-theme")`);
+  }
+  await cdp("Emulation.setEmulatedMedia", { features: [] });
+
+}
+
+/** Symbolzeile und Geräte-Reiter, auch als Fotos gegen das lokale web:dev. */
+async function sidebarChecks() {
+  const external = process.env.WEB_SIDEBAR_URL;
+  if (external && external !== "http://127.0.0.1:3199") throw new Error("WEB_SIDEBAR_URL muss auf die lokale web:dev-Demo auf Port 3199 zeigen");
+  const out = join(import.meta.dir, "..", "docs/webui/screenshots/issue-816");
+  const shots = process.argv.includes("--screenshots");
+  const names = ["Offene Fäden", "Jobs", "Pipelines", "Sprachagenten", "Einstellungen"];
+  const ids = ["open-threads", "open-jobs", "open-pipelines", "open-voice-agents", "open-settings"];
+  const measurements: unknown[] = [];
+  const ready = async (expression: string) => {
+    if (!await waitFor(expression)) throw new Error("Seitenleisten-Zustand fehlt: " + expression);
+  };
+  await cdp("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await cdp("Emulation.setEmitTouchEventsForMouse", { enabled: false });
+  for (const scheme of ["light", "dark"] as const) for (const width of [390, 896, 1280]) {
+    await emulateScheme(scheme);
+    await cdp("Emulation.setDeviceMetricsOverride", { width, height: 744, mobile: width === 390, deviceScaleFactor: 1 });
+    const settings = createDemoSettings();
+    const threads = createDemoThreads({ settings });
+    const pipelines = createDemoPipelines();
+    const jobs = createDemoJobs();
+    let large = false;
+    const d = await startDemoServer({ host: "127.0.0.1", port: 0, password: PASSWORD, allowedHosts: [] }, {
+      settings, threads, pipelines,
+      jobs: { ...jobs, async list(title) {
+        const rows = await jobs.list(title);
+        return large ? [...rows, ...Array.from({ length: 11 }, (_, i) => ({ ...rows[0], id: `20261118-100000-${String(i + 10).padStart(6, "0")}` }))] : rows;
+      } }, log: () => {},
+    });
+    const url = external || d.server.url;
+    const label = `Seitenleiste ${width} px ${scheme}`;
+    const shoot = async (state: string) => {
+      if (!shots) return;
+      await Bun.sleep(150);
+      const { data } = await cdp("Page.captureScreenshot", { format: "png" });
+      const file = `${state}-${width}-${scheme}.png`;
+      await Bun.write(join(out, file), Buffer.from(data, "base64"));
+      console.log(`Bild issue-816/${file}${external ? " (web:dev)" : ""}`);
+    };
+    const drawer = async () => {
+      if (width === 390 && await js<boolean>(`document.getElementById("sidebar").dataset.open !== "true"`)) await openDrawer();
+    };
+    async function measure(expected: number) {
+      const m = await js<any>(`(() => {
+        const foot = document.querySelector('.sidebar-foot'); const f = foot.getBoundingClientRect(); const fs = getComputedStyle(foot);
+        const sidebar = document.getElementById('sidebar'); const ss = getComputedStyle(sidebar);
+        const buttons = [...document.querySelectorAll('.sidebar-tools > :not([hidden])')];
+        const boxes = buttons.map(e => e.getBoundingClientRect());
+        const head = document.querySelector('.sidebar-head').getBoundingClientRect();
+        const search = document.getElementById('conversation-filter').getBoundingClientRect();
+        const create = document.getElementById('new-chat').getBoundingClientRect();
+        const nav = document.querySelector('nav.conversations').getBoundingClientRect();
+        const visible = [...document.querySelectorAll('.conversation')].filter(e => { const r=e.getBoundingClientRect(); return r.height>0 && r.top>=nav.top && r.bottom<=nav.bottom; }).length;
+        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+        return { width: innerWidth, height: innerHeight, theme: '${scheme}', count: boxes.length, foot: f.height, list: nav.height, visible,
+          oneRow: boxes.every(r => Math.abs(r.top-boxes[0].top)<1 && Math.abs(r.width-boxes[0].width)<1 && r.width>=2.75*rem && r.height>=2.75*rem),
+          compact: f.height <= 2.75*rem + parseFloat(fs.paddingTop) + parseFloat(fs.paddingBottom) + parseFloat(fs.borderTopWidth) + 1,
+          bottom: sidebar.getBoundingClientRect().bottom-f.bottom >= parseFloat(ss.paddingBottom)-1,
+          twoRows: Math.abs(search.top-create.top)<1 && Math.abs(search.height-create.height)<1 && search.right<=create.left && search.top>=head.bottom && create.bottom-head.top<=6*rem,
+          newName: document.getElementById('new-chat').getAttribute('aria-label'), newTitle: document.getElementById('new-chat').title };
+      })()`);
+      check(`${label}: ${expected} Symbole gleichmäßig in einer Zeile mit 44 px Tippfläche`, m.count === expected && m.oneRow, JSON.stringify(m));
+      check(`${label}: Fuß höchstens Tippfläche plus Abstand, sicherer unterer Rand`, m.compact && m.bottom, `${m.foot} px`);
+      check(`${label}: Kopf in zwei Zeilen, Suche vor Stift, benannt und mit Tooltip`, m.twoRows && m.newName === "Neues Gespräch" && m.newTitle === "Neues Gespräch");
+      check(`${label}: kein waagrechtes Scrollen`, await noHorizontalScroll(width));
+      return m;
+    }
+    async function badges() {
+      const result = await js<any[]>(`['threads-count','jobs-count','pipelines-count'].map(id => {
+        const e=document.getElementById(id), c=getComputedStyle(e), r=e.getBoundingClientRect(), p=e.parentElement.getBoundingClientRect();
+        const icon=e.parentElement.querySelector('svg').getBoundingClientRect();
+        const rgb = color => { const canvas=document.createElement('canvas'), ctx=canvas.getContext('2d'); ctx.fillStyle=color; ctx.fillRect(0,0,1,1); return [...ctx.getImageData(0,0,1,1).data].slice(0,3).map(x=>x/255); };
+        const lum = color => rgb(color).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((a,x,i)=>a+x*[.2126,.7152,.0722][i],0);
+        const a=lum(c.color), b=lum(c.backgroundColor);
+        return {id, text:e.textContent, contrast:(Math.max(a,b)+.05)/(Math.min(a,b)+.05), inside:r.left>=p.left-.5 && r.right<=p.right+.5 && r.top>=p.top-.5 && r.bottom<=p.bottom+.5,
+          readable:e.scrollWidth<=e.clientWidth, clearIcon:r.bottom<=icon.top || r.left>=icon.right, corner:r.right>=p.right-2 && r.top<=p.top+2, separated:parseFloat(c.borderTopWidth)>=1 && c.borderTopColor!==c.backgroundColor};
+      })`);
+      check(`${label}: Zähler an der Ecke, vollständig sichtbar, Symbol frei und vom aktiven Ziel getrennt`, result.every(r => r.inside && r.readable && r.clearIcon && r.corner && r.separated), JSON.stringify(result));
+      check(`${label}: Ziffernkontrast mindestens 4,5:1`, result.every(r => r.contrast >= 4.5), result.map(r => `${r.id} ${r.contrast.toFixed(2)}:1`).join(", "));
+    }
+    try {
+      await goto(url + "/");
+      await ready(`window.WebTheme && document.querySelectorAll('.conversation').length > 5`);
+      await js(`window.WebTheme.choose('system')`);
+      await ready(`!document.getElementById('open-threads').hidden && !document.getElementById('open-pipelines').hidden && !document.getElementById('jobs-count').hidden`);
+      await drawer();
+      measurements.push(await measure(5));
+      await badges();
+      const ax = await cdp("Accessibility.getFullAXTree");
+      check(`${label}: alle fünf Namen und Zähler im Zugänglichkeitsbaum`, names.every((name, i) => ax.nodes.some((n: any) => !n.ignored && n.name?.value === name && (i > 2 || /\d/.test(n.description?.value || "")))));
+      check(`${label}: Tooltips, bestehende Symbole und Link zur Sprachagentenseite`, await js<boolean>(`(() => {
+        const ids=${JSON.stringify(ids)}, names=${JSON.stringify(names)};
+        return ids.every((id,i)=>{const b=document.getElementById(id);return b.title===names[i] && b.querySelector('svg[aria-hidden="true"]') && b.querySelector('.visually-hidden').textContent===names[i];}) && document.getElementById('open-voice-agents').getAttribute('href')==='/sprachagenten'; })()`));
+      await js(`document.getElementById('conversation-filter').focus()`);
+      await pressKey("Tab", "Tab", 9);
+      check(`${label}: Tab folgt von Suche auf Neues Gespräch`, await js<boolean>(`document.activeElement.id==='new-chat'`));
+      await js(`document.getElementById('open-threads').focus()`);
+      const order = [await js<string>(`document.activeElement.id`)];
+      for (let i = 1; i < ids.length; i++) { await pressKey("Tab", "Tab", 9); order.push(await js<string>(`document.activeElement.id`)); }
+      check(`${label}: Fuß per Tab in der Reihenfolge von links nach rechts`, JSON.stringify(order) === JSON.stringify(ids), order.join(", "));
+      await shoot("fuenf");
+      await js(`document.getElementById('new-chat').click()`);
+      check(`${label}: Agentenwahl unter der gemeinsamen Kopfzeile`, await waitFor(`!document.getElementById('agent-picker').hidden && document.getElementById('new-chat').getAttribute('aria-expanded')==='true' && document.getElementById('agent-picker').getBoundingClientRect().top>=document.getElementById('new-chat').getBoundingClientRect().bottom`));
+      await shoot("agentenwahl");
+      await pressKey("Escape", "Escape", 27);
+      check(`${label}: Escape schließt die Wahl, Fokus zurück auf den Stift`, await js<boolean>(`document.getElementById('agent-picker').hidden && document.activeElement.id==='new-chat'`));
+      for (const [id, view] of [["open-threads", "threads"], ["open-jobs", "jobs"], ["open-pipelines", "pipelines"], ["open-settings", "settings"]]) {
+        await js(`document.getElementById('${id}').click()`);
+        check(`${label}: aktive Ansicht ${view}`, await waitFor(`document.getElementById('main').dataset.view==='${view}' && document.querySelectorAll('.sidebar-tools [aria-current="page"]').length===1 && document.getElementById('${id}').getAttribute('aria-current')==='page'`));
+        if (view === "pipelines") { await drawer(); await badges(); await shoot("aktiv"); }
+      }
+      await js(`document.getElementById('settings-tab-geraet').click()`);
+      await ready(`document.getElementById('theme-switch')`);
+      check(`${label}: neun Reiter ohne Abschneiden, Gerät zuletzt`, await js<boolean>(`(() => {const tabs=[...document.querySelectorAll('.settings-tab')];return tabs.length===9 && tabs.at(-1).textContent==='Gerät' && tabs.every(t=>t.scrollWidth<=t.clientWidth+1 && t.getBoundingClientRect().right<=innerWidth);})()`));
+      await shoot("geraet");
+      // Auch ohne push.js acht Reiter, mit demselben Raster.
+      await cdp("Network.setBlockedURLs", { urls: ["*/push.js"] });
+      await goto(url + "/#/einstellungen/geraet");
+      await cdp("Page.reload", { ignoreCache: true });
+      check(`${label}: acht Reiter ohne push.js vollständig sichtbar`, await waitFor(`document.querySelectorAll('.settings-tab').length===8 && [...document.querySelectorAll('.settings-tab')].every(t=>t.scrollWidth<=t.clientWidth+1 && t.getBoundingClientRect().right<=innerWidth) && document.querySelector('.settings-tab:last-child').textContent==='Gerät'`));
+      await cdp("Network.setBlockedURLs", { urls: [] });
+      if (!external) {
+        large = true;
+        for (let i = 0; i < 9; i++) threads.add({ conversation: { type: "general", id: "topic-1", place: "General" }, topic: `Weitere Frage ${i + 1}`, context: "Beispiel", question: "Fortsetzen?" });
+        const snapshot = (await pipelines.read())!;
+        snapshot.pipelines.push(...Array.from({ length: 11 }, (_, i) => ({ ...snapshot.pipelines[0], id: `demo-extra-${i}`, name: `Weitere Pipeline ${i + 1}` })));
+        pipelines.setSnapshot(snapshot);
+        await goto(url + "/#/pipelines");
+        await cdp("Page.reload", { ignoreCache: true });
+        await ready(`['threads-count','jobs-count','pipelines-count'].every(id=>document.getElementById(id).textContent==='12')`);
+        await drawer();
+        await badges();
+        await shoot("zweistellig-aktiv");
+      }
+      // Fäden über die echte Bedienung abschalten; fehlende Pipeline-Statusdatei.
+      if (external) await js(`(() => { const original=window.fetch; window.fetch=(path,...rest)=>path==='/api/pipelines'?Promise.resolve(Response.json({pipelines:[],waiting:0,running:0,stale:false,generatedAt:null})):original(path,...rest); })()`);
+      else pipelines.setSnapshot(null);
+      await js(`location.hash='#/pipelines'`);
+      await js(`window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))`);
+      await ready(`document.getElementById('open-pipelines').hidden`);
+      await js(`location.hash='#/einstellungen/modelle'`);
+      await ready(`document.querySelector('[data-focus-key="g-threads-enabled:false"]')`);
+      await js(`document.querySelector('[data-focus-key="g-threads-enabled:false"]').click(); document.querySelector('[data-focus-key="save:section-threads"]').click()`);
+      await ready(`document.getElementById('open-threads').hidden`);
+      await js(`location.hash=''`);
+      await ready(`document.getElementById('main').dataset.view==='chat'`);
+      await drawer();
+      await measure(3);
+      await js(`document.getElementById('open-jobs').focus()`);
+      await pressKey("Tab", "Tab", 9);
+      check(`${label}: fehlende Ziele entfallen auch in der Tabfolge`, await js<boolean>(`document.activeElement.id==='open-voice-agents'`));
+      await shoot("drei");
+    } finally {
+      await cdp("Network.setBlockedURLs", { urls: [] });
+      if (external) await js(`fetch('/api/settings',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({threads:{enabled:true}})})`);
+      await d.stop();
+    }
+  }
+  if (shots) await Bun.write(join(out, "seitenleisten-messwerte.json"), JSON.stringify(measurements, null, 2) + "\n");
+  await cdp("Emulation.setEmulatedMedia", { features: [] });
 }

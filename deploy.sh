@@ -2,7 +2,11 @@
 # tybo auf einem Server neu ausrollen (Issue #352).
 #
 # Ablauf: neuen Stand als eigenes Release-Verzeichnis auspacken, dort
-# installieren und mit "bun run check" prüfen. Erst danach wird der laufende
+# installieren, Typprüfung und "bun run test:rauch" ohne .env ausführen.
+# Der Rauchtest prüft Web-Konfiguration und Server-Routen ohne Netz oder Bot-Start.
+# /deploy beginnt beim Push auf den Branch, gleichzeitig mit der vollen CI,
+# nicht erst nach deren Ergebnis. Schutz: Typprüfung, Rauchtest, Health und Rückweg.
+# Erst danach wird der laufende
 # PM2-Prozess angefasst: alten Prozess anhalten, geteilte Pfade verlinken
 # (Liste: scripts/deploy-shared.txt), Bot im Server-Profil starten
 # (src/bot.ts --profile server), auf /health mit der neuen Revision warten.
@@ -73,7 +77,8 @@ while IFS= read -r line || [ -n "$line" ]; do
 done <"$shared_list"
 
 bun install --frozen-lockfile
-bun run check
+bun --no-env-file run typecheck
+bun --no-env-file run test:rauch
 
 # --- Prozess-Einstellungen: Rückweg und neues Release ---
 pm2 jlist >"$releases/previous.json"

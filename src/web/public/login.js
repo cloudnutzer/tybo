@@ -1,3 +1,4 @@
+// @ts-check
 // Login-Formular: schickt das Passwort als JSON an /api/login.
 // Registriert den Service Worker der installierbaren Web-App (Issue #224).
 // Ein Direktlink (#/gespraech/<id>, Issue #226), ein Einstellungs-Reiter oder
@@ -6,6 +7,7 @@
 "use strict";
 
 /** Wie keptHash in app.js: Direktlinks auf Gespräche, Einstellungen, Teilen (Issue #229) und Offene Fäden (Issue #293) */
+/** @param {unknown} hash */
 function keptHash(hash) {
   const value = String(hash || "");
   return /^#\/gespraech\/[^/?#]{1,80}$/.test(value) || /^#\/teilen(\/fehler)?$/.test(value) || /^#\/einstellungen(\/[a-z-]{1,40})?$/.test(value) || value === "#/faeden"
@@ -20,17 +22,18 @@ function keptHash(hash) {
   try {
     const container = window.isSecureContext && window.navigator ? window.navigator.serviceWorker : null;
     if (!container || typeof container.register !== "function") return;
-    container.register("/sw.js", { scope: "/", updateViaCache: "none" }).catch(() => {});
+    container.register("/sw.js", { scope: "/", updateViaCache: "none" }).catch(() => { /* Anmeldung funktioniert auch ohne Offline-Seite. */ });
   } catch {
     // gesperrt oder nicht unterstützt: das Login geht auch ohne
   }
 })();
 
-const form = document.getElementById("login-form");
-const input = document.getElementById("password");
-const button = document.getElementById("login-button");
-const errorBox = document.getElementById("login-error");
+const form = /** @type {HTMLFormElement} */ (document.getElementById("login-form"));
+const input = /** @type {HTMLInputElement} */ (document.getElementById("password"));
+const button = /** @type {HTMLButtonElement} */ (document.getElementById("login-button"));
+const errorBox = /** @type {HTMLElement} */ (document.getElementById("login-error"));
 
+/** @param {string} message */
 function showError(message) {
   errorBox.textContent = message;
   errorBox.hidden = false;

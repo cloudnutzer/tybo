@@ -1,0 +1,5 @@
+{
+  "ziel": "data/backups",
+  "behaltenTage": 14,
+  "unvollstaendigTage": 7
+}

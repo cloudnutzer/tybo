@@ -18,6 +18,10 @@ import { commandRegistry } from "../src/lib/commands/builtin";
 import { REMINDERS_TEXT } from "../src/lib/schedule/overview";
 import { REMINDER_OPTIONS } from "../src/lib/reminder-choices";
 import { remindersUsage } from "../scripts/tybo";
+import { MEMORY_TAGS_SECTION } from "../src/agents/prompt-parts";
+import { parseMemoryIntents } from "../src/lib/memory/intents";
+import { parseRecurrence } from "../src/lib/recurrence";
+import { prepareReminder } from "../src/lib/schedule/remind";
 
 const ROOT = resolve(import.meta.dir, "..");
 const DOC = "docs/erinnerungen.md";
@@ -31,7 +35,7 @@ describe("docs/erinnerungen.md", () => {
   test("kein Convex-Zwang, kein Versprechen bei ausgeschaltetem Rechner", () => {
     expect(text).not.toMatch(/convex/i);
     expect(text).not.toMatch(/auch wenn (der|dein) (Rechner|Computer) aus/i);
-    expect(text).toContain("**Sie kommt nur, wenn der Bot\nläuft.**");
+    expect(text).toContain("**Eine Erinnerung kann\nnur kommen, wenn der Bot läuft.**");
     expect(text).toContain("verspätet, fällig war");
   });
 
@@ -56,6 +60,33 @@ describe("docs/erinnerungen.md", () => {
     const guide = readFileSync(join(ROOT, "docs", "user-guide.md"), "utf8");
     expect(guide).toContain("[Erinnerungen](erinnerungen.md)");
     expect(guide).toContain("`/erinnerungen absagen <kennung>`");
+    expect(guide).toContain("Erinnerung absagen, eine Serie ganz");
+  });
+
+  test("Tag-Form und vier Kurzregeln stimmen mit Prompt, Parser und Wiederholungsdienst überein", () => {
+    expect(text).toContain("`[REMIND: wann | Text]`");
+    expect(text).toContain("`[REMIND: wann | Text | Regel]`");
+    expect(MEMORY_TAGS_SECTION).toContain("[REMIND: when | text | rule]");
+    expect(text).toContain("kein `|`");
+    expect(text).toContain("sichtbare Meldung im Gespräch und keinen Eintrag");
+    expect(text).toContain("verpasste Termine einer Serie\nwerden nicht nachgeholt");
+    expect(text).toContain("`schedule_task`");
+    expect(text).toContain("`recurrence`");
+    const examples = text.match(/\[REMIND: (?!wann)[^\]]+\]/g)!;
+    expect(examples).toHaveLength(4);
+    const rules: string[] = [];
+    for (const tag of examples) {
+      const [intent] = parseMemoryIntents(tag);
+      expect(intent.type).toBe("remind");
+      if (intent.type !== "remind") throw new Error("Doku-Beispiel ist unlesbar");
+      rules.push(intent.recurrence!);
+      expect(MEMORY_TAGS_SECTION).toContain(intent.recurrence!);
+      const plan = prepareReminder(intent.when, intent.recurrence, { now: new Date("2026-10-18T10:00:00Z"), timeZone: "Europe/Berlin" });
+      expect(plan.ok).toBe(true);
+      if (!plan.ok) throw new Error("Doku-Beispiel ist nicht planbar");
+      expect(parseRecurrence(plan.recurrence!)).not.toBeNull();
+    }
+    expect(rules).toEqual(["daily", "weekdays", "weekly", "every 2h"]);
   });
 
   test("kein privates Dienstlabel in der öffentlichen Doku", () => {

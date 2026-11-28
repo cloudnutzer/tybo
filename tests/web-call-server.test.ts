@@ -255,6 +255,32 @@ describe("Grenzen", () => {
     expect((await handshake(ctx, { cookie: ctx.cookie, origin: ctx.url })).status).toBe(401);
   });
 
+  for (const ownCall of [false, true]) test(`Alle Geräte abmelden: ${ownCall ? "eigener Telefonhörer bleibt" : "fremder Telefonhörer endet sofort"}`, async () => {
+    const ctx = await start();
+    const login = await fetch(`${ctx.url}/api/login`, {
+      method: "POST", headers: { origin: ctx.url }, body: JSON.stringify({ password: PASSWORD }),
+    });
+    const otherCookie = login.headers.get("set-cookie")!.split(";")[0];
+    const cookie = ownCall ? ctx.cookie : otherCookie;
+    const c = connect(ctx, { cookie, origin: ctx.url });
+    await opened(c);
+    c.ws.send(JSON.stringify({ type: "start", conversationId: ctx.conversationId, tts: "browser" }));
+    await c.next("ready");
+    try {
+      const out = await fetch(`${ctx.url}/api/logout-all`, { method: "POST", headers: { cookie: ctx.cookie, origin: ctx.url } });
+      expect(out.status).toBe(200);
+      if (ownCall) {
+        expect(c.ws.readyState).toBe(WebSocket.OPEN);
+        expect(ctx.port.lines[0]!.closed).toBe(0);
+      } else {
+        expect(await c.closed).toEqual({ code: 4001, reason: "abgemeldet" });
+        expect(c.messages.at(-1)).toMatchObject({ type: "ended", reason: "abgemeldet" });
+        expect(ctx.port.lines[0]!.closed).toBe(1);
+        expect((await handshake(ctx, { cookie, origin: ctx.url })).status).toBe(401);
+      }
+    } finally { c.ws.close(); await c.closed; }
+  });
+
   test("Server-Stopp beendet das Gespräch", async () => {
     const ctx = await start();
     const c = connect(ctx);

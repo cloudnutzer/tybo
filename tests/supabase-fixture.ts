@@ -16,6 +16,7 @@ export interface FakeRequest {
   body: string;
   /** Köpfe der Anfrage (Issue #309: Schlüssel-Köpfe der Edge Function prüfen) */
   headers: Headers;
+  signal?: AbortSignal | null;
 }
 
 export interface FakeSupabaseOptions {
@@ -52,7 +53,7 @@ export function useFakeSupabase(options: FakeSupabaseOptions = {}) {
     const body = typeof init?.body === "string" ? init.body : "";
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
-    const request = { method, url, body, headers };
+    const request = { method, url, body, headers, signal: init?.signal ?? (input instanceof Request ? input.signal : undefined) };
     requests.push(request);
     const own = await options.respond?.(request);
     if (own) return own;
@@ -65,7 +66,12 @@ export function useFakeSupabase(options: FakeSupabaseOptions = {}) {
       return new Response(JSON.stringify(result), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (method === "GET" && url.pathname === "/rest/v1/messages") {
-      return new Response(JSON.stringify(rows()), { status: 200, headers: { "Content-Type": "application/json" } });
+      const msgId = url.searchParams.get("metadata->>msgId");
+      const selected = msgId ? rows().filter(row => {
+        const message = row as { chat_id?: string; metadata?: { msgId?: unknown } };
+        return `eq.${message.metadata?.msgId}` === msgId && `eq.${message.chat_id}` === url.searchParams.get("chat_id");
+      }) : rows();
+      return new Response(JSON.stringify(selected), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (method === "POST") return new Response(null, { status: 201 });
     return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });

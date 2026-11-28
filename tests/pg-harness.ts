@@ -139,6 +139,23 @@ export async function startPg(options: PgOptions = {}): Promise<PgServer> {
   };
 }
 
+/**
+ * Fehlercode einer SQL-Anweisung, null wenn sie gelingt. Die Abfrage wird
+ * hier direkt awaited. Eine Abfrage von Bun SQL nie an expect().rejects oder
+ * expect().resolves geben: Sie startet erst beim await, expect wartet aber,
+ * ohne sie zu starten. Unter Bun 1.3.10 (CI) läuft der Test dann ins
+ * Zeitlimit, und der Testlauf endet danach nicht mehr (#744, #746).
+ * tests/bun-sql-expect.test.ts hält das Muster aus den Tests heraus.
+ */
+export async function pgErrno(run: () => PromiseLike<unknown>): Promise<string | null> {
+  try {
+    await run();
+    return null;
+  } catch (e) {
+    return String((e as { errno?: unknown }).errno ?? "fehler");
+  }
+}
+
 /** Vektor mit 1536 Werten als Text für pgvector */
 export function vec(values: number[]): string {
   const v = values.slice();
@@ -171,10 +188,13 @@ const ARG_TYPES: Record<string, string> = {
   p_per_term: "int",
   p_matches: "int",
   p_exclude_ids: "text[]",
+  filter_chat_ids: "text[]",
+  p_chat_ids: "text[]",
+  p_min_terms: "int",
 };
 
 /** Funktionen, die eine Tabelle liefern (PostgREST: Feld von Zeilen) */
-const SET_RETURNING = new Set(["match_messages_checked", "embedding_fact_vectors", "match_messages", "match_messages_chunked_checked", "message_chunks_pending", "knowledge_context", "match_knowledge_checked", "match_facts_checked"]);
+const SET_RETURNING = new Set(["match_messages_checked", "embedding_fact_vectors", "match_messages", "match_messages_chunked_checked", "message_chunks_pending", "knowledge_context", "match_knowledge_checked", "match_facts_checked", "embedding_fact_similarities", "match_messages_in_chats_checked", "search_messages_in_chats"]);
 
 /** JS-Feld als Array-Literal für ::text[] (Bun gäbe es sonst als leeren Text weiter) */
 const textArrayLiteral = (items: unknown[]) => `{${items.map(item => `"${String(item).replace(/["\\]/g, c => `\\${c}`)}"`).join(",")}}`;
@@ -184,6 +204,12 @@ const json =(data: unknown, status = 200) => new Response(JSON.stringify(data), 
 function ident(name: string): string {
   if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`ungültiger Name ${name}`);
   return name;
+}
+
+/** Filter auf JSON-Textfelder, etwa metadata->>msgId, auch außerhalb von OR/AND. */
+function filterColumn(name: string): string {
+  const json = /^([a-z_][a-z0-9_]*)->>([a-zA-Z_][a-zA-Z0-9_]*)$/.exec(name);
+  return json ? `${ident(json[1])}->>'${json[2]}'` : ident(name);
 }
 
 export function postgrestFetch(conn: SQL, base = "https://projekt.supabase.co"): (url: string, init?: RequestInit) => Promise<Response> {
@@ -241,14 +267,12 @@ export function postgrestFetch(conn: SQL, base = "https://projekt.supabase.co"):
           params.push(value.replaceAll("*", "%"));
           return `${col} ILIKE $${params.length}`;
         }
-        if (op === "gt") {
+        if (["gt", "gte", "lt", "lte"].includes(op)) {
           params.push(value);
-          // PostgREST vergleicht im Typ der Spalte
-          return `${col} > $${params.length}::${table === "messages" || table === "memory" ? "bigint" : "uuid"}`;
-        }
-        if (op === "gte" && col === "created_at") {
-          params.push(value);
-          return `${col} >= $${params.length}::timestamptz`;
+          // PostgreSQL leitet den Parametertyp aus der Spalte ab: Zeitstempel,
+          // UUID und bigint bleiben so auch bei neuen Tabellen korrekt.
+          const operator = { gt: ">", gte: ">=", lt: "<", lte: "<=" }[op]!;
+          return `${col} ${operator} $${params.length}`;
         }
         if (op === "cs") {
           params.push(value);
@@ -256,12 +280,34 @@ export function postgrestFetch(conn: SQL, base = "https://projekt.supabase.co"):
         }
         if (op === "is") return `${col} IS ${value === "true" ? "TRUE" : value === "false" ? "FALSE" : "NULL"}`;
         if (op === "not" && value === "is.null") return `${col} IS NOT NULL`;
+        if (op === "not" && value.startsWith("in.")) return `NOT (${condition(col, "in", value.slice(3))})`;
         if (op === "in") {
           const items = value.replace(/^\(|\)$/g, "").split(",").map(x => x.replace(/^"|"$/g, ""));
           params.push(items.join(","));
           return `${col}::text = ANY(string_to_array($${params.length}::text, ','))`;
         }
         throw new Error(`Filter ${op} nicht nachgebildet`);
+      };
+      // OR und AND dürfen geschachtelt sein, etwa mindestens zwei Suchwörter.
+      const filterGroup = (value: string, joiner = " OR "): string => {
+        const parts: string[] = [];
+        let depth = 0;
+        let start = 0;
+        for (let i = 0; i < value.length; i++) {
+          if (value[i] === "(") depth++;
+          if (value[i] === ")") depth--;
+          if (value[i] === "," && depth === 0) {
+            parts.push(value.slice(start, i));
+            start = i + 1;
+          }
+        }
+        parts.push(value.slice(start));
+        return `(${parts.map(part => {
+          const group = /^(and|or)\((.*)\)$/.exec(part);
+          if (group) return filterGroup(group[2], group[1] === "and" ? " AND " : " OR ");
+          const [col, op, ...rest] = part.split(".");
+          return condition(filterColumn(col), op, rest.join("."));
+        }).join(joiner)})`;
       };
       for (const [k, v] of u.searchParams) {
         if (k === "select") continue;
@@ -286,17 +332,11 @@ export function postgrestFetch(conn: SQL, base = "https://projekt.supabase.co"):
           continue;
         }
         if (k === "or") {
-          // Nur die Form (spalte->>feld.op.wert,...), etwa NOT_DISPLAY_ONLY_FILTER
-          const parts = v.replace(/^\(|\)$/g, "").split(",").map(part => {
-            const [col, op, ...rest] = part.split(".");
-            const json = /^([a-z_]+)->>([a-z_]+)$/.exec(col);
-            return condition(json ? `${ident(json[1])}->>'${ident(json[2])}'` : ident(col), op, rest.join("."));
-          });
-          where.push(`(${parts.join(" OR ")})`);
+          where.push(filterGroup(v.slice(1, -1)));
           continue;
         }
         const [op, ...rest] = v.split(".");
-        where.push(condition(ident(k), op, rest.join(".")));
+        where.push(condition(filterColumn(k), op, rest.join(".")));
       }
       const filter = where.length ? ` WHERE ${where.join(" AND ")}` : "";
       // PostgREST liefert bigint als Zahl

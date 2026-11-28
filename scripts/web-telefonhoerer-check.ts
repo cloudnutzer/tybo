@@ -74,6 +74,7 @@ import { ConversationStore } from "../src/web/store";
 import { UploadStore } from "../src/web/uploads";
 import type { VoicePort } from "../src/web/voice";
 import type { ApiChoice, ChoiceChange, ChoicePort } from "../src/web/choices";
+import { composerNeighbours } from "./web-check-shared";
 
 const { values } = parseArgs({
   options: {
@@ -823,7 +824,7 @@ try {
   // --- Knopf ------------------------------------------------------------------------
   check("Knopf „Telefonhörer“ sichtbar und frei", await waitFor(`(b => b && !b.hidden && !b.disabled && b.getClientRects().length > 0)(document.getElementById("call"))`));
   const button = await js<any>(`(b => ({ label: b.getAttribute("aria-label"), svg: !!b.querySelector("svg"), stroke: getComputedStyle(b.querySelector("svg")).strokeWidth, prev: b.previousElementSibling && b.previousElementSibling.id, next: b.nextElementSibling && b.nextElementSibling.id }))(document.getElementById("call"))`);
-  check("Knopf: Name für Screenreader, inline SVG mit Kontur 1.8, neben „Sprechen“ vor Senden", /^Mit .+ telefonieren$/.test(button.label) && button.svg && button.stroke === "1.8px" && button.prev === "talk" && button.next === "send", JSON.stringify(button));
+  check("Knopf: Name für Screenreader, inline SVG mit Kontur 1.8, neben „Sprechen“ vor Senden", /^Mit .+ telefonieren$/.test(button.label) && button.svg && button.stroke === "1.8px" && button.prev === composerNeighbours("call").prev && button.next === composerNeighbours("call").next, JSON.stringify(button));
   check("vor dem Tipp kein Mikrofon, keine Verbindung", (await js<number>(`window.__streams.length + window.__sockets.length`)) === 0);
   await viewport(390);
   const size = await js<number>(`document.getElementById("call").getBoundingClientRect().width`);

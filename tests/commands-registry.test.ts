@@ -149,12 +149,29 @@ describe("Befehls-Register: Erkennung", () => {
 });
 
 describe("Befehls-Register: Liste je Kanal", () => {
+  test("Telegram-Menü: kanonische Namen, gültige Grenzen und deutsche Beschreibungen aus dem Register", () => {
+    const commands = commandRegistry.list("telegram");
+    expect(commands.length).toBeGreaterThan(0);
+    expect(commands.length).toBeLessThanOrEqual(100);
+    expect(new Set(commands.map(c => c.name)).size).toBe(commands.length);
+    for (const command of commands) {
+      expect(command.name).toMatch(/^[a-z0-9_]{1,32}$/);
+      expect(command.description.length).toBeGreaterThanOrEqual(1);
+      expect(command.description.length).toBeLessThanOrEqual(256);
+      expect(commandRegistry.get(command.name)?.channels).toContain("telegram");
+      for (const alias of command.aliases) expect(commands.some(c => c.name === alias)).toBe(false);
+      if (command.args === "required") expect(command.argsHint).toBeTruthy();
+    }
+    expect(commands.find(c => c.name === "help")?.description).toBe("Spickzettel aller Befehle");
+    expect(commands.find(c => c.name === "stop")?.description).toBe("Laufende Antwort oder Ziel-Arbeit sofort abbrechen");
+  });
+
   test("Name, Beschreibung, Argumente; /voice überall (Issue #78)", () => {
     const web = commandRegistry.list("web");
     const names = web.map(c => c.name);
-    expect(names).toEqual(["help", "stop", "new", "topics", "motor", "agent", "goal", "goals", "remember", "forget", "memory", "track", "done", "cancel", "recall", "kern", "learn", "credit", "plan", "critic", "board", "routine", "routinen", "jobs", "tasks", "faeden", "erinnerungen", "voice", "anruf", "sprachagent", "sprachagenten"]);
+    expect(names).toEqual(["help", "stop", "new", "topics", "motor", "agent", "goal", "goals", "remember", "forget", "memory", "track", "done", "cancel", "recall", "kern", "wissen", "learn", "credit", "plan", "critic", "board", "routine", "routinen", "jobs", "tasks", "faeden", "erinnerungen", "voice", "anruf", "sprachagent", "sprachagenten"]);
     expect(commandRegistry.list("terminal").map(c => c.name)).toEqual(names);
-    expect(commandRegistry.list("telegram").map(c => c.name)).toEqual(names);
+    expect(commandRegistry.list("telegram").filter(c => c.name !== "start").map(c => c.name)).toEqual(names);
     expect(web.find(c => c.name === "voice")).toEqual({ name: "voice", aliases: [], description: "Antwort als Sprachnachricht", args: "required", argsHint: "<text>" });
     const critic = web.find(c => c.name === "critic")!;
     expect(critic).toEqual({ name: "critic", aliases: [], description: expect.any(String), args: "required", argsHint: "<idee>" });
@@ -166,6 +183,17 @@ describe("Befehls-Register: Liste je Kanal", () => {
   test("doppelte Namen werden abgelehnt", () => {
     const dup: CommandDefinition = { ...BUILTIN_COMMANDS[0], name: "x", aliases: ["hilfe"] };
     expect(() => createCommandRegistry([...BUILTIN_COMMANDS, dup])).toThrow();
+  });
+
+  test("/start nur in Telegram, auch mit Deep-Link-Payload", () => {
+    for (const text of ["/start", "/START", "/start link_payload"]) {
+      expect(commandRegistry.match(text, "telegram")?.command.name).toBe("start");
+      expect(commandRegistry.match(text, "web")).toBeNull();
+      expect(commandRegistry.match(text, "terminal")).toBeNull();
+    }
+    expect(commandRegistry.list("telegram").find(c => c.name === "start")?.args).toBe("optional");
+    expect(commandRegistry.list("web").some(c => c.name === "start")).toBe(false);
+    expect(commandRegistry.list("terminal").some(c => c.name === "start")).toBe(false);
   });
 
   test("k3 ist nirgends mehr registriert", () => {

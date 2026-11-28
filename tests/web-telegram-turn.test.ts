@@ -25,6 +25,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { startWebUi } from "../src/web/startup";
 import type { WebServer, WebServerDeps } from "../src/web/server";
+import { isolateAgentCatalog } from "./catalog-fixture";
 
 const GROUP = "-1001234567890";
 const USER = "4242";
@@ -142,6 +143,16 @@ describe("resolveTelegramTarget", () => {
 });
 
 describe("createTelegramChat", () => {
+  test.each(["dm", "topic-443"])("%s: vor dem Turn nicht gespeichert, keine Ausschlusskennung", async id => {
+    const { state, chat } = setup(async options => {
+      expect(state.saved).toEqual([]);
+      expect(options.currentMessageId).toBeUndefined();
+      return "Antwort";
+    });
+    await chat.runTurn(turn(id));
+    expect(state.saved[0]!.metadata?.msgId).toBe(USER_MSG_ID);
+  });
+
   test("topic-443: Schlüssel topic:<chatId>:443, gemappter Agent, Spiegeln vor dem Turn, Antwort über sendAsAgent", async () => {
     const reply = "Erledigt.\n[REMEMBER: Alex mag Topics]";
     const { state, chat } = setup(async () => reply);
@@ -198,12 +209,47 @@ describe("createTelegramChat", () => {
     expect(state.intents).toHaveLength(1);
   });
 
-  test("[INVOKE:] mitten in einer Tabelle: Telegram bekommt beide Zeilen zusammenhängend", async () => {
-    const { state, chat } = setup(async () => "| Punkt | Wert |\n| --- | --- |\n| A | 1 |\n[INVOKE:critic|Prüfen?]\n| B | 2 |");
-    await chat.runTurn(turn("topic-443"));
-    expect(state.agentSends).toHaveLength(1);
-    expect(state.agentSends[0].text).toContain("| A | 1 |\n| B | 2 |");
-    expect(state.agentSends[0].text).not.toContain("INVOKE");
+  describe("[INVOKE:] an Tabellen (#581)", () => {
+    isolateAgentCatalog();
+    const table = "| Punkt | Wert |\n| --- | --- |\n| A | 1 |\n| B | 2 |";
+    const tag = "[INVOKE:critic|Prüfen?]";
+
+    test.each([
+      ["mitten in einer Tabelle", `| Punkt | Wert |\n| --- | --- |\n| A | 1 |\n${tag}\n| B | 2 |`],
+      ["direkt unter einer Tabelle ohne Leerzeile", `${table}\n${tag}`],
+    ])("%s: Tag bleibt in Telegram sichtbar, keine Konsultation", async (_name, reply) => {
+      const { state, deps } = setup(async () => reply);
+      const chat = createTelegramChat({ ...deps, invokeBudget: 1, recentMessages: async () => [] });
+      const result = await chat.runTurn(turn("topic-443"));
+
+      expect(result.text).toBe(reply);
+      expect(result.followUp).toBeUndefined();
+      expect(state.coreCalls.map(call => call.agentName)).toEqual(["cto"]);
+      expect(state.agentSends).toEqual([{ agent: "cto", chatId: GROUP, text: reply, threadId: 443 }]);
+    });
+
+    test("mit Leerzeile nach der Tabelle: Konsultation läuft, Telegram bekommt die Tabelle ohne Tag", async () => {
+      const reply = `${table}\n\n${tag}`;
+      const { state, deps } = setup(async o => o.agentName === "critic" ? "Geprüft." : reply);
+      const chat = createTelegramChat({ ...deps, invokeBudget: 1, recentMessages: async () => [] });
+      const result = await chat.runTurn(turn("topic-443"));
+
+      expect(state.agentSends).toEqual([{ agent: "cto", chatId: GROUP, text: table, threadId: 443 }]);
+      expect(result.followUp).toBeDefined();
+      const answers: string[] = [];
+      await result.followUp!({
+        signal: new AbortController().signal,
+        notice: async () => {},
+        answer: async text => { answers.push(text); },
+      });
+      expect(state.coreCalls.map(call => call.agentName)).toEqual(["cto", "critic"]);
+      expect(state.coreCalls[1].userMessage).toContain("Prüfen?");
+      expect(answers).toEqual(["Geprüft."]);
+      expect(state.agentSends).toEqual([
+        { agent: "cto", chatId: GROUP, text: table, threadId: 443 },
+        { agent: "critic", chatId: GROUP, text: "Geprüft.", threadId: 443 },
+      ]);
+    });
   });
 
   test("topic-1 (General): group:<chatId> ohne Topic, Agent general, topicId null im Speicher", async () => {

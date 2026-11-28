@@ -147,6 +147,7 @@ describe("Standard-Logger im Prozess", () => {
     const me = { id: 1, is_bot: true, first_name: "tybo", username: "tybo_bot" } as UserFromGetMe;
     const deps: TelegramChannelDeps = {
       owner: "1000",
+      agentBotUsernames: () => [],
       scope: async () => {
         throw netzfehler();
       },

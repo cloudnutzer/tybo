@@ -137,7 +137,7 @@ describe("nur für Supabase auf diesem Rechner", () => {
     ["anderer lokaler Port", "http://127.0.0.1:54321", "anderes Supabase auf diesem Rechner"],
   ] as const) {
     test(`${label}: nur der Hinweis, Exit 1, kein Befehl`, async () => {
-      for (const args of [["start"], ["start", "--studio"], ["stop"], ["status"], ["sichern"]]) {
+      for (const args of [["start"], ["start", "--studio"], ["stop"], ["status"]]) {
         const h = await harness();
         expect(await h.run(args, { SUPABASE_URL: url })).toBe(1);
         expect(h.err.join(" ")).toContain(text);
@@ -613,7 +613,7 @@ describe("sichern", () => {
     expect(await h.run(["sichern"])).toBe(0);
     const dir = join(h.ctx.root, "data", "backups", "supabase-20260927-0805");
     expect((await stat(dir)).mode & 0o777).toBe(0o700);
-    expect((await readdir(dir)).sort()).toEqual([...BACKUP_PARTS, BACKUP_MANIFEST].sort());
+    expect((await readdir(dir)).sort()).toEqual([...BACKUP_PARTS, "lokal", "herkunft.json", BACKUP_MANIFEST].sort());
     for (const part of BACKUP_PARTS) expect((await stat(join(dir, part))).mode & 0o777).toBe(0o600);
 
     const dumps = f.run.calls.filter(c => shortName(c.cmd) === "supabase db").map(c => c.cmd.slice(CLI_PREFIX.length));
@@ -632,7 +632,7 @@ describe("sichern", () => {
 
     const manifest = await readFile(join(dir, BACKUP_MANIFEST), "utf8");
     expect(manifest).toContain("Reihenfolge: schema.sql, daten.sql, storage.sql, bilder.tar.gz");
-    expect(h.out.at(-2)).toMatch(new RegExp(`^Sicherung fertig: ${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(\\d`));
+    expect(h.out.at(-3)).toMatch(new RegExp(`^Sicherung fertig: ${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(\\d`));
     safeCommands(f);
     noSecrets(h);
   });
@@ -646,6 +646,26 @@ describe("sichern", () => {
     expect(await h.run(["sichern"])).toBe(0);
     expect((await readdir(join(h.ctx.root, "data", "backups"))).sort()).toEqual(["supabase-20260927-0805", "supabase-20260927-0805-2"]);
     expect(await readFile(join(first, "schema.sql"), "utf8")).toContain("-- markiert");
+  });
+
+  test("lokaler Dump ergänzt config und Zustand, lässt .env-Kopien und Dateien mit Marker weg", async () => {
+    const h = await harness(backupFake());
+    const marker = "test-lokaler-geheimwert-611";
+    await writeFile(h.ctx.envPath, `TEST_KEY=${marker}\n`);
+    await writeFile(join(h.ctx.root, "config", "mcp-servers.json"), JSON.stringify({ token: marker }));
+    await writeFile(join(h.ctx.root, "config", "profile.md"), "Testprofil");
+    await mkdir(join(h.ctx.root, "data", "backups"), { recursive: true });
+    await writeFile(join(h.ctx.root, "data", "sessions.json"), "{}");
+    await writeFile(join(h.ctx.root, "data", "backups", "env-alt"), marker);
+    expect(await h.run(["sichern"])).toBe(0);
+    const dir = join(h.ctx.root, "data", "backups", "supabase-20260927-0805");
+    expect(await readFile(join(dir, "lokal/config/profile.md"), "utf8")).toBe("Testprofil");
+    expect(await readFile(join(dir, "lokal/data/sessions.json"), "utf8")).toBe("{}");
+    expect(await readdir(join(dir, "lokal/config"))).toEqual(["profile.md"]);
+    const manifest = await readFile(join(dir, BACKUP_MANIFEST), "utf8");
+    expect(manifest).toContain("config/mcp-servers.json: enthält einen .env-Wert");
+    expect(manifest + h.out.join("\n") + h.err.join("\n")).not.toContain(marker);
+    expect(h.out.at(-1)).toContain(".env");
   });
 
   for (const part of ["schema", "daten", "storage", "bilder"]) {

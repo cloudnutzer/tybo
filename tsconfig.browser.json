@@ -1,0 +1,41 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "types": [],
+    "allowJs": true,
+    "checkJs": true,
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/web/public/**/*.js",
+    "src/setup/public/**/*.js",
+    "types/browser.d.ts"
+  ],
+  "exclude": [
+    "src/web/public/vendor/**",
+    "src/setup/public/setup.js",
+    "src/web/public/app.js",
+    "src/web/public/call-player-worklet.js",
+    "src/web/public/call.js",
+    "src/web/public/push.js",
+    "src/web/public/settings.js",
+    "src/web/public/speech-worklet.js",
+    "src/web/public/speech.js",
+    "src/web/public/sprachagent-wizard-state.js",
+    "src/web/public/sprachagent-wizard.js",
+    "src/web/public/sprachagent.js",
+    "src/web/public/sprachagenten.js",
+    "src/web/public/sw.js",
+    "src/web/public/voice-clone.js"
+  ]
+}

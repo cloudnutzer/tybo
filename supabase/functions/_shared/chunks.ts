@@ -1,7 +1,7 @@
 /**
  * Abschnitte langer Nachrichten für die semantische Suche, gemeinsam für die
  * Edge Functions und den Bot (src/lib/message-chunks.ts). Wie embedding.ts
- * ohne relative Importe und ohne Deno- und Bun-Abhängigkeiten: Embedding und
+ * ohne Deno- und Bun-Abhängigkeiten: Embedding und
  * Schreiben kommen als Funktionen herein.
  *
  * Das Embedding einer Nachricht sieht nur ihre ersten EMBED_MAX_CHARS Zeichen
@@ -18,6 +18,7 @@
  * Ausschnitt um die Suchbegriffe (excerptFor, shapeHits): die Treffer landen
  * im Prompt (SEMANTIC SEARCH RESULTS, src/lib/prompt-builder.ts).
  */
+import { knowledgeTerms } from "./knowledge-terms.ts";
 
 /** Bis zu dieser Länge reicht das Embedding der Nachricht selbst (sie wird darauf gekürzt) */
 export const EMBED_MAX_CHARS = 8000;
@@ -125,12 +126,7 @@ export function needsChunks(text: string): boolean {
 
 /** Suchbegriffe: Wörter ab drei Zeichen, ohne Groß- und Kleinschreibung, höchstens 32 */
 export function queryTerms(query: string): string[] {
-  const out: string[] = [];
-  for (const word of query.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
-    if (word.length >= 3 && !out.includes(word)) out.push(word);
-    if (out.length >= 32) break;
-  }
-  return out;
+  return knowledgeTerms(query, { minLength: 3, max: 32 }).map(term => term.toLowerCase());
 }
 
 function escapeRegExp(s: string): string {

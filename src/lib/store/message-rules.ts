@@ -59,8 +59,8 @@ function hasMsgId(metadata: Record<string, unknown>): boolean {
  * die Zuhörer aus events.ts, nur wenn `write` true liefert. Vorher bekommt
  * metadata eine msgId (UUID), falls keine da ist; eine vorhandene (etwa
  * "web-<uuid>" aus der WebUI) bleibt. Ein ungültiges oder zukünftiges
- * created_at wird gar nicht erst weitergegeben (Issue #69); das Ereignis
- * trägt dann den Moment nach dem Speichern. Wirft `write`, kommt der Fehler
+ * created_at wird durch den Zeitpunkt vor dem Schreiben ersetzt (Issue #577).
+ * Auch nach einem Nachtrag bleibt derselbe Zeitpunkt im Ereignis. Wirft `write`, kommt der Fehler
  * beim Aufrufer an und es gibt kein Ereignis. Die Nachricht des Aufrufers
  * bleibt unverändert.
  */
@@ -70,10 +70,10 @@ export async function saveAndAnnounce(
 ): Promise<boolean> {
   const metadata: Record<string, unknown> = { ...message.metadata };
   if (!hasMsgId(metadata)) metadata.msgId = crypto.randomUUID();
-  const createdAt = acceptedCreatedAt(message.created_at);
+  const createdAt = acceptedCreatedAt(message.created_at) ?? new Date().toISOString();
   const prepared: Message = { ...message, metadata };
   delete prepared.created_at;
-  if (createdAt) prepared.created_at = createdAt;
+  prepared.created_at = createdAt;
 
   const ok = await write(prepared);
   if (ok !== true) return ok;

@@ -12,6 +12,7 @@ import { ABORT_REPLY, type TurnQuestion } from "../src/lib/chat-turn";
 import type { AskOfferOutcome } from "../src/lib/ask-choices";
 import { createTurnFinish, createTurnStages, type FinishedTurn, type TurnFinishDeps } from "../src/lib/turn-finish";
 import type { TurnTools } from "../src/lib/turn-tools";
+import { fallbackReplyText } from "../src/lib/fallback/chain";
 
 const GROUP = "-100777";
 const DM = "4711";
@@ -71,6 +72,19 @@ function turn(s: ReturnType<typeof setup>, extra: Partial<FinishedTurn> = {}): F
 }
 
 describe("Turn-Abschluss: Speichern, Merk-Tags, Goal", () => {
+  test("Ersatzhinweis bleibt im Verlauf, in der Anzeige, in der Zielprüfung und bei den Fäden", async () => {
+    const s = setup();
+    const userText = "erinnere mich um 17 Uhr";
+    const reply = fallbackReplyText({ text: "Bitte später wiederholen.", source: "ollama" }, userText);
+    expect(reply).toContain("Hinweis: Das Ersatzmodell hat nichts gespeichert.");
+    await s.finish(turn(s, { reply, threads: { userText, startedAt: 5 } }));
+    expect(s.saved[0].content).toBe(reply);
+    expect(s.events).toContain(`send:${reply}`);
+    expect(s.intents[0].text).toBe(reply);
+    expect(s.goals[0][2]).toBe(reply);
+    expect(s.threads[0]).toEqual([GROUP, 7, userText, reply, 5]);
+  });
+
   test("Antwort genau einmal gespeichert, mit den Metadaten des Kanals", async () => {
     const s = setup();
     await s.finish(turn(s, { metadata: { agent: "research", topicId: 7, type: "photo_reply", model: "m" } }));
@@ -127,6 +141,15 @@ describe("Turn-Abschluss: Reihenfolge, Rückfrage und Fäden", () => {
 
 describe("Turn-Abschluss: Konsultation", () => {
   const reply = "Ich frage nach.\n[INVOKE:finance|Was kostet das?]\n[INVOKE:critic|Was spricht dagegen?]";
+
+  test("INVOKE im Codeblock bleibt sichtbar und unterdrückt die Rückfrage nicht", async () => {
+    const s = setup();
+    const example = "Beispiel:\n\n```\n[INVOKE:critic|Was spricht dagegen?]\n```";
+    await s.finish(turn(s, { reply: example, question: question(s.events), threads: { userText: "x", startedAt: 1 } }));
+    expect(s.invoked).toEqual([]);
+    expect(s.saved.map(m => m.content)).toEqual([example]);
+    expect(s.events).toEqual(["save", "intents", "goal", `send:${example}`, "offer", "threads"]);
+  });
 
   test("eigener Text ohne Tags, dann die Agenten im Gespräch des Turns, keine Rückfrage", async () => {
     const s = setup();

@@ -192,6 +192,15 @@ ssh <benutzer>@tybo-pi.local
 claude --version
 ```
 
+Bleibt der Befehl danach unbekannt, diese Zeile für bash im Terminal
+ausführen:
+
+*Prüfstand: nicht in der VM geprüft (in `tests/install-sh.test.ts` mit bash im temporären Home ausgeführt).*
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
+```
+
 Jetzt einmal anmelden. Der Pi hat keinen Browser: `claude` zeigt einen Link,
 den du auf dem Laptop oder Handy öffnest; dort meldest du dich mit deinem
 Claude-Konto an und gibst den angezeigten Code im Terminal ein.
@@ -199,7 +208,7 @@ Claude-Konto an und gibst den angezeigten Code im Terminal ein.
 *Prüfstand: nicht in der VM geprüft (die VM hatte keine Claude-Anmeldung).*
 
 ```bash
-claude          # dann /login, Link auf einem anderen Gerät öffnen
+~/.local/bin/claude          # dann /login, Link auf einem anderen Gerät öffnen
 ```
 
 Mit einem eigenen `ANTHROPIC_API_KEY` statt Abo geht es auch; den trägst du
@@ -218,7 +227,16 @@ Node.js brauchst du auf dem Pi nur, wenn du PM2 nutzt, siehe
 
 Der Installer prüft Git und Bun, installiert Bun (mit Rückfrage), holt tybo
 nach `~/tybo`, installiert die Pakete und legt den Befehl `tybo` an. Danach
-startet er gleich den Assistenten (Schritt 5).
+prüft er `claude --version` im PATH, sonst `~/.local/bin/claude`.
+Ohne lauffähige Claude CLI hält er vor dem Assistenten an; tybo ist installiert
+(Exit-Code 0). Die Anleitung zum Installieren und Anmelden und der
+Fortsetzungsbefehl `cd ~/tybo && tybo setup` stehen am Ende. Mit lauffähiger
+CLI startet er den Assistenten (Schritt 5). Für einen anderen Motor die
+Rückfrage „Einrichtung trotzdem mit einem anderen Motor starten? [j/N]“ mit
+`j` bestätigen (Standard Nein), oder mit `--no-setup` installieren und
+später im Schritt „Modelle und Fallback“ den Motor wählen. `--yes` bestätigt
+nur Bun. *Prüfstand: nicht in der VM geprüft (neue Claude-Vorprüfung und
+Rückfrage; unter `/bin/sh` und dash mit Attrappen automatisiert geprüft).*
 
 *Prüfstand: nicht in der VM geprüft in dieser Form (Rückfrage zu Bun und Start des Assistenten aus dem Installer); in der VM lief derselbe Installer mit `--no-setup --yes`, siehe unten.*
 
@@ -266,8 +284,14 @@ Worauf du achten solltest:
   zwei Zeilen. Node.js nennt
   er nur noch mit dem Zusatz, wofür es gebraucht wird (PM2, npm);
   auf dem Pi mit systemd kannst du das übergehen. Liegt `claude` schon in
-  `~/.local/bin`, verweist er auf eine neue Sitzung statt auf eine
-  Installation. *Prüfstand: nicht in der VM geprüft (mit Test-Attrappen in
+  `~/.local/bin` und meldet dort eine Version, empfiehlt er zuerst eine neue
+  Sitzung und nennt als Rückfall die kopierbare Zeile
+  `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc`.
+  Im Schritt Voraussetzungen bietet tybo außerdem an, den lokalen Pfad mit
+  **J** bzw. dem Knopf **Pfad verwenden** als `CLAUDE_PATH` zu übernehmen.
+  Damit kann tybo die CLI ohne Änderung an Shell-Startdateien aufrufen; zum
+  Anmelden weiterhin `~/.local/bin/claude` starten. Ein laufender Bot nutzt
+  den Pfad erst beim nächsten Start. *Prüfstand: nicht in der VM geprüft (mit Test-Attrappen in
   `tests/install-sh.test.ts` geprüft).*
 - **Platz sparen bei älteren Installationen.** Frühere tybo-Versionen
   luden bei der Installation einen Chrome-Browser für x86-64 (652 MB) nach
@@ -451,6 +475,13 @@ bun install --frozen-lockfile
 systemctl --user restart tybo-telegram-relay
 ```
 
+Beim Umstieg auf die eigene `config/mcp-servers.json` blockiert eine geänderte,
+bisher versionierte Fassung den Pull: Datei außerhalb des Projektordners
+wegkopieren, `git restore -- config/mcp-servers.json` ausführen, den Pull
+wiederholen und die Datei zurückkopieren. Der Installer erledigt diesen
+Umstieg selbst ([Grenzen](troubleshooting.md#eigene-mcp-datei-beim-update)).
+*Prüfstand: nicht in der VM geprüft (der Umstieg durch den Installer ist in `tests/install-sh-mcp.test.ts` belegt).*
+
 Einmalig bei Klonen von 2.15.x oder älter: Mit 2.16.0 wurde die Historie des
 öffentlichen Repos neu aufgebaut, `git pull --ff-only` bricht dann mit „Not
 possible to fast-forward“ ab. Der Installer erkennt das und stellt einen
@@ -518,31 +549,33 @@ Mal deinen Strompreis. Bei beispielsweise 0,35 € je kWh sind das rund
 
 ### Sicherung
 
-Zwei Dinge sind zu sichern, und sie liegen an verschiedenen Orten:
+**Im kostenlosen Tarif sichert Supabase die Datenbank nicht automatisch.**
+`tybo datenbank sichern` exportiert auch die Cloud-Datenbank, ihre Bilder
+und eine begrenzte Auswahl lokaler Einstellungen und Zustände. Die `.env`
+fehlt absichtlich und muss getrennt an einem geschützten Ort gesichert
+werden. Dateien mit `.env`-Werten werden ausgelassen und in `sicherung.txt`
+genannt. Outbox, Jobs, Uploads, Anmeldungen und SQLite-Dateien sind nicht Teil
+dieser Auswahl. *Prüfstand: nicht in der VM geprüft; Export und Dateiauswahl
+mit Attrappen getestet.*
 
-1. **Auf dem Pi:** die `.env` (alle Schlüssel und Tokens), `config/` (Profil,
-   Agenten-Anpassungen, Einstellungen der WebUI) und `data/` (Ziele,
-   Sessions, Zustand). Am einfachsten vom Laptop aus kopieren; die Kopie
-   enthält Schlüssel, bewahre sie entsprechend geschützt auf.
+*Prüfstand: nicht in der VM geprüft; Export, Aufräumen und Dienstdefinitionen mit Attrappen getestet, kein Zugriff auf ein echtes Supabase-Projekt.*
 
-   *Prüfstand: nicht in der VM geprüft.*
+```bash
+tybo datenbank sichern --ziel ~/tybo-sicherungen
+tybo dienste datenbank-sicherung
+```
 
-   ```bash
-   mkdir -p tybo-sicherung
-   scp <benutzer>@tybo-pi.local:tybo/.env tybo-sicherung/
-   scp -r <benutzer>@tybo-pi.local:tybo/config tybo-sicherung/
-   scp -r <benutzer>@tybo-pi.local:tybo/data tybo-sicherung/
-   ```
+Der zweite Befehl richtet samstags 04:15 ein, unter Linux als systemd-Timer,
+ohne systemd als cron-Zeile. Das dauerhafte Ziel und die Fristen gehören in
+`config/sicherung.json`; `--ziel` beim einzelnen Aufruf ändert diese Datei
+nicht. Standard sind 14 Tage für vollständige und 7 Tage für unvollständige
+Sicherungen. Der jüngste vollständige Stand bleibt immer erhalten.
 
-2. **Die Datenbank:** Mit Supabase in der Cloud liegen Verlauf und Gedächtnis
-   bei Supabase. Was Supabase selbst sichert, hängt vom Tarif ab; das
-   Dashboard zeigt es. `tybo datenbank sichern` gilt nur für Supabase auf
-   diesem Rechner (siehe [Supabase lokal im Alltag](einrichtung.md#supabase-lokal-im-alltag)),
-   nicht für die Cloud. *Prüfstand: nicht in der VM geprüft.*
-
-Den Pi selbst musst du nicht sichern: nach einem Totalausfall richtest du
-ihn nach dieser Anleitung neu ein und legst `.env`, `config/` und `data/`
-zurück nach `~/tybo/`.
+Kopiere den vollständigen Sicherungsordner auch auf einen anderen
+Datenträger oder Rechner. Auf derselben SD-Karte schützt er nicht vor deren
+Ausfall. Nach einem Totalausfall den Pi neu einrichten; das Zurückspielen der
+Datenbank und der ausgewählten lokalen Dateien ist Handarbeit.
+[Anleitung, Umfang und Tarifbelege](einrichtung.md#sicherung-und-export).
 
 ### PM2 statt systemd
 
@@ -588,8 +621,8 @@ Die Spalte Prüfstand gilt für die Meldung und für die genannten Befehle.
 | `tybo: command not found` direkt nach der Installation | Neue SSH-Sitzung öffnen (oder `source ~/.bashrc`). Der Bun-Installer hat den `PATH` in `~/.bashrc` eingetragen. | Neue Sitzung in der VM geprüft; `source ~/.bashrc` nicht in der VM geprüft. |
 | `/usr/bin/env: 'bun': No such file or directory` | Wie oben: `bun` ist in dieser Sitzung noch nicht im `PATH`. | Meldung in der VM geprüft. |
 | `tybo` fehlt bei `ssh <pi> tybo …` (Befehl direkt hinter ssh) | Ohne interaktive Shell liest Bash `~/.bashrc` nicht zu Ende. Erst per SSH anmelden, dann in der Sitzung `tybo` aufrufen. | in der VM geprüft mit `bash -lc 'command -v tybo'` statt `ssh`. |
-| `tybo setup`: „Claude CLI liegt in ~/.local/bin, das ist noch nicht im PATH: neue Sitzung öffnen.“ | Nichts neu installieren, neu per SSH anmelden. Ältere tybo-Versionen meldeten hier „Claude CLI nicht gefunden.“ mit einem npm-Befehl; auch dann genügt die neue Anmeldung. | Neue Meldung nicht in der VM geprüft (mit Test-Attrappen in `tests/setup-prereq-autostart.test.ts`); alte Meldung in der VM geprüft (Lauf 2b); neue Anmeldung wie in Schritt 3. |
-| `tybo setup`: „Claude CLI ist nicht angemeldet. …“ | `claude` starten, `/login`, Link auf einem anderen Gerät öffnen. | Meldung in der VM geprüft; die Anmeldung nicht in der VM geprüft. |
+| `tybo setup`: „Claude CLI liegt in ~/.local/bin, das ist noch nicht im PATH.“ | Pfadübernahme mit **J** bestätigen, im Browser **Pfad verwenden**. Für den kurzen Befehl `claude` neu per SSH anmelden; hilft das nicht, `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc` ausführen. | Übernahme und neue Meldung nicht in der VM geprüft (automatisiert in den Einrichtungs- und Installer-Tests); neue Anmeldung wie in Schritt 3. |
+| `tybo setup`: „Claude CLI ist nicht angemeldet. …“ | `~/.local/bin/claude` starten, `/login`, Link auf einem anderen Gerät öffnen. | Meldung in der VM geprüft; die Anmeldung nicht in der VM geprüft. |
 | `npm install -g …`: `EACCES` | Globale npm-Pakete brauchen auf Debian `sudo`. Für die Claude CLI stattdessen den nativen Installer nehmen (Schritt 3). | in der VM geprüft. |
 | Claude CLI über npm: Warnung `EBADENGINE`, „Can't auto-update“ | Debian-Node 18 ist zu alt, und der globale npm-Ordner gehört root. Auf den nativen Installer wechseln. | in der VM geprüft. |
 | Browser: „421 Misdirected Request“ | Der SSH-Tunnel nutzt lokal einen anderen Port als auf dem Pi. Gleiche Portnummer auf beiden Seiten. | in der VM geprüft. |

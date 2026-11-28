@@ -41,6 +41,12 @@ const TOOL_LABELS = {
 };
 
 const MAX_INPUT_LINES = 8;
+/** Höchstens dieser Anteil des sichtbaren Bereichs für das Eingabefeld (Issue #869) */
+const INPUT_VIEWPORT_SHARE = 0.4;
+/** So viele Zeilen bleiben dem Eingabefeld auch auf sehr kleinem sichtbarem Bereich */
+const MIN_INPUT_LINES = 2;
+/** Nach einer Größenänderung noch einmal messen: iOS meldet beim Zu- und Aufklappen Zwischenwerte (Issue #869) */
+const VIEWPORT_SETTLE_MS = 300;
 /** Text, den der Server nach einem Stopp speichert (ABORTED_TEXT in src/web/chat.ts) */
 const STOPPED_TEXT = "Abgebrochen.";
 const RECONNECT_MAX_MS = 10_000;
@@ -158,6 +164,59 @@ function keyboardViewport(vv, layoutHeight) {
   // Kleiner als eine Kopfzeile samt Eingabe: eher ein Messfehler als eine Tastatur
   if (height < 120) return null;
   return { height, top };
+}
+
+/**
+ * Höchsthöhe des Eingabefelds in Pixeln (Issue #869): höchstens
+ * MAX_INPUT_LINES Zeilen und höchstens INPUT_VIEWPORT_SHARE des sichtbaren
+ * Bereichs (visualViewport, bei Zoom die Fensterhöhe), nie weniger als
+ * MIN_INPUT_LINES Zeilen. Sonst wächst das Feld auf dem Außendisplay des
+ * iPhone Duo bei offener Tastatur unter die Tastatur. extra: Innenabstand
+ * und Rand. Ohne brauchbare Höhe gilt nur die Zeilengrenze.
+ */
+function inputMaxHeight(line, extra, vv, innerHeight) {
+  const byLines = line * MAX_INPUT_LINES + extra;
+  const zoomed = !!vv && typeof vv.scale === "number" && Math.abs(vv.scale - 1) > 0.01;
+  const visible = vv && !zoomed && typeof vv.height === "number" && vv.height > 0 ? vv.height : innerHeight;
+  if (!(visible > 0)) return byLines;
+  const floor = line * MIN_INPUT_LINES + extra;
+  return Math.max(floor, Math.min(byLines, Math.floor(visible * INPUT_VIEWPORT_SHARE)));
+}
+
+/** Höhe des Eingabefelds nach seinem Inhalt, bis inputMaxHeight; darüber scrollt das Feld in sich */
+function autosizeInput(input) {
+  input.style.height = "auto";
+  const style = window.getComputedStyle(input);
+  const line = parseFloat(style.lineHeight) || 22;
+  const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+  const border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+  const max = inputMaxHeight(line, padding + border, window.visualViewport, window.innerHeight);
+  const wanted = input.scrollHeight + border;
+  input.style.height = Math.min(wanted, max) + "px";
+  input.style.overflowY = wanted > max ? "auto" : "hidden";
+  // Nach dem Zu- oder Aufklappen bleibt der Cursor am Textende sichtbar (Issue #869)
+  if (wanted > max && document.activeElement === input && input.selectionEnd === input.value.length) {
+    input.scrollTop = input.scrollHeight;
+  }
+}
+
+/**
+ * Handler für Größenänderungen (Tastatur, Drehen, Zu- und Aufklappen des
+ * iPhone Duo): run sofort, im nächsten Frame und nach VIEWPORT_SETTLE_MS
+ * noch einmal. iOS meldet beim Klappen Breite, Höhe und offsetTop
+ * nacheinander; ohne zweite Messung bliebe ein Zwischenwert stehen (Issue #869).
+ */
+function viewportSettler(run) {
+  let timer = null;
+  return () => {
+    run();
+    if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(() => run());
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      run();
+    }, VIEWPORT_SETTLE_MS);
+  };
 }
 
 /** Art eines Verlaufseintrags der App: "base" (Liste), "chat", "drawer" oder null (fremd, Einstellungen) */
@@ -344,7 +403,7 @@ function shareSummary(kinds, meta) {
   for (const kind of kinds) if (count[kind] !== undefined) count[kind]++;
   const parts = [];
   if (count.image) parts.push(count.image === 1 ? "1 Bild" : count.image + " Bilder");
-  if (count.document) parts.push(count.document === 1 ? "1 PDF" : count.document + " PDFs");
+  if (count.document) parts.push(count.document === 1 ? "1 Dokument" : count.document + " Dokumente");
   if (count.audio) parts.push(count.audio === 1 ? "1 Sprachdatei" : count.audio + " Sprachdateien");
   if (count.video) parts.push(count.video === 1 ? "1 Video" : count.video + " Videos");
   const text = typeof meta.text === "string" ? meta.text.trim() : "";
@@ -356,12 +415,12 @@ function shareSummary(kinds, meta) {
 }
 
 /** Hinweis zu Dateien, die der Service Worker nicht übernommen hat */
-function shareRejectedText(rejected) {
+function shareRejectedText(rejected, telegramConfigured = false) {
   const list = Array.isArray(rejected) ? rejected.filter(r => r && typeof r === "object") : [];
   if (!list.length) return "";
   const first = list[0];
   const name = typeof first.name === "string" && first.name ? first.name + ": " : "";
-  let reason = ATTACHMENT_TEXT.type;
+  let reason = attachmentTypeError(ATTACHMENT_TEXT.type, telegramConfigured);
   if (first.reason === "empty") reason = ATTACHMENT_TEXT.empty;
   else if (first.reason === "count") reason = ATTACHMENT_TEXT.tooMany;
   else if (first.reason === "size" && ATTACHMENT_LIMITS[first.kind]) reason = attachmentTooLargeText(first.kind);
@@ -602,10 +661,10 @@ function brandName() {
 }
 /** Zuletzt geöffnetes Gespräch, pro Browser; Schlüssel bleibt trotz Umbenennung (Issue #100) */
 const LAST_CONVERSATION_KEY = "tybo-last-conversation";
-/** Telegram-Gespräche mit Neu-Punkt, pro Browser, damit er ein Neuladen übersteht */
+/** Gespräche mit Neu-Punkt, pro Browser, damit er ein Neuladen übersteht */
 // Schlüssel bleibt trotz Umbenennung (Issue #100)
 const UNREAD_KEY = "tybo-unread";
-/** Sammelstrom mit der letzten Aktivität aller Telegram-Gespräche (TELEGRAM_ACTIVITY_PATH in server.ts) */
+/** Sammelstrom mit der letzten Aktivität aller Gespräche (TELEGRAM_ACTIVITY_PATH in server.ts) */
 const ACTIVITY_EVENTS_PATH = "/api/telegram/events";
 
 /** Direktchat ("dm") und Topics ("topic-<n>") kommen aus Telegram, alles andere ist ein Web-Gespräch. */
@@ -1194,6 +1253,7 @@ function fileSaveButton(href, name, mime, note) {
  */
 function fileCard(file) {
   if (!file || typeof file !== "object" || typeof file.id !== "string" || !FILE_ID_PATTERN.test(file.id)) return null;
+  if (file.expired === true) return fileCardElement(file, null, null);
   const href = "/api/files/" + encodeURIComponent(file.id);
   const inlineHref = href + "?inline=1";
   const tag = mediaTag(file);
@@ -1269,6 +1329,15 @@ function fileCardElement(file, href, previewHref, extra, player) {
     meta.textContent = size;
     info.appendChild(meta);
   }
+  if (file.expired === true) {
+    const expired = document.createElement("span");
+    expired.className = "file-size file-expired";
+    expired.textContent = "Datei abgelaufen";
+    info.appendChild(expired);
+    card.appendChild(info);
+    wrap.appendChild(card);
+    return wrap;
+  }
   card.appendChild(info);
   for (const node of extra || []) card.appendChild(node);
   if (isIosApp()) {
@@ -1300,7 +1369,8 @@ const MB = 1048576;
 /** Wie MAX_ATTACHMENTS und MEDIA_LIMITS auf dem Server (src/web/attachments.ts, media-check.ts) */
 const MAX_ATTACHMENTS = 5;
 const ATTACHMENT_LIMITS = { image: 20 * MB, document: 20 * MB, audio: 25 * MB, video: 95 * MB };
-const ATTACHMENT_KIND_LABEL = { image: "Bild", document: "PDF", audio: "Sprachdatei", video: "Video" };
+const ATTACHMENT_KIND_LABEL = { image: "Bild", document: "Dokument", audio: "Sprachdatei", video: "Video" };
+const NAMED_DOCUMENT_EXTENSIONS = ["docx", "xlsx", "pptx", "csv", "txt"];
 const IMAGE_EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 const AUDIO_EXTENSIONS = ["ogg", "oga", "opus", "m4a", "wav", "mp3", "mpeg"];
 /** MP4 und WebM ohne Typ zählen als Video (höhere Grenze); ob es Ton ist, erkennt der Server an den Bytes */
@@ -1318,7 +1388,7 @@ const ATTACHMENT_TEXT = {
   noConversation: "Erst ein Gespräch öffnen, dann anhängen.",
   closed: "Dieses Topic ist geschlossen, Anhänge gehen erst nach „Wieder öffnen“.",
   tooMany: "Höchstens " + MAX_ATTACHMENTS + " Anhänge je Nachricht.",
-  type: "Nur Bilder (PNG, JPEG, WebP, GIF), PDFs, Sprachdateien und Videos (MP4, MOV, WebM, MKV).",
+  type: "Nur Bilder (PNG, JPEG, WebP, GIF), Dokumente (PDF, DOCX, XLSX, PPTX, CSV, TXT), Sprachdateien und Videos (MP4, MOV, WebM, MKV).",
   empty: "Die Datei ist leer.",
   retry: "Nicht alle Anhänge sind hochgeladen. Senden versucht es noch einmal, oder den Anhang entfernen.",
   withAnswer: "Eine Antwort auf eine Rückfrage nimmt keine Anhänge. Erst antworten, dann die Anhänge schicken.",
@@ -1326,11 +1396,20 @@ const ATTACHMENT_TEXT = {
   sending: "Die Nachricht wird gerade gesendet. Weitere Anhänge bitte danach hinzufügen.",
 };
 
-/** Art eines Anhangs aus Typ oder Endung; null, wenn die Datei nicht erlaubt ist. Der Server prüft die Bytes. */
+/** Ausweg nur zu einem eingerichteten Kanal; behält den genaueren Servergrund. */
+function attachmentTypeError(reason, telegramConfigured) {
+  const text = String(reason || ATTACHMENT_TEXT.type).replace(/\s*Als PDF speichern(?: oder über Telegram schicken)?\.$/, "");
+  return text + (telegramConfigured ? " Als PDF speichern oder über Telegram schicken." : " Als PDF speichern.");
+}
+
+/** Art aus Typ oder Endung; der Server prüft Inhalt und bei Office/Text die Endung. */
 function attachmentKind(file) {
   const type = String((file && file.type) || "").toLowerCase();
   const match = /\.([a-z0-9]+)$/i.exec(String((file && file.name) || ""));
   const ext = match ? match[1].toLowerCase() : "";
+  // Browser melden Office/CSV je nach System unterschiedlich, etwa CSV als
+  // application/vnd.ms-excel. Ohne passende Endung kein neuer Dokumenttyp.
+  if (NAMED_DOCUMENT_EXTENSIONS.includes(ext)) return "document";
   if (IMAGE_EXTENSIONS[type]) return "image";
   if (type === "application/pdf") return "document";
   if (type.startsWith("audio/")) return "audio";
@@ -1351,8 +1430,8 @@ function attachmentTooLargeText(kind) {
 }
 
 /** Grund, warum eine Datei nicht angehängt wird; null, wenn sie passt. */
-function attachmentProblem(file, kind) {
-  if (!kind) return ATTACHMENT_TEXT.type;
+function attachmentProblem(file, kind, telegramConfigured = false) {
+  if (!kind) return attachmentTypeError(ATTACHMENT_TEXT.type, telegramConfigured);
   const size = typeof file.size === "number" ? file.size : 0;
   if (size < 1) return ATTACHMENT_TEXT.empty;
   if (size > ATTACHMENT_LIMITS[kind]) return attachmentTooLargeText(kind);
@@ -1392,6 +1471,7 @@ const ATTACHMENT_URL_PATTERN =
  */
 function attachmentCard(a) {
   if (!a || typeof a !== "object" || typeof a.url !== "string" || !ATTACHMENT_URL_PATTERN.test(a.url)) return null;
+  if (a.expired === true) return fileCardElement(a, null, null);
   const preview = typeof a.previewUrl === "string" && a.previewUrl === a.url + "?inline=1" ? a.previewUrl : null;
   // Sprachdateien in Web-Gesprächen zum Abspielen (Issue #112); Telegram-Gespräche bleiben bei der Karte
   const conversationId = a.url.split("/")[3];
@@ -1571,7 +1651,7 @@ function attachmentName(name, kind, type) {
   if (clean) return clean;
   if (kind === "image") return "bild." + (IMAGE_EXTENSIONS[String(type || "").toLowerCase()] || "png");
   if (kind === "video") return "video.mp4";
-  return kind === "document" ? "dokument.pdf" : "sprachdatei";
+  return kind === "document" ? (type === "application/pdf" ? "dokument.pdf" : "dokument") : "sprachdatei";
 }
 
 /** Symbol eines Anhangs ohne Vorschau: Note für Sprachdateien, sonst das Blatt */
@@ -2230,57 +2310,6 @@ function progressItem(kind, text) {
 }
 
 // ---------------------------------------------------------------------------
-// Schalter System / Hell / Dunkel (Issue #15)
-// ---------------------------------------------------------------------------
-
-/** Reihenfolge der Knöpfe; IDs im HTML: theme-system, theme-light, theme-dark */
-const THEME_CHOICES = ["system", "light", "dark"];
-
-/**
- * Verbindet die Radiogruppe in der Seitenleiste mit theme.js (window.WebTheme).
- * Genau ein Tab-Stopp (der gewählte Knopf), Pfeiltasten wechseln Fokus und
- * Wahl reihum, Pos1/Ende springen an den Rand, Leertaste und Klick wählen.
- * Ohne theme.js oder ohne Schalter im DOM passiert nichts.
- */
-function initThemeSwitch(theme) {
-  if (!theme || !document.getElementById("theme-switch")) return null;
-  const buttons = THEME_CHOICES.map(choice => document.getElementById("theme-" + choice));
-  if (buttons.some(b => !b)) return null;
-
-  function render(choice) {
-    buttons.forEach((button, i) => {
-      const checked = THEME_CHOICES[i] === choice;
-      button.setAttribute("aria-checked", checked ? "true" : "false");
-      button.setAttribute("tabindex", checked ? "0" : "-1");
-    });
-  }
-
-  function select(index, focus) {
-    render(theme.choose(THEME_CHOICES[index]));
-    if (focus) buttons[index].focus();
-  }
-
-  const last = buttons.length - 1;
-  const steps = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
-  buttons.forEach((button, i) => {
-    button.addEventListener("click", () => select(i, false));
-    button.addEventListener("keydown", event => {
-      let next = null;
-      if (event.key in steps) next = (i + steps[event.key] + buttons.length) % buttons.length;
-      else if (event.key === "Home") next = 0;
-      else if (event.key === "End") next = last;
-      else if (event.key === " " || event.key === "Spacebar") next = i;
-      if (next === null) return;
-      event.preventDefault();
-      select(next, next !== i);
-    });
-  });
-
-  render(theme.current());
-  return { render };
-}
-
-// ---------------------------------------------------------------------------
 // Seite
 // ---------------------------------------------------------------------------
 
@@ -2299,7 +2328,6 @@ function init() {
     engineStatus: document.getElementById("engine-status"),
     engineMenu: document.getElementById("engine-menu"),
     newChat: document.getElementById("new-chat"),
-    logout: document.getElementById("logout"),
     connection: document.getElementById("connection"),
     empty: document.getElementById("empty"),
     title: document.getElementById("chat-title"),
@@ -2455,6 +2483,8 @@ function init() {
     conversations: [],
     /** Direktchat (oder null) und Topics aus GET /api/conversations */
     telegram: { dm: null, topics: [] },
+    telegramConfigured: false,
+    storeBackend: "file",
     /** Standard-Motor aus GET /api/conversations (Issue #126), null ohne Angabe */
     engineDefault: null,
     engineTimeZone: "UTC",
@@ -2638,6 +2668,8 @@ function init() {
   };
 
   const touchInput = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+  // matches bleibt bei Drehen und Fensterwechsel aktuell (Issue #593).
+  const drawerMedia = window.matchMedia ? window.matchMedia(DRAWER_QUERY) : null;
   /**
    * Zurück am Handy (Issue #229): unter 56rem bekommen Gesprächsliste,
    * Gespräch und offene Schublade eigene Verlaufseinträge, damit Zurück
@@ -2721,7 +2753,9 @@ function init() {
     el.emptyNew.hidden = !!state.conversation;
     if (!state.conversation) {
       el.emptyTitle.textContent = "Noch kein Gespräch";
-      el.emptyText.textContent = "Leg ein neues Gespräch an. Es erscheint auch als Topic in Telegram.";
+      el.emptyText.textContent = state.telegramConfigured && state.telegram.chatId
+        ? "Leg ein neues Gespräch an. Es erscheint auch als Topic in Telegram."
+        : "Leg ein neues Gespräch an.";
     }
     el.loadOlder.hidden = !(isTelegram() && state.hasMore);
     el.loadOlder.disabled = state.loadingOlder;
@@ -2991,6 +3025,10 @@ function init() {
   }
 
   function updateControls() {
+    const focusedVoice = [el.record, el.talk, el.call].some(button => !button.hidden && document.activeElement === button);
+    // Wie beim Senden zählen reine Leerzeichen nicht als Text. Nur die
+    // Startknöpfe weichen; Aufnahmezeile und Sprachbereiche bleiben bedienbar.
+    const compact = !!drawerMedia?.matches && !!el.input.value.trim();
     const answerable = state.awaiting && approvalShown();
     const closed = isClosed();
     // Lesende Motorabfragen und Steuerbefehle dürfen auch während einer Antwort raus.
@@ -3019,15 +3057,15 @@ function init() {
     const talking = talkActive();
     // Telefonhörer (Issue #258): ebenso; Aufnahme, Sprechmodus und Telefonhörer schließen sich aus
     const calling = callActive();
-    el.record.hidden = !canRecord || el.attach.hidden || recorderShown;
+    el.record.hidden = !canRecord || el.attach.hidden || recorderShown || compact;
     el.record.disabled = closed || state.sending || !!recording || talking || calling;
     el.recorder.hidden = !recorderShown;
     // Knopf „Sprechen": nur mit bereitem Modus in einem Browser, der ihn kann; gesperrt ohne Gespräch,
     // im geschlossenen Topic, beim Senden und während einer Aufnahme
-    el.talk.hidden = !talkMode() || recorderShown;
+    el.talk.hidden = !talkMode() || recorderShown || compact;
     el.talk.disabled = !state.conversation || closed || state.sending || !!recording || talking || calling;
     // Knopf „Telefonhörer": nur mit modes.call.ready in einem Browser, der ihn kann; sonst gibt es ihn nicht
-    el.call.hidden = !callStatus() || recorderShown;
+    el.call.hidden = !callStatus() || recorderShown || compact;
     el.call.disabled = !state.conversation || closed || state.sending || !!recording || talking || calling;
     el.box.hidden = talking || calling;
     if (recorderShown) {
@@ -3039,6 +3077,9 @@ function init() {
     } else {
       el.input.hidden = false;
     }
+    // Auch ein eingesetzter Entwurf kann den fokussierten Knopf ausblenden.
+    // Vorhandenen Fokus im Feld oder in einem Sprachbereich nicht versetzen.
+    if (compact && focusedVoice && !recorderShown && !talking && !calling && !el.input.disabled) el.input.focus();
     renderEngineMenu();
   }
 
@@ -3083,19 +3124,7 @@ function init() {
     showConnection("");
   }
 
-  function autosize() {
-    const input = el.input;
-    input.style.height = "auto";
-    const style = window.getComputedStyle(input);
-    const line = parseFloat(style.lineHeight) || 22;
-    const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
-    const border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
-    // Wächst bis etwa 8 Zeilen, danach scrollt das Feld in sich
-    const max = line * MAX_INPUT_LINES + padding + border;
-    const wanted = input.scrollHeight + border;
-    input.style.height = Math.min(wanted, max) + "px";
-    input.style.overflowY = wanted > max ? "auto" : "hidden";
-  }
+  function autosize() { autosizeInput(el.input); }
 
   // --- Gespräch laden --------------------------------------------------------
 
@@ -3312,7 +3341,7 @@ function init() {
       meta.appendChild(lock);
     }
     if (withTime) {
-      const when = relativeTime(c.lastActivity);
+      const when = relativeTime(isTelegramId(c.id) ? c.lastActivity : c.updatedAt);
       if (when) {
         const time = document.createElement("span");
         time.className = "conversation-time";
@@ -3407,7 +3436,7 @@ function init() {
     el.topicGroup.hidden = recentShown.length + olderShown.length === 0;
 
     const web = state.conversations.filter(match);
-    fillList(el.list, web, false);
+    fillList(el.list, web, true);
     // Nur, wenn es (passende) Web-Gespräche gibt; neue entstehen nur ohne Forum-Gruppe (Nachtrag zu 0005, Issue #227)
     el.webGroup.hidden = web.length === 0;
 
@@ -3417,6 +3446,8 @@ function init() {
   /** Übernimmt die Antwort von GET /api/conversations; fehlendes telegram heißt: keine. */
   function applyConversationList(data) {
     state.conversations = Array.isArray(data.conversations) ? data.conversations : [];
+    state.telegramConfigured = data.telegramConfigured === true;
+    state.storeBackend = data.storeBackend === "supabase" ? "supabase" : "file";
     const telegram = data.telegram && typeof data.telegram === "object" ? data.telegram : {};
     state.telegram = {
       dm: telegram.dm && typeof telegram.dm === "object" && telegram.dm.id === "dm" ? telegram.dm : null,
@@ -3471,15 +3502,16 @@ function init() {
   }
 
   /**
-   * Nach dem Abgleich mit dem Server: Telegram-Gespräche, deren letzte
+   * Nach dem Abgleich mit dem Server: Gespräche, deren letzte
    * Aktivität jünger ist als bisher bekannt (z.B. Nachricht während einer
    * Verbindungslücke), bekommen den Neu-Punkt, außer dem offenen.
    */
-  function markNewerActivity(before) {
+  function markNewerActivity(before, beforeWeb) {
     const previous = new Map();
     if (before.dm) previous.set(before.dm.id, before.dm.lastActivity);
     for (const t of before.topics) previous.set(t.id, t.lastActivity);
-    const after = state.telegram.dm ? [state.telegram.dm, ...state.telegram.topics] : state.telegram.topics;
+    for (const c of beforeWeb) previous.set(c.id, c.lastActivity);
+    const after = [...(state.telegram.dm ? [state.telegram.dm] : []), ...state.telegram.topics, ...state.conversations];
     for (const entry of after) {
       if (!Number.isFinite(parseTime(entry.lastActivity))) continue;
       if (state.conversation && state.conversation.id === entry.id) continue;
@@ -3501,10 +3533,11 @@ function init() {
         return;
       }
       const before = state.telegram;
+      const beforeWeb = state.conversations;
       applyConversationList(data);
       // Ein gerade angelegtes Gespräch kann in der Liste noch fehlen.
       if (createdConversation && !findConversation(createdConversation.id)) addConversation(createdConversation);
-      markNewerActivity(before);
+      markNewerActivity(before, beforeWeb);
       const current = state.conversation && findConversation(state.conversation.id);
       if (current) {
         // Agent in einem anderen Browser geändert: Sprecher älterer Antworten festhalten
@@ -3846,6 +3879,7 @@ function init() {
       root.style.removeProperty("--app-height");
       root.style.removeProperty("--app-top");
     }
+    autosize(); // Breite und sichtbare Höhe ändern Umbruch und Höchsthöhe der Eingabe (Issue #869)
     positionEngineMenu();
     if (stick) scrollToBottom();
   }
@@ -3890,11 +3924,11 @@ function init() {
     }
   }
 
-  /** Neu-Punkte laden; nur Telegram-IDs, gesperrter oder kaputter Speicher ergibt keine. */
+  /** Neu-Punkte laden; nur Gesprächs-IDs, gesperrter oder kaputter Speicher ergibt keine. */
   function loadUnread() {
     try {
       const list = JSON.parse(window.localStorage.getItem(UNREAD_KEY) || "[]");
-      return new Set(Array.isArray(list) ? list.filter(id => typeof id === "string" && isTelegramId(id)) : []);
+      return new Set(Array.isArray(list) ? list.filter(id => typeof id === "string" && LINK_ID_PATTERN.test(id)) : []);
     } catch {
       return new Set();
     }
@@ -3933,11 +3967,12 @@ function init() {
    * Entwurf bleibt beim Gespräch, in dem er getippt wurde, und kommt beim
    * Zurückwechseln wieder.
    */
-  /** Platzhalter der Eingabe; bei Telegram mit dem aktuellen Namen (auch nach dem Umbenennen) */
+  /** Am Handy kurz; am Desktop bei Telegram mit dem aktuellen Gesprächsnamen. */
   function updatePlaceholder() {
     const conversation = state.conversation;
-    if (!conversation) return;
-    el.input.setAttribute("placeholder", isTelegramId(conversation.id) ? "Nachricht an " + conversationTitle(conversation) : "Nachricht an " + brandName());
+    el.input.setAttribute("placeholder", drawerMedia?.matches ? "Nachricht"
+      : !conversation ? "Erst ein Gespräch wählen oder anlegen"
+      : "Nachricht an " + (isTelegramId(conversation.id) ? conversationTitle(conversation) : brandName()));
   }
 
   function applyMode(previousId, conversation) {
@@ -3953,16 +3988,17 @@ function init() {
     setDropping(false);
     showAttachNote("");
     renderAttachments();
-    const telegram = isTelegramId(conversation.id);
+    const telegram = state.telegramConfigured && isTelegramId(conversation.id);
     updatePlaceholder();
     el.emptyTitle.textContent = telegram ? "Noch keine Nachrichten" : "Womit kann ich helfen?";
     el.emptyText.textContent = telegram
       ? "Für dieses Telegram-Gespräch ist noch nichts gespeichert. Was du hier schreibst, erscheint auch in Telegram. " +
-        "Bilder, PDFs, Sprachdateien und Videos über die Büroklammer, per Ziehen oder mit Strg/Cmd+V; " +
+        "Bilder, Dokumente (PDF, DOCX, XLSX, PPTX, CSV, TXT), Sprachdateien und Videos über die Büroklammer, per Ziehen oder mit Strg/Cmd+V; " +
         "wo Bild-Uploads gesperrt sind: /b64 und dahinter den Base64-Code."
-      : "Gleiches Gedächtnis wie in Telegram. Enter sendet, Shift+Enter macht eine neue Zeile. " +
-        "Bilder, PDFs, Sprachdateien und Videos über die Büroklammer, per Ziehen oder mit Strg/Cmd+V; " +
+      : "Enter sendet, Shift+Enter macht eine neue Zeile. " +
+        "Bilder, Dokumente (PDF, DOCX, XLSX, PPTX, CSV, TXT), Sprachdateien und Videos über die Büroklammer, per Ziehen oder mit Strg/Cmd+V; " +
         "wo Bild-Uploads gesperrt sind: /b64 und dahinter den Base64-Code.";
+    updateControls();
     autosize();
   }
 
@@ -4040,7 +4076,7 @@ function init() {
   /** Karte des offenen Gesprächs laden: beim Öffnen und nach jedem Neuverbinden */
   async function loadGoal() {
     const conversation = state.conversation;
-    if (!conversation || !isTelegramId(conversation.id)) return;
+    if (!conversation) return;
     const generation = state.generation;
     const seq = state.goalSeq;
     try {
@@ -4188,11 +4224,12 @@ function init() {
     el.conversationMenu.hidden = true;
     el.input.value = "";
     closeCommandList();
-    el.input.setAttribute("placeholder", "Erst ein Gespräch wählen oder anlegen");
+    updatePlaceholder();
     renderHeaderMenu();
     renderConversationList();
     renderMessages();
     setRunning(false);
+    autosize();
   }
 
   async function start() {
@@ -5122,7 +5159,7 @@ function init() {
       oldItems = attachmentsOf(fromId).filter(item => shared.itemKeys.includes(item.key) && !item.id && item.status !== "uploading");
       entries = oldItems.map(item => ({ file: item.file, name: item.name, kind: item.kind, preview: item.preview, duration: item.duration }));
     } else {
-      notes.push(shareRejectedText(shared.meta.rejected));
+      notes.push(shareRejectedText(shared.meta.rejected, state.telegramConfigured));
       entries = shared.files.map(file => ({ file }));
       // Ein Gespräch sendete beim Wechsel noch und blieb im anderen Fenster (Issue #229)
       if (state.draftsSendingElsewhere) notes.push(SHARE_TEXT.sendingElsewhere);
@@ -5162,9 +5199,9 @@ function init() {
       shared.release = null;
     }
     showAttachNote(notes.filter(Boolean).join(" "));
-    autosize();
     renderAttachments();
     updateControls();
+    autosize();
     renderShare();
   }
 
@@ -5444,7 +5481,7 @@ function init() {
     });
   }
 
-  // --- Aktivität der Telegram-Gespräche (Seitenleiste) ----------------------
+  // --- Aktivität der Gespräche (Seitenleiste) ----------------------
 
   function closeActivity() {
     if (state.activityTimer) clearTimeout(state.activityTimer);
@@ -5454,13 +5491,15 @@ function init() {
   }
 
   /**
-   * Neue Nachricht in einem Telegram-Gespräch: letzte Aktivität live setzen,
+   * Neue Antwort oder Meldung: letzte Aktivität live setzen,
    * ist es nicht offen, bekommt es den Neu-Punkt. Ein unbekanntes Topic
    * (neu angelegt) holt die Liste neu.
    */
   function applyActivity(id, lastActivity) {
-    if (!isTelegramId(id) || !Number.isFinite(parseTime(lastActivity))) return;
-    // Neue Nachricht in Telegram, auch eine Antwort: Fäden nachholen (Issue #293)
+    if (!LINK_ID_PATTERN.test(id) || !Number.isFinite(parseTime(lastActivity))) return;
+    const knownWeb = !isTelegramId(id) && state.conversations.find(c => c.id === id);
+    if (knownWeb && knownWeb.lastActivity && timeKey(knownWeb.lastActivity) >= timeKey(lastActivity)) return;
+    // Neue Antwort oder Meldung: Fäden nachholen (Issue #293)
     scheduleThreadsRefresh();
     void loadJobs();
     const open = !!state.conversation && state.conversation.id === id;
@@ -5474,6 +5513,15 @@ function init() {
       if (!dm.lastActivity || timeKey(dm.lastActivity) < timeKey(lastActivity)) {
         state.telegram.dm = Object.assign({}, dm, { lastActivity });
       }
+    } else if (!isTelegramId(id)) {
+      const entry = state.conversations.find(c => c.id === id);
+      if (!entry) { void refreshConversations(); return; }
+      if (!entry.lastActivity || timeKey(entry.lastActivity) < timeKey(lastActivity)) {
+        state.conversations = state.conversations.map(c => c.id === id
+          ? Object.assign({}, c, { lastActivity, updatedAt: timeKey(c.updatedAt) > timeKey(lastActivity) ? c.updatedAt : lastActivity })
+          : c).sort((a, b) => timeKey(b.updatedAt).localeCompare(timeKey(a.updatedAt)));
+      }
+      if (entry.title === DEFAULT_TITLE) void refreshConversations();
     } else {
       const topics = applyTopicActivity(state.telegram.topics, id, lastActivity);
       if (!topics) {
@@ -5684,8 +5732,8 @@ function init() {
     el.input.value = value;
     state.commandDismissed = value;
     closeCommandList();
-    autosize();
     updateControls();
+    autosize();
     el.input.focus();
     if (typeof el.input.setSelectionRange === "function") el.input.setSelectionRange(value.length, value.length);
   }
@@ -5773,7 +5821,7 @@ function init() {
     for (const entry of entries) {
       const file = entry.file;
       const kind = entry.kind || attachmentKind(file);
-      const problem = attachmentProblem(file, kind);
+      const problem = attachmentProblem(file, kind, state.telegramConfigured);
       if (problem) {
         problems.push(problem);
         continue;
@@ -6033,8 +6081,8 @@ function init() {
     const added = addAttachments([{ file, name: "bild." + IMAGE_EXTENSIONS[result.mime], kind: "image", preview }]);
     if (!added) return false;
     el.input.value = rest;
-    autosize();
     updateControls();
+    autosize();
     updateCommandList();
     return true;
   }
@@ -6072,6 +6120,7 @@ function init() {
         } else {
           item.status = "error";
           item.error = (data && typeof data.error === "string" && data.error) || "Hochladen fehlgeschlagen (Fehler " + status + ").";
+          if (status === 415) item.error = attachmentTypeError(item.error, state.telegramConfigured);
           failed = true;
         }
       } catch {
@@ -6683,6 +6732,7 @@ function init() {
     if (state.conversation && state.conversation.id === id) {
       if (el.input.value === text) el.input.value = "";
       if (!el.input.value) state.drafts.delete(id);
+      updateControls();
       autosize();
     } else if (state.drafts.get(id) === text) {
       state.drafts.delete(id);
@@ -7021,8 +7071,12 @@ function init() {
       question.className = "actions-question";
       question.textContent = "Gespräch löschen?";
       panel.appendChild(question);
+      panel.className += " delete-confirm";
+      deletionHints(panel, false);
       add(busy ? "Wird gelöscht …" : "Löschen", "delete-yes", () => void deleteConversation(conversation.id), true);
+      if (state.storeBackend === "supabase") add("Samt Verlauf im Gedächtnis löschen", "delete-history", () => void deleteConversation(conversation.id, true), true);
       add("Abbrechen", "delete-no", () => closeMenu(true));
+      panelError(panel);
     } else {
       panel.setAttribute("aria-label", "Optionen für " + conversationTitle(conversation));
       add("Umbenennen", "rename", () => {
@@ -7036,6 +7090,21 @@ function init() {
       });
     }
     return panel;
+  }
+
+  /** Bei beiden Löschwegen steht ausdrücklich dabei, was erhalten bleibt. */
+  function deletionHints(panel, topic) {
+    const hint = document.createElement("p");
+    hint.className = "actions-hint";
+    const local = topic ? "Alle Nachrichten darin verschwinden aus Telegram." : "Der lokale Verlauf, Anhänge und die Session werden gelöscht.";
+    hint.textContent = local + (state.storeBackend === "supabase"
+      ? " Bei „Löschen“ gilt: Der Verlauf im Gedächtnis von " + brandName() + " bleibt. „Samt Verlauf im Gedächtnis löschen“ entfernt zusätzlich den Nachrichtenverlauf samt Suchvektoren."
+      : "");
+    panel.appendChild(hint);
+    const remains = document.createElement("p");
+    remains.className = "actions-hint";
+    remains.textContent = "Erhalten bleiben Fakten und Ziele, Wissenseinträge, gespeicherte Bilder, offene Fäden, Rückfragen, Dateien von Meldungen und Job-Logs.";
+    panel.appendChild(remains);
   }
 
   /** Meldung im offenen Menü (Serverfehler), als Text in der Fehlerfarbe */
@@ -7071,8 +7140,8 @@ function init() {
     const allowed = !!rights && rights.status === "ok" && rights.group === true && rights.deleteMessages === true;
     const del = add("Löschen …", "delete", () => {
       if (!allowed) return;
-      // Fokus ins Namensfeld der Rückfrage
-      state.menu = Object.assign({}, state.menu, { confirm: true, typed: "", error: null, focus: place + ":confirm-name:" + topic.id });
+      // Fokus auf Abbrechen: ein zweites Enter löscht nichts
+      state.menu = Object.assign({}, state.menu, { confirm: true, typed: "", error: null, focus: place + ":delete-no:" + topic.id });
       renderMenus();
     });
     if (!allowed) {
@@ -7115,10 +7184,7 @@ function init() {
     question.className = "actions-question";
     question.textContent = "Topic ‚" + name + "' in Telegram endgültig löschen?";
     panel.appendChild(question);
-    const text = document.createElement("p");
-    text.className = "actions-hint";
-    text.textContent = "Alle Nachrichten darin verschwinden aus Telegram. Der Verlauf im Gedächtnis von " + brandName() + " bleibt.";
-    panel.appendChild(text);
+    deletionHints(panel, true);
     const inputId = place + "-confirm-name-" + topic.id;
     const label = document.createElement("label");
     label.className = "confirm-label";
@@ -7140,12 +7206,22 @@ function init() {
     confirm.className = "danger-button";
     confirm.setAttribute("type", "button");
     confirm.setAttribute("data-focus-key", place + ":delete-yes:" + topic.id);
-    confirm.textContent = busy ? "Wird gelöscht …" : "Endgültig löschen";
+    confirm.textContent = busy ? "Wird gelöscht …" : "Löschen";
     confirm.disabled = busy || !matches();
     confirm.addEventListener("click", () => {
       if (matches()) void deleteTopic(topic.id, input.value);
     });
+    const withHistory = state.storeBackend === "supabase" ? document.createElement("button") : null;
+    if (withHistory) {
+      withHistory.className = "danger-button";
+      withHistory.setAttribute("type", "button");
+      withHistory.setAttribute("data-focus-key", place + ":delete-history:" + topic.id);
+      withHistory.textContent = "Samt Verlauf im Gedächtnis löschen";
+      withHistory.disabled = busy || !matches();
+      withHistory.addEventListener("click", () => { if (matches() && !busy) void deleteTopic(topic.id, input.value, true); });
+    }
     input.addEventListener("input", () => {
+      if (withHistory) withHistory.disabled = busy || !matches();
       // Ohne Neuzeichnen: Fokus und Cursor bleiben im Feld
       if (state.menu) state.menu.typed = input.value;
       confirm.disabled = busy || !matches();
@@ -7156,6 +7232,7 @@ function init() {
       if (matches() && !busy) void deleteTopic(topic.id, input.value);
     });
     panel.appendChild(confirm);
+    if (withHistory) panel.appendChild(withHistory);
     add("Abbrechen", "delete-no", () => closeMenu(true));
     panelError(panel);
   }
@@ -7347,14 +7424,14 @@ function init() {
    * deleted: true (auch mit cleanup „unvollständig") heißt gelöscht; 404
    * nach Abgleich ebenso. Alles andere: Meldung des Servers in der Rückfrage.
    */
-  async function deleteTopic(id, confirmName) {
+  async function deleteTopic(id, confirmName, deleteHistory) {
     if (state.deleting || state.closing) return;
     state.deleting = id;
     if (state.menu) state.menu.error = null;
     renderMenus();
     let error = null;
     try {
-      const { status, data } = await api("DELETE", "/api/conversations/" + id, { confirm: confirmName });
+      const { status, data } = await api("DELETE", "/api/conversations/" + id, Object.assign({ confirm: confirmName }, deleteHistory ? { deleteHistory: true } : {}));
       if ((status === 200 && data && data.deleted === true) || (status === 404 && (await confirmGone(id)))) {
         state.deleting = null;
         state.menu = null;
@@ -7414,22 +7491,23 @@ function init() {
   }
 
   /** DELETE; läuft gerade eine Antwort, lehnt der Server mit 409 ab. */
-  async function deleteConversation(id) {
+  async function deleteConversation(id, deleteHistory) {
     if (state.deleting) return;
     state.deleting = id;
     renderMenus();
     try {
-      const { status, data } = await api("DELETE", "/api/conversations/" + id);
+      const { status, data } = await api("DELETE", "/api/conversations/" + id, deleteHistory ? { deleteHistory: true } : undefined);
       if (status === 200 || status === 404) {
         state.deleting = null;
         state.menu = null;
         await conversationGone(id);
         return;
       }
-      state.menu = null;
+      if (state.menu && state.menu.id === id) state.menu.error = (data && data.error) || "Löschen fehlgeschlagen.";
       if (status === 409) addLocalError("Solange " + brandName() + " antwortet, lässt sich das Gespräch nicht löschen. Erst stoppen oder die Antwort abwarten.");
       else addLocalError((data && data.error) || "Löschen fehlgeschlagen (Fehler " + status + ").");
     } catch {
+      if (state.menu && state.menu.id === id) state.menu.error = "Server nicht erreichbar, Gespräch nicht gelöscht.";
       if (!state.leaving) addLocalError("Server nicht erreichbar, Gespräch nicht gelöscht.");
     } finally {
       state.deleting = null;
@@ -7496,6 +7574,8 @@ function init() {
     state.messages = [];
     el.input.value = "";
     closeCommandList();
+    updateControls();
+    autosize();
     // Lokale Reihenfolge kann veraltet sein (Antworten verschieben die
     // Aktivität auf dem Server): Liste vor der Auswahl abgleichen
     await refreshConversations();
@@ -7531,6 +7611,8 @@ function init() {
   const settingsView = typeof createSettingsView === "function"
     ? createSettingsView({
       api,
+      goToLogin,
+      logout,
       agentLabel,
       setTimeout,
       clearTimeout,
@@ -8042,8 +8124,8 @@ function init() {
     void send();
   });
   el.input.addEventListener("input", () => {
-    autosize();
     updateControls();
+    autosize();
     updateCommandList();
   });
   el.input.addEventListener("focus", () => updateCommandList());
@@ -8240,7 +8322,6 @@ function init() {
     renderConversationList();
   });
   el.loadOlder.addEventListener("click", () => void loadOlder());
-  el.logout.addEventListener("click", () => void logout());
   if (settingsView) {
     el.openSettings.addEventListener("click", () => openSettings());
     el.settingsBack.addEventListener("click", () => closeSettings());
@@ -8362,15 +8443,23 @@ function init() {
   el.log.addEventListener("scroll", () => {
     state.pinnedBottom = nearBottom();
   });
+  const onViewportResize = viewportSettler(applyViewport);
   if (window.visualViewport && typeof window.visualViewport.addEventListener === "function") {
-    window.visualViewport.addEventListener("resize", applyViewport);
+    window.visualViewport.addEventListener("resize", onViewportResize);
     window.visualViewport.addEventListener("scroll", applyViewport);
   }
-  window.addEventListener("resize", applyViewport);
+  window.addEventListener("resize", onViewportResize);
+  if (drawerMedia && typeof drawerMedia.addEventListener === "function") {
+    drawerMedia.addEventListener("change", () => {
+      updateControls();
+      updatePlaceholder();
+      autosize();
+    });
+  }
   applyViewport();
-  initThemeSwitch(window.WebTheme);
-  autosize();
   updateControls();
+  if (drawerMedia?.matches) updatePlaceholder();
+  autosize();
   // Sprechmodus (Issue #250): welche Modi bereit sind
   void loadVoice();
   // Vor start(): das erste applyMode setzt den gesicherten Entwurf ein

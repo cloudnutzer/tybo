@@ -259,12 +259,19 @@ und, weil ein Zeitplan genannt ist, eine Plist mit Label `ai.tybo.<name>`,
 die den Wrapper nutzt und die Regel unten einhält. Ohne Zeitplan entsteht
 nur das Skript; den Zeitplan kannst du später per Nachricht nachrüsten.
 
-Von Hand gehst du so vor:
+Soll nur das Morgenbriefing zusätzliche Daten bekommen, ergänze eine
+[eigene Quelle](erweiterungen.md#datenquellen) unter `src/lib/sources/`
+(Vorlage `src/lib/sources/example.ts`); eine eigene Routine passt zu einem
+eigenständigen Ablauf mit eigenem Zeitplan und eigener Meldung.
+
+Von Hand unter macOS gehst du so vor:
 
 1. Das Skript schreiben, etwa `src/preise-holen.ts`, und die Regel „keine
    alten Daten" einbauen (Beispiel unten).
 2. Einmal von Hand im Projektordner testen: `bun run src/preise-holen.ts`,
-   danach `echo $?` (0 heißt Erfolg).
+   danach `echo $?` (0 heißt Erfolg). Bei frischen Daten sendet das Beispiel
+   dabei eine echte Meldung in den Direktchat, sichtbar auch in der WebUI;
+   ohne Telegram nur dort.
 3. Die Plist nach dem Muster unten als
    `~/Library/LaunchAgents/ai.tybo.preise-holen.plist` speichern.
 4. Laden: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.tybo.preise-holen.plist`.
@@ -274,6 +281,15 @@ Von Hand gehst du so vor:
 Ein anderes Label als `ai.tybo.*` geht auch, dann muss es in
 `config/routines.json` stehen, sonst lässt der Wrapper den Lauf nicht zu
 (Exit 2).
+
+**Deinstallation:** Unter macOS entfernt `tybo deinstallieren` die
+`ai.tybo.*.plist` aus `~/Library/LaunchAgents`, auch von Hand angelegte,
+sofern sie nicht durch einen Eintrag in `config/routines.json` geschützt
+sind. Skripte und Logs bleiben. Soll deine Routine unabhängig von den
+tybo-Diensten bleiben, nutze ein anderes Label und trage es wie oben in
+`config/routines.json` ein. Unter Linux mit systemd entfernt der Befehl nur
+den Bot und die Dienste samt Timern aus dem Dienstkatalog, soweit nicht
+geschützt; ein eigener `tybo-preise-holen.timer` samt `.service` bleibt.
 
 ### Regel „keine alten Daten"
 
@@ -317,12 +333,31 @@ if (ageHours > MAX_AGE_HOURS) {
 }
 
 // Ab hier die eigentliche Arbeit, nur mit frischen Daten
-console.log(`Fertig mit ${SOURCE} (${Math.round(ageHours)} Stunden alt).`);
+const text = `Fertig mit ${SOURCE} (${Math.round(ageHours)} Stunden alt).`;
+const notify = Bun.spawn([process.execPath, "run", "notify", "--source", "preise", `--text=${text}`], {
+  stdin: "ignore", stdout: "ignore", stderr: "ignore",
+});
+if (await notify.exited !== 0) {
+  console.error("Erfolgsmeldung konnte nicht gesendet werden.");
+  process.exit(1);
+}
+console.log(text);
 ```
 
 Fehlt die Datei, steht in der Meldung „Quelldaten fehlen: data/preise.json
 gibt es nicht."; ist sie zu alt, „Quelldaten veraltet: …". Beides endet mit
-Exit-Code 1, eine frische Datei mit 0.
+Exit-Code 1; bei frischen Daten endet das Beispiel erst nach erfolgreichem
+Versand mit 0. Scheitert `notify`, schreibt es eine Fehlerzeile auf stderr
+und endet ebenfalls mit 1. Fehler meldet nur der Wrapper, damit keine
+doppelten Meldungen entstehen.
+
+`bun run notify` nutzt die Outbox statt eines direkten `curl` an die
+Bot-Schnittstelle: Die Meldung erscheint auch in der WebUI, ohne Telegram
+nur dort, und das Skript braucht kein Bot-Token. `process.execPath` nimmt
+denselben Bun wie das laufende Skript, unabhängig vom Suchpfad von launchd.
+`--source preise` nennt den Absender; `--text=${text}` übergibt den ganzen
+Text auch dann sicher als einen Wert, wenn er mit `--` beginnt. Ohne
+`--plain` formatiert `notify` den Text als Markdown.
 
 ### Plist-Muster
 
@@ -403,13 +438,114 @@ Worauf es ankommt:
   (`launchctl bootout gui/$(id -u)/ai.tybo.preise-holen`, dann wieder
   `bootstrap` wie oben); `plutil -lint <datei>` prüft die Datei vorher.
 
+### Zeitplan
+
+Das vollständige Plist-Muster läuft täglich um 07:00. Für **werktags 07:30**
+(Montag bis Freitag) ersetze dort nur `StartCalendarInterval` samt seinem
+`<dict>` durch diesen Ausschnitt mit fünf Einträgen:
+
+```xml
+<key>StartCalendarInterval</key>
+<array>
+    <dict>
+        <key>Weekday</key><integer>1</integer>
+        <key>Hour</key><integer>7</integer>
+        <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+        <key>Weekday</key><integer>2</integer>
+        <key>Hour</key><integer>7</integer>
+        <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+        <key>Weekday</key><integer>3</integer>
+        <key>Hour</key><integer>7</integer>
+        <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+        <key>Weekday</key><integer>4</integer>
+        <key>Hour</key><integer>7</integer>
+        <key>Minute</key><integer>30</integer>
+    </dict>
+    <dict>
+        <key>Weekday</key><integer>5</integer>
+        <key>Hour</key><integer>7</integer>
+        <key>Minute</key><integer>30</integer>
+    </dict>
+</array>
+```
+
+Bei launchd ist `Weekday` 1 Montag, 5 Freitag, 0 und 7 sind Sonntag.
+launchd rechnet in der Zeitzone des Systems.
+
+Unter Linux findet die Übersicht systemd-Timer und -Dienste nur als
+`tybo-<name>.timer` und `tybo-<name>.service` in `~/.config/systemd/user`;
+für den Verlauf muss `ExecStart` im Dienst den Wrapper
+`src/routine-run.ts --id ai.tybo.<name> -- <befehl>` aufrufen, mit Bun als
+absolutem Pfad und dem Projektordner als `WorkingDirectory` wie im
+Plist-Muster. Im Abschnitt `[Timer]` von `tybo-preise-holen.timer` steht
+das Gegenstück mit fünf `OnCalendar`-Zeilen; `Persistent=true` holt
+verpasste Kalender-Termine beim nächsten Aktivieren des Timers nach:
+
+```ini
+[Timer]
+OnCalendar=Mon *-*-* 07:30:00
+OnCalendar=Tue *-*-* 07:30:00
+OnCalendar=Wed *-*-* 07:30:00
+OnCalendar=Thu *-*-* 07:30:00
+OnCalendar=Fri *-*-* 07:30:00
+Persistent=true
+```
+
+Beide Fassungen zeigt die Routinen-Übersicht als „werktags 07:30“.
+Der Timer ohne angehängte Zeitzone rechnet ebenfalls in der Zeitzone des
+Systems. Von `tybo dienste` erzeugte Timer hängen dagegen `USER_TIMEZONE`
+an; bei einem eigenen Timer kannst du entsprechend an jede
+`OnCalendar`-Zeile dieselbe Zone anhängen, etwa `Europe/Berlin`.
+
 Fehlersuche: `docs/troubleshooting.md`, Abschnitte „Routine meldet Fehler"
 und „Routine fehlt in der Übersicht".
 
+## Datenbank-Sicherung
+
+`tybo dienste datenbank-sicherung` richtet die freiwillige Sicherung ein,
+**samstags 04:15**. Sie wird bei `tybo dienste all` ausgelassen. Auf dem Mac
+heißt sie `ai.tybo.datenbank-sicherung`; unter Linux nutzt sie einen
+systemd-Timer, ohne systemd cron. Wie bei den anderen Routinen gilt auf dem
+Mac und unter cron die Systemzeitzone, beim systemd-Timer `USER_TIMEZONE`.
+Es gibt keinen Sofortlauf beim Einrichten.
+
+Die Routine ruft denselben Ablauf wie `tybo datenbank sichern` auf und liest
+`config/sicherung.json` bei jedem Lauf frisch: Ziel standardmäßig
+`data/backups`, vollständige Sicherungen 14 Tage, unvollständige 7 Tage.
+Ein Ort außerhalb von `data/` vermeidet, dass Bilderkopien bald die
+Nachtcheck-Warnung ab 2 GiB auslösen. Der aktuelle und der jüngste
+vollständige Stand bleiben immer. Lokale Dumps, Cloud und eigener Server
+verwenden dieselben Einstellungen. [Umfang und Anleitung](einrichtung.md#sicherung-und-export).
+
+Erfolg meldet `notify` über die Outbox in Telegram und WebUI mit Absender
+`datenbank-sicherung`. Die Meldung erinnert daran, die `.env` getrennt zu
+sichern. Scheitert Supabase oder ein anderer nötiger Schritt, endet die
+Routine mit Exit 1 und einer Fehlerzeile auf stderr. Dann meldet allein der
+Wrapper den Fehler, nach seiner Regel einmal je Fehlerserie. Ein alter
+Zwischenstand wird nie als frische Sicherung ausgegeben. Die Routine beginnt
+jede Woche einen neuen Ordner, ein abgebrochener REST-Export lässt sich von
+Hand mit `--fortsetzen` weiterführen.
+
+Der Verlauf steht unter Einstellungen → Routinen oder
+`/routinen datenbank-sicherung`. Nach der Einrichtung lassen sich die
+vorhandenen Knöpfe zum Pausieren, Fortsetzen und „Jetzt testen“ nutzen,
+soweit das Betriebssystem sie unterstützt. Protokolle:
+`logs/datenbank-sicherung.log` und `logs/datenbank-sicherung.error.log`.
+Die Installation selbst und ein manueller Sicherungslauf benötigen keine
+Verbindung zu Telegram; ohne Telegram erscheint die Erfolgsmeldung in der
+WebUI.
+
 ## Wartung
 
-`tybo wartung` räumt Posten weg, die sich gefahrlos neu erzeugen lassen,
-und meldet, wie viel Platz frei wurde. Als Routine läuft sie einmal die
+`tybo wartung` räumt Test-Simulatoren, Caches, Logs und alte Ablagen auf;
+Verlauf und Uploads nur nach ausdrücklicher Einstellung. Sie meldet einmal,
+was entfernt wurde und wie viel Platz frei wurde. Als Routine läuft sie einmal die
 Woche, sonntags um 03:15, eingerichtet mit `tybo dienste wartung` (unter
 macOS `ai.tybo.wartung`, unter Linux der Timer `tybo-wartung.timer` bzw.
 eine cron-Zeile). `tybo dienste` ohne Angabe richtet sie nicht ein.
@@ -423,8 +559,22 @@ Die Posten stehen fest im Code (`src/lib/maintenance/items.ts`):
 | Simulator-Laufzeiten ohne Gerät (macOS) | nur gemeldet; gelöscht nur mit `"runtimesLoeschen": true` |
 | Caches | Inhalt der Download- und Build-Caches von Homebrew (nur `downloads`), go-build, pip, node-gyp, npm und bun |
 | Logs | Dateien `*.log` direkt unter `logs/`, die größer als `abMb` sind |
+| Outbox | `data/outbox/<ID>/` nach 90 Tagen, gemessen an der Änderungszeit des Ordners |
+| Beendete Jobs | `data/jobs/<ID>/` nach 90 Tagen ab `endedAt`, nur vollständig beendet, unter `status.lock` |
+| Uploads | Arbeitskopien in `uploads/` und gesendete Anhänge in `data/uploads/`, nur mit gewählter Verlauf-Frist |
+| Nachrichten | Ältere `messages` samt Abschnitten, Vektoren und Warteschlange, nur mit gewählter Verlauf-Frist |
+| Erledigte Aufgaben | Einmalige `scheduled_tasks` in `done`, `failed` oder `cancelled` nach `updated_at`; ohne Datenbank derselbe Ablauf im lokalen Erinnerungsspeicher |
 
-Nie angefasst werden `~/Downloads`, Projektordner, `tmp/` im Projekt, der
+Die neue Einstellung **Verlauf behalten** steht unter Einstellungen →
+Routinen und in `config/settings.json` (`retention.history`), nicht in
+`config/wartung.json`. Standard ist unbegrenzt, wählbar sind auch 365 und
+90 Tage. Fakten und Ziele bleiben. **Outbox und vollständig beendete Jobs
+älter als 90 Tage werden schon beim ersten echten Lauf ohne Rückfrage
+entfernt**, auch bei unbegrenztem Verlauf. Vorher `tybo wartung --dry-run`
+nutzen. Alle Fristen, Bedingungen und Ausnahmen:
+[Was liegt wo, wie lange](aufbewahrung.md).
+
+Nie angefasst werden `~/Downloads`, übrige Projektdateien, `data/web/`, `tmp/` im Projekt, der
 Homebrew-Cellar (alte Versionen bleiben für ein Zurückwechseln), Ollama-
 und Sprachmodelle, `~/Library/Caches` bzw. `~/.cache` als Ganzes und alles,
 was nicht in der Tabelle steht.
@@ -454,7 +604,7 @@ Vorsicht ist eingebaut:
 - **Nur einmal zugleich:** Eine Sperre (`data/wartung.lock`) verhindert, dass
   die geplante und eine Wartung von Hand gleichzeitig laufen.
 
-`tybo wartung --dry-run` zeigt jeden Posten mit Größe und sagt, was gelöscht
+`tybo wartung --dry-run` zeigt jeden Posten mit Anzahl, bei Dateien mit Größe, und sagt, was gelöscht
 würde. Der Probelauf löscht nichts, kürzt keine Logs, sendet nichts und
 lässt `data/wartung.json` unverändert.
 
@@ -466,7 +616,7 @@ Dateisystem Platz verzögert freigibt. Das Ergebnis steht danach in
 `data/wartung.json` (letzter Lauf mit Zeit, Status, freiem Platz, je Posten
 Anzahl, Größe, Hinweisen und Fehlern, dazu ob die Meldung rausging).
 
-### Im Nachtcheck: „Plattenplatz“ und „Wartung“
+### Im Nachtcheck: „Plattenplatz“, „Datenablagen“ und „Wartung“
 
 Die Zeile „Plattenplatz“ warnt (⚠️) unter 15 % oder unter 25 GB freiem Platz
 und meldet einen Fehler (❌) unter 5 % oder unter 10 GB, je nachdem, was
@@ -474,6 +624,12 @@ zuerst greift. Verglichen wird der genaue Anteil, nicht die gerundete
 Anzeige; ist die Größe der Platte unbekannt, zählen nur die GB-Grenzen. Der
 Hinweis nennt `tybo wartung --dry-run`, das zeigt, was sofort ginge, mit der
 Summe.
+
+„Datenablagen“ zählt den lokalen Platz von `data/`, `logs/` und `uploads/`,
+einzeln und zusammen. Ab 2 GB zusammen (2 GiB, 2 × 1024³ Bytes) erscheint
+eine Warnung. Die Messung folgt keinen Verknüpfungen und warnt auch bei
+einem unlesbaren oder verweigerten Ordner; externe Datenbank und Storage
+sind nicht Teil dieser Summe.
 
 Die Zeile „Wartung“ liest `data/wartung.json` und fragt den Dienst ab (unter
 macOS launchd, unter Linux systemd-Timer oder cron), startet aber nichts:
@@ -488,6 +644,8 @@ macOS launchd, unter Linux systemd-Timer oder cron), startet aber nichts:
 | letzter Lauf älter als 8 Tage | ⚠️ |
 | Dienst liegt da, ist aber abgeschaltet oder nicht geladen | ⚠️, einschalten mit `tybo dienste wartung` |
 | Dienst nicht feststellbar | ⚠️ |
+| Verlauf-Frist gesetzt, Wartung nicht aktiv bestätigt | ⚠️, die Frist wird ohne Wartung nicht angewendet |
+| Aufbewahrungseinstellung ungültig oder unlesbar | ⚠️, Verlauf und Uploads bleiben |
 
 Die abgeräumte Menge ist die Summe der Posten, nicht der Unterschied beim
 freien Platz.

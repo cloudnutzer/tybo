@@ -79,9 +79,9 @@ describe("probeSchema", () => {
   });
 
   test("mehrere fehlende Dateien, auch Funktionen, in der Reihenfolge von SCHEMA_FILES", async () => {
-    const gone: SchemaFileName[] = ["db/migrations/20261031_memory_facts_search.sql", "db/migrations/20261031_memory_archive.sql", "db/migrations/20261015_message_chunks.sql"];
+    const gone: SchemaFileName[] = ["db/migrations/20261122_fact_similarities.sql", "db/migrations/20261125_message_search_scope.sql", "db/migrations/20261119_message_identity.sql", "db/migrations/20261031_memory_facts_search.sql", "db/migrations/20261031_memory_archive.sql", "db/migrations/20261015_message_chunks.sql"];
     const result = await probeSchema({ url: URL, key: KEY, fetch: fakeFetch(fakeDb(gone)) });
-    expect(result.state === "missing" && result.missing).toEqual(["db/migrations/20261015_message_chunks.sql", "db/migrations/20261031_memory_archive.sql", "db/migrations/20261031_memory_facts_search.sql"]);
+    expect(result.state === "missing" && result.missing).toEqual(["db/migrations/20261015_message_chunks.sql", "db/migrations/20261031_memory_archive.sql", "db/migrations/20261031_memory_facts_search.sql", "db/migrations/20261119_message_identity.sql", "db/migrations/20261122_fact_similarities.sql", "db/migrations/20261125_message_search_scope.sql"]);
   });
 
   test("Funktion vorhanden, aber ohne EXECUTE-Recht (fehlt im Verzeichnis): nicht prüfbar, keine fehlende Migration", async () => {
@@ -205,7 +205,7 @@ describe("probeSchema", () => {
     expect(result.state).toBe("missing");
     if (result.state !== "missing") return;
     expect(result.missing).toEqual(["db/migrations/20261018_scheduled_tasks_lease.sql"]);
-    expect(result.unchecked.map(u => u.file).sort()).toEqual(["db/migrations/20261015_message_chunks.sql", "db/migrations/20261017_knowledge_context.sql", "db/migrations/20261031_memory_facts_search.sql"]);
+    expect(result.unchecked.map(u => u.file).sort()).toEqual(["db/migrations/20261015_message_chunks.sql", "db/migrations/20261017_knowledge_context.sql", "db/migrations/20261031_memory_facts_search.sql", "db/migrations/20261119_message_identity.sql", "db/migrations/20261122_fact_similarities.sql", "db/migrations/20261125_message_search_scope.sql"]);
   });
 
   test("JWT-Schlüssel gehen in beide Köpfe (supabaseHeaders)", async () => {

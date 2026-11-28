@@ -10,6 +10,8 @@
 
 import { firstTextSnippet, MAX_RUN_STEPS, type RunStep } from "./claude";
 import { CLAUDE_NOT_INSTALLED_NOTICE } from "./claude/start-failure";
+import { CLAUDE_NOT_LOGGED_IN } from "./engines/check";
+import { CLAUDE_API_KEY_MISSING } from "./engines/claude-auth";
 import { getEngine, forgetEngineCheck, DEFAULT_ENGINE, type EngineErrorKind, type EngineId, type EngineRequest, type EngineResult } from "./engines";
 import {
   resolveEngine,
@@ -30,9 +32,12 @@ import { maskSecrets, projectSecretsOrThrow, type SecretValue } from "./jobs/mas
 import { currentExecution, isAbortError } from "./execution-context";
 import { currentJobChain, withJobChain } from "./jobs/chain-context";
 import { sanitizeModelOutput } from "./telegram";
+import { observeConversation } from "./conversation-origin";
+import { classifyTurnTools } from "./turn-tools";
 import { fallbackReplyText, runFallbackChain, type FallbackResult } from "./fallback/chain";
 import { buildPromptContext, buildResumePrompt, type PromptChannel, type PromptHandover } from "./prompt-builder";
 import { storeOr } from "./store";
+import { finishSupabaseTurnBudget, withSupabaseTurnBudget } from "./supabase-request";
 import { sessionKeyFor } from "./store/message-rules";
 import type { LogLevel } from "./store/types";
 import {
@@ -51,6 +56,7 @@ import {
   type HandoverReason,
 } from "./session-manager";
 import { shouldDistill, distillSession } from "./session-distill";
+import { userRefutedHelpPath } from "./session-refuted-path";
 import { getAgentConfigOrGeneral } from "../agents";
 import { takeCallRecap } from "./call-recap";
 import { getSettings, engineAuto } from "./settings";
@@ -62,7 +68,7 @@ import { scheduleClaudeUsageAfterChat } from "./engines/claude-usage";
 import { bookRunOutcome } from "./spend/credit";
 import type { TurnTools } from "./turn-tools";
 import { stallPhaseLogText, stallPhaseUserText, type StallPhase } from "./stream-phase";
-import { engineTimeoutLogLine, TIMEOUT_NO_FALLBACK } from "./log-lines";
+import { claudeFailureLogLine, engineTimeoutLogLine, TIMEOUT_NO_FALLBACK } from "./log-lines";
 import { renderQuestionTags, scanForQuestion, type FoundQuestion } from "./turn-questions";
 import type { AskOffer, AskOfferOutcome, TypedAnswer } from "./ask-choices";
 import type { ChoiceConversation } from "./choices";
@@ -233,7 +239,7 @@ export function formatTimeoutReport(i: TimeoutReportInput): string {
 }
 
 export const FALLBACK_FAILED_REPLY =
-  "I'm having trouble processing right now. Please try again in a moment.";
+  "Der Hauptmotor und die Ersatzmodelle konnten nicht antworten. Prüfe den Motor in der WebUI unter Einstellungen, Status, mit /motor oder im Terminal mit tybo pruefen.";
 
 export interface TurnProgress {
   kind: "tool" | "snippet";
@@ -398,6 +404,8 @@ export interface TurnOptions {
   /** --zurueck-Kette dieses Turns, an alle Subprozess-Motoren weitergereicht. */
   jobChain?: number;
   userMessage: string;
+  /** metadata.msgId der bereits gespeicherten Eingabe, nur aus dem formatierten Verlauf entfernen. */
+  currentMessageId?: string;
   chatId: string;
   agentName: string;
   topicId?: number;
@@ -458,6 +466,8 @@ export interface TurnOptions {
    * Abbruch. undefined heißt unbekannt (Fallback-Modell, CLI ohne Angaben).
    */
   onTools?(tools: TurnTools | undefined): void;
+  /** Fremde Eingabe (Upload oder Job-Bericht) schon vor dem Modellaufruf. */
+  foreignInput?: string;
   /**
    * Rückfrage des Modells (Issue #336, turn-questions.ts): bekommt sie, wenn
    * der Motor selbst geantwortet hat und die Antwort mit einer Rückfrage
@@ -501,14 +511,19 @@ export async function prepareClaudeCall(
   engine: EngineId = DEFAULT_ENGINE,
   channel?: PromptChannel, // Kanal der Antwort (Issue #358); fehlt er, gelten die Telegram-Regeln
   handoverReason: (session: BotSession) => HandoverReason = () => "changed",
+  currentMessageId?: string,
 ): Promise<{
   sessionKey: string;
   resumeId?: string;
   fullPrompt: string;
+  apiSystem?: string;
+  apiPrompt?: string;
   fallbackContext: string;
   memoryWatermark: number;
   /** Fakten, die die Session mit diesem Prompt kennt; verbucht erst nach einem gelungenen Lauf */
   shownFactIds?: string[];
+  /** Wissenseinträge, die die Session mit diesem Prompt kennt. */
+  shownKnowledgeIds?: string[];
   expiredSession?: BotSession;
   resumedSession?: BotSession;
   handover?: SessionHandover;
@@ -527,14 +542,20 @@ export async function prepareClaudeCall(
     // Fallback context stays empty here on purpose: if the resume call fails
     // we retry with a fresh full prompt first, which fills it properly.
     let shownFactIds = session.shownFactIds;
+    let shownKnowledgeIds = session.shownKnowledgeIds;
     const fullPrompt = await d.buildResumePrompt({
       userMessage,
       chatId,
       sinceMs: session.memoryWatermark ?? session.startedAt,
+      topicId,
       ...(channel ? { channel } : {}),
       shownFactIds: shownFactIds ?? [],
       onFactsShown: (ids) => {
         shownFactIds = ids;
+      },
+      shownKnowledgeIds: shownKnowledgeIds ?? [],
+      onKnowledgeShown: (ids) => {
+        shownKnowledgeIds = ids;
       },
     });
     return {
@@ -545,6 +566,7 @@ export async function prepareClaudeCall(
       fallbackContext: "",
       memoryWatermark,
       ...(shownFactIds ? { shownFactIds } : {}),
+      ...(shownKnowledgeIds ? { shownKnowledgeIds } : {}),
     };
   }
 
@@ -566,8 +588,9 @@ export async function prepareClaudeCall(
     }
   }
 
-  const { fullPrompt, fallbackContext, shownFactIds } = await d.buildPromptContext({
+  const { fullPrompt, apiSystem, apiPrompt, fallbackContext, shownFactIds, shownKnowledgeIds } = await d.buildPromptContext({
     userMessage,
+    ...(currentMessageId ? { currentMessageId } : {}),
     chatId,
     agentName,
     ...(engine === "codex" ? { engine } : {}),
@@ -575,8 +598,8 @@ export async function prepareClaudeCall(
     ...(channel ? { channel } : {}),
     ...(handover ? { handover: promptHandover(handover) } : {}),
   });
-  return { sessionKey, resumeId: undefined, fullPrompt, fallbackContext, memoryWatermark,
-    expiredSession, handover, ...(shownFactIds ? { shownFactIds } : {}) };
+  return { sessionKey, resumeId: undefined, fullPrompt, apiSystem, apiPrompt, fallbackContext, memoryWatermark,
+    expiredSession, handover, ...(shownFactIds ? { shownFactIds } : {}), ...(shownKnowledgeIds ? { shownKnowledgeIds } : {}) };
 }
 
 function sessionHandover(session: BotSession, reason: HandoverReason): SessionHandover {
@@ -598,6 +621,9 @@ function promptHandover(note: SessionHandover): PromptHandover {
  * zurückgesetzt, bleibt die alte Session verworfen (Issue #189).
  * shownFactIds: Fakten, die die Session nach diesem Lauf kennt (Issue #523). Sie
  * gelten erst hier als gezeigt, ein gescheiterter Lauf verbucht also nichts.
+ * shownKnowledgeIds: Wissen aus dem ausgeführten Prompt (Issue #822), bei
+ * Zeitlimit bleibt nur der schon gespeicherte Stand derselben Session.
+ * refutedPathSeen: aus eigenem Nutzertext, nie aus einer Knopf-Antwort.
  */
 export async function finalizeClaudeSession(
   sessionKey: string,
@@ -607,7 +633,9 @@ export async function finalizeClaudeSession(
   model?: string,
   deps?: Partial<ChatTurnDeps>,
   epoch?: number,
-  shownFactIds?: string[]
+  shownFactIds?: string[],
+  shownKnowledgeIds?: string[],
+  refutedPathSeen?: boolean
 ): Promise<boolean> {
   const d = resolveDeps(deps);
   if (!d.isSessionModeEnabled()) return false;
@@ -630,7 +658,10 @@ export async function finalizeClaudeSession(
     resolvedModel = stored.model;
   }
   if (epoch !== undefined && d.sessionEpoch(sessionKey) !== epoch) return false;
-  return await d.recordSessionTurn(sessionKey, agentName, resolvedModel, result.engine, result.sessionId, memoryWatermark, epoch, shownFactIds);
+  // Nach einem Zeitlimit bleibt der Zeiger fortsetzbar, neues Wissen gilt aber
+  // erst nach einem gelungenen Lauf als gezeigt. Ohne Angabe bleibt der alte Stand.
+  return await d.recordSessionTurn(sessionKey, agentName, resolvedModel, result.engine, result.sessionId, memoryWatermark, epoch, shownFactIds,
+    result.timedOut ? undefined : shownKnowledgeIds, refutedPathSeen);
 }
 
 /** Überschrift, unter der TurnOptions.turnHint am Prompt hängt */
@@ -705,15 +736,23 @@ function isEngineUnavailable(result: EngineResult): boolean {
   );
 }
 
-/**
- * Claude Code ließ sich nicht starten, weil das Programm fehlt (Issue #565):
- * kein neuer Versuch ohne Resume, die Fallback-Kette antwortet
- */
-function isClaudeMissing(result: EngineResult): boolean {
-  return result.engine === "claude" && result.isError && !result.aborted && !result.timedOut && result.errorKind === "not_installed";
+/** Erkannte Claude-Ursache mit nächstem Schritt, niemals beliebiger Modelltext. */
+function claudeFailureNotice(result: EngineResult): string | undefined {
+  if (result.engine !== "claude" || !result.isError || result.aborted || result.timedOut) return undefined;
+  if (result.errorKind === "not_installed") return CLAUDE_NOT_INSTALLED_NOTICE;
+  if (result.errorKind === "auth") {
+    // Der konfigurierte Schlüssel fehlt: /login könnte diesen Fehler nicht beheben.
+    return result.text === CLAUDE_API_KEY_MISSING ? CLAUDE_API_KEY_MISSING : CLAUDE_NOT_LOGGED_IN;
+  }
+  if (result.errorKind === "usage_limit" || result.errorKind === "quota") {
+    const reset = result.rateLimit?.resetsAt;
+    const when = reset ? ` Zurückgesetzt am ${formatSwitchTime(reset, process.env.USER_TIMEZONE || "UTC")} Uhr.` : "";
+    return `Claude Code hat sein Nutzungslimit erreicht.${when} Bitte bis zur Rücksetzung warten oder mit \`tybo setup modelle\` ein Ersatzmodell oder Ersatzstufen einrichten.`;
+  }
+  return undefined;
 }
 
-/** Fortsetzen auf dem Motor api scheiterte an der Sitzung (errorKind context): nie ein Abbruch oder Zeitlimit */
+/** Verlorene API-Sitzung (context); prefix_mismatch bekommt einen frischen Versuch auf api. */
 function isLostApiSession(result: EngineResult): boolean {
   return result.engine === "api" && result.isError && !result.aborted && !result.timedOut && result.errorKind === "context";
 }
@@ -722,7 +761,7 @@ function isLostApiSession(result: EngineResult): boolean {
 export function canRetryResume(result: EngineResult): boolean {
   if (result.aborted || result.timedOut || (!result.isError && result.text)) return false;
   return !result.isError || result.errorKind === undefined || result.errorKind === "other"
-    || result.errorKind === "context" || result.errorKind === "rate_limit";
+    || result.errorKind === "context" || result.errorKind === "prefix_mismatch" || result.errorKind === "rate_limit";
 }
 
 /** Hinweis zur verlorenen Sitzung mit der tatsächlich einspringenden Stufe. */
@@ -774,13 +813,18 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
   // Reiner /new-Merker im Arbeitsspeicher, kein Zugriff auf eine Session oder
   // deren Datei. Auch ein Reset während der Motorprüfung verwirft das Ergebnis.
   const epoch = d.sessionEpoch(conversationKey);
+  // Auch ohne Resume-Modus beginnt hier ein Turn des Gesprächs.
+  await observeConversation(conversationKey, !!opts.foreignInput, epoch, true);
   // Telefongespräch (Issue #260): genau einmal als Turn-Hinweis, also an jedem Prompt dieses Turns
   const callRecap = opts.skipCallRecap ? undefined : d.takeCallRecap(conversationKey);
   const turnHint = [opts.turnHint?.trim(), callRecap].filter(Boolean).join("\n\n") || undefined;
 
-  const reportTools = (tools: TurnTools | undefined) => {
+  const observeTools = (tools: TurnTools | undefined) => observeConversation(conversationKey, classifyTurnTools(tools, PROJECT_ROOT).status !== "own", epoch);
+  for (const attempt of opts.priorAttempts ?? []) await observeTools(attempt.result.tools);
+  const reportTools = async (tools: TurnTools | undefined) => {
+    await observeTools(tools);
     try {
-      opts.onTools?.(tools);
+      opts.onTools?.({ ...(tools ?? { uses: [], unknown: true }), conversationEpoch: epoch });
     } catch {
       // Die Werkzeugliste darf den Turn nie stoeren
     }
@@ -830,7 +874,9 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
   if (chosen?.kind === "none" || stageAttempts >= 3) {
     // Kein Zugriff auf Sessions: auch ein vorhandener Zeiger bleibt unangetastet.
     const { fallbackContext } = await d.buildPromptContext({ userMessage, chatId, agentName, topicId,
+      ...(opts.currentMessageId ? { currentMessageId: opts.currentMessageId } : {}),
       ...(opts.channel ? { channel: opts.channel } : {}) });
+    finishSupabaseTurnBudget();
     const freeAt = chosen?.kind === "none" ? chosen.freeAt : undefined;
     const freeAgain = freeAgainText(freeAt);
     const failedReply = noFreeEngineReply(freeAt);
@@ -839,11 +885,12 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       await sink.notice("Gerade ist kein Motor frei (Limit erreicht oder nicht bereit). Es antwortet ein Ersatzmodell mit eingeschränktem Werkzeugumfang." + freeAgain);
     }
     await sink.finish();
-    reportTools(undefined);
     try {
-      const fallback = await d.runFallbackChain({ question: withTurnHint(userMessage, turnHint), context: withFailedAttempts(fallbackContext), allowClaudeCli });
+      const fallback = await d.runFallbackChain({ onTools: async tools => { await observeTools(tools); }, question: withTurnHint(userMessage, turnHint), context: withFailedAttempts(fallbackContext),
+        agentName, channel: opts.channel, allowClaudeCli });
+      await reportTools(fallback.tools);
       report(fallback.source !== "none" ? fallback.model || fallback.source : undefined);
-      return fallback.source === "none" ? failedReply : renderQuestionTags(fallbackReplyText(fallback));
+      return fallback.source === "none" ? failedReply : renderQuestionTags(fallbackReplyText(fallback, userMessage));
     } catch (error) {
       report(undefined);
       if (isAbortError(error)) return ABORT_REPLY;
@@ -916,8 +963,8 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
     if (chosen && !useSwitchRule && chosen.requested === old.engine && chosen.engine !== old.engine) return "outage";
     return "changed";
   };
-  let { sessionKey, resumeId, fullPrompt, fallbackContext, memoryWatermark, shownFactIds, resumedSession, handover } =
-    await prepareClaudeCall(userMessage, chatId, agentName, topicId, sessionModel(current.model), d, engineId, opts.channel, reasonForHandover);
+  let { sessionKey, resumeId, fullPrompt, apiSystem, apiPrompt, fallbackContext, memoryWatermark, shownFactIds, shownKnowledgeIds, resumedSession, handover } =
+    await prepareClaudeCall(userMessage, chatId, agentName, topicId, sessionModel(current.model), d, engineId, opts.channel, reasonForHandover, opts.currentMessageId);
   // Fortsetzungs-Prompt ist schlank; ein Wechsel auf einen anderen Motor braucht den vollen
   let promptIsFull = !resumeId;
   let builtHandover = handover;
@@ -982,11 +1029,16 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
   // upper bound; it names the minutes actually passed.
   const maxMs = limits?.maxMs ?? JSON_CALL_TIMEOUT_MS;
   let pendingStageRun = Promise.resolve();
+  let pendingClaudeNotice: string | undefined;
   const call = async (prompt: string, resumeSessionId?: string): Promise<EngineResult> => {
     if (currentExecution()?.controller.signal.aborted) return { engine: current.engineId, text: "", isError: true, aborted: true };
     if (useSwitchRule) {
       const hint = conversationSwitchHint(conversationKey, order[0], current.stage, hintReason, !!builtHandover, d.now(), agentName);
-      if (hint) await sink.notice(hint);
+      if (hint) {
+        const detail = pendingClaudeNotice && shouldNotifyUnavailable(conversationKey, "claude", "run") ? pendingClaudeNotice : undefined;
+        await sink.notice(detail ? `${hint} ${detail}` : hint);
+      }
+      pendingClaudeNotice = undefined;
     }
     const callStartedAt = d.now();
     let notices = 0;
@@ -1012,7 +1064,8 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
     try {
       const request: EngineRequest = {
         // Turn-Hinweis (Sprech-Turn) an jedem Aufruf: erster Lauf, neuer Versuch, Wechsel auf Claude Code
-        prompt: withTurnHint(withFailedAttempts(prompt), turnHint),
+        prompt: withTurnHint(withFailedAttempts(current.engineId === "api" && !resumeSessionId ? apiPrompt ?? prompt : prompt), turnHint),
+        ...(current.engineId === "api" && !resumeSessionId && apiSystem !== undefined ? { system: apiSystem } : {}),
         ...(resumeSessionId ? { resumeSessionId } : {}),
         ...baseOpts(),
         ...timeouts,
@@ -1020,7 +1073,13 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       };
       if (!tried.has(current.stageId)) stageAttempts++;
       tried.add(current.stageId);
+      finishSupabaseTurnBudget();
       const result = await engine.run(request);
+      // Vor einem Stufenwechsel protokollieren, sonst bliebe nur dessen letztes Ergebnis.
+      if (result.engine === "claude" && !result.aborted && !result.timedOut && (result.isError || !result.text)) {
+        console.error(claudeFailureLogLine(result.errorKind, result.text, text => maskSecrets(text, d.reportSecrets())));
+      }
+      await observeTools(result.tools);
       // Auch leer oder rate_limit zählt als gescheitert, unabhängig von Sperren.
       if (current.engineId === "claude" && (result.isError || !result.text)) {
         failedClaudeModels.add(modelFamily(request.model) ?? request.model);
@@ -1037,8 +1096,9 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
 
   const rebuildFullPrompt = async () => {
     // Neue Session: Sie kennt nur, was der volle Prompt zeigt
-    ({ fullPrompt, fallbackContext, shownFactIds } = await d.buildPromptContext({
+    ({ fullPrompt, apiSystem, apiPrompt, fallbackContext, shownFactIds, shownKnowledgeIds } = await d.buildPromptContext({
       userMessage,
+      ...(opts.currentMessageId ? { currentMessageId: opts.currentMessageId } : {}),
       chatId,
       agentName,
       ...(current.engineId === "codex" ? { engine: current.engineId } : {}),
@@ -1094,6 +1154,10 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       // Noch nicht aufgegeben: Messung übernehmen, aber keine Fehlersperre.
       noteResult(result, false);
       console.warn(`[Session] Fortsetzen für ${sessionKey} fehlgeschlagen, versuche frisch.`);
+      if (result.errorKind === "prefix_mismatch") {
+        await d.log("warn", "bot", "API-Fortsetzung: Präfix geändert, beginne eine neue Sitzung.",
+          { engine: "api", errorKind: "prefix_mismatch" });
+      }
       await d.resetSession(sessionKey, agentName);
       await rebuildFullPrompt();
       resumeId = undefined;
@@ -1117,6 +1181,9 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
         break;
       }
       const previous = current.stage;
+      // Ursache dieses Claude-Laufs in denselben Wechselhinweis aufnehmen.
+      // „Nicht gefunden“ behält den bisherigen Meldeweg aus Issue #565.
+      if (result.errorKind !== "not_installed") pendingClaudeNotice = claudeFailureNotice(result);
       if (stageId(previous) === stageId(order[0])) hintReason = failure ?? "outage";
       const reason = `${stageLabel(previous)}: ${failure ?? "Sitzung verloren"}`;
       if (lostSession) await sink.notice(sessionLostNotice(result.engine, next.stage));
@@ -1165,7 +1232,9 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
     sessionModel(current.model),
     d,
     epoch,
-    shownFactIds
+    shownFactIds,
+    shownKnowledgeIds,
+    userRefutedHelpPath(userMessage, opts.foreignInput) || undefined
   );
 
   // Track session ID for HITL task creation (if Claude asks a question with buttons);
@@ -1228,14 +1297,14 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       secrets: secrets ?? [],
     });
     // Werkzeuge des abgebrochenen Laufs: fremde Inhalte gelten auch hier
-    reportTools(result.tools);
+    await reportTools(result.tools);
     report(undefined, undefined, undefined, undefined, true);
     return reply;
   }
 
   // Fehler oder leere Antwort: die Fallback-Kette springt ein
   if (result.isError || !result.text) {
-    console.error(
+    if (result.engine !== "claude") console.error(
       `${label} error (text=${result.text?.length || 0} chars${result.errorKind ? `, errorKind=${result.errorKind}` : ""}): [content omitted]`
     );
     await d.log("warn", "bot", `${label} failed, using fallback LLM`, {
@@ -1244,15 +1313,13 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       engine: result.engine,
       ...(result.errorKind ? { errorKind: result.errorKind } : {}),
     });
-    // Andere Motoren mit Hinweis; Claude-Ausfälle bleiben still wie bisher,
-    // außer wenn das Programm fehlt: das meldet sich einmal je Gespräch (Issue #565)
+    // Erkannte Claude-Ausfälle einmal je Gespräch und Störung, bis ein Lauf gelingt.
     if (result.engine !== "claude") await sink.notice(engineFailedNotice(result.engine, result.errorKind));
-    else if (isClaudeMissing(result) && shouldNotifyUnavailable(conversationKey, "claude", "run")) {
-      await sink.notice(CLAUDE_NOT_INSTALLED_NOTICE);
+    else {
+      const notice = claudeFailureNotice(result);
+      if (notice && shouldNotifyUnavailable(conversationKey, "claude", "run")) await sink.notice(notice);
     }
 
-    // Was das Fallback-Modell an Werkzeugen nutzte, ist nicht bekannt
-    reportTools(undefined);
     const fallbackFreeAt = () => {
       const picked = nextStage();
       return picked.kind === "none" ? picked.freeAt : undefined;
@@ -1262,7 +1329,8 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       if (needsFullPrompt()) await rebuildFullPrompt();
       // Neue Messwerte müssen vor der synchronen Freigabe der CLI sichtbar sein.
       await pendingStageRun;
-      fallback = await d.runFallbackChain({ question: withTurnHint(userMessage, turnHint), context: withFailedAttempts(fallbackContext),
+      fallback = await d.runFallbackChain({ onTools: async tools => { await observeTools(tools); }, question: withTurnHint(userMessage, turnHint), context: withFailedAttempts(fallbackContext),
+        agentName, channel: opts.channel,
         ...(allowClaudeCli ? { allowClaudeCli } : {}) });
     } catch (chainError) {
       report(undefined);
@@ -1271,13 +1339,14 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       console.error("[Fallback] Kette mit Fehler beendet:", chainError);
       return useSwitchRule ? noFreeEngineReply(fallbackFreeAt()) : FALLBACK_FAILED_REPLY;
     }
+    await reportTools(fallback.tools);
     // Strukturierte Herkunft statt den Herkunftszusatz zu parsen
     report(fallback.source !== "none" ? fallback.model || fallback.source : undefined);
     // Keine Rückfrage: das Ersatzmodell hat keine Session, die eine Antwort fortsetzen könnte
-    return useSwitchRule && fallback.source === "none" ? noFreeEngineReply(fallbackFreeAt()) : renderQuestionTags(fallbackReplyText(fallback));
+    return useSwitchRule && fallback.source === "none" ? noFreeEngineReply(fallbackFreeAt()) : renderQuestionTags(fallbackReplyText(fallback, userMessage));
   }
 
-  reportTools(result.tools);
+  await reportTools(result.tools);
   // Das Modell, das geantwortet hat: bei einem Sprech-Turn das Turn-Modell
   report(callModel().model, result.engine, useSwitchRule ? current.stageId : undefined, current.reason);
   const scan = scanForQuestion(result.text);
@@ -1345,10 +1414,10 @@ function turnQuestion(
 
 /** Turn over the streaming subprocess: tool steps and first snippet as progress. */
 export function runStreamingTurn(opts: TurnOptions): Promise<string> {
-  return runTurn("streaming", opts);
+  return withSupabaseTurnBudget(() => runTurn("streaming", opts));
 }
 
 /** Turn over the JSON subprocess: no progress, only notices. */
 export function runJsonTurn(opts: TurnOptions): Promise<string> {
-  return runTurn("json", opts);
+  return withSupabaseTurnBudget(() => runTurn("json", opts));
 }

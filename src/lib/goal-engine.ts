@@ -366,7 +366,7 @@ export function runningGoalLoopCount(): number {
 
 export function formatGoalStatus(g: ActiveGoal | undefined): string {
   if (!g) {
-    return "Kein aktives Ziel in diesem Topic.\n\nSo geht's: `/goal <was erreicht werden soll>`: ich arbeite dann selbststaendig weiter, bis es erreicht ist (oder das Turn-Budget aufgebraucht ist und ich nachfrage).";
+    return "Kein aktives Ziel in diesem Gespräch.\n\nSo geht's: `/goal <was erreicht werden soll>`: ich arbeite dann selbststaendig weiter, bis es erreicht ist (oder das Turn-Budget aufgebraucht ist und ich nachfrage).";
   }
   const statusLabel =
     g.status === "active" ? "aktiv" : g.status === "paused" ? "pausiert" : "erledigt";

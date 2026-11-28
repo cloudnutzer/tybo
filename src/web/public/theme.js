@@ -1,3 +1,4 @@
+// @ts-check
 // Hell/Dunkel-Wahl der WebUI (Issue #15). Läuft als normales Skript im <head>
 // von index.html und login.html, vor dem ersten Zeichnen, damit der falsche
 // Modus nicht kurz aufblitzt. Setzt data-theme auf <html> ("light" oder
@@ -16,6 +17,7 @@
   const THEME_COLORS = { light: "#ffffff", dark: "#1f2023" };
 
   /** "light" | "dark" | "system"; alles andere gilt als "system". */
+  /** @param {unknown} value */
   function normalize(value) {
     return value === "light" || value === "dark" ? value : "system";
   }
@@ -34,6 +36,7 @@
   }
 
   /** Speichert die Wahl; false, wenn der Browser das nicht zulässt. */
+  /** @param {unknown} choice */
   function save(choice) {
     try {
       storage().setItem(STORAGE_KEY, normalize(choice));
@@ -48,6 +51,7 @@
    * Bei Hell oder Dunkel tragen beide theme-color-Tags denselben festen Wert,
    * bei System wieder je ihren Wert für die Media-Abfrage.
    */
+  /** @param {unknown} choice */
   function apply(choice) {
     const theme = normalize(choice);
     const root = document.documentElement;
@@ -69,6 +73,7 @@
   }
 
   /** Wahl des Nutzers: sofort anwenden, dann speichern. */
+  /** @param {unknown} choice */
   function choose(choice) {
     const theme = apply(choice);
     save(theme);

@@ -13,7 +13,7 @@ import { join, resolve } from "node:path";
 import { BRAND } from "../src/brand";
 import { MANIFEST_CONTENT_TYPE, MANIFEST_ICONS, webManifest } from "../src/web/manifest";
 import { ACCESS_DENIED_TEXT, createWebServer, SECURITY_HEADERS, type WebServer } from "../src/web/server";
-import { ICON_FILES, maskableScale, MASKABLE_SAFE_DIAMETER, renderIcon } from "../scripts/web-icons";
+import { FAVICON_FILE, faviconSvg, ICON_FILES, MARK, MARK_COLORS, MARK_SMALL, markReach, maskableScale, MASKABLE_SAFE_DIAMETER, renderIcon, renderIconPixels, TOUCH_ICON } from "../scripts/web-icons";
 import { ACCESS, FakeCerts, validJwt } from "./access-fixture";
 
 const PASSWORD = "test-passwort-lang";
@@ -112,7 +112,7 @@ function pngContent(png: Buffer): { chunks: string[]; pixels: string } {
 describe("Symbole", () => {
   test("Dateien im Repo haben die richtige Größe und sind die frische Berechnung", async () => {
     expect(ICON_FILES.map(f => f.name)).toEqual(MANIFEST_ICONS.filter(i => i.type === "image/png").map(i => i.src.slice(1)));
-    for (const file of ICON_FILES) {
+    for (const file of [...ICON_FILES, TOUCH_ICON]) {
       const bytes = new Uint8Array(await readFile(join(publicDir, file.name)));
       expect({ name: file.name, ...pngSize(bytes) }).toEqual({ name: file.name, width: file.size, height: file.size });
       // Reproduzierbar: scripts/web-icons.ts ergibt genau diese Bilddaten. Verglichen wird entpackt,
@@ -121,12 +121,44 @@ describe("Symbole", () => {
     }
   });
 
+  test("favicon.svg ist der Kleinschnitt aus scripts/web-icons.ts, mit Umschaltung für das dunkle System", async () => {
+    const svg = await readFile(join(publicDir, FAVICON_FILE), "utf8");
+    expect(svg).toBe(faviconSvg());
+    const { orange, cream, ink } = MARK_COLORS;
+    expect(MARK_COLORS).toEqual({ orange: "#EA5B1C", cream: "#ECE8DE", ink: "#141311" });
+    expect(svg).toContain(`.g{fill:${orange}}.w{fill:${cream}}.t{fill:${ink}}`);
+    expect(svg).toContain(`@media (prefers-color-scheme:dark){.g{fill:${cream}}.w{fill:${orange}}}`);
+    // Winkel und t als zwei Flächen, keine Konturen
+    expect(svg.match(/<path /g)?.length).toBe(2);
+    expect(svg).not.toContain("stroke");
+    // Die früheren Zeichen (Ring mit Punkt; t mit Uhrzeiger auf Waldgrün) sind nicht mehr enthalten
+    expect(svg).not.toContain("<circle");
+    for (const old of ["#0B2A1C", "#B3121E", "#E5484D"]) expect(svg.toUpperCase()).not.toContain(old);
+  });
+
   test("maskierbar: Zeichen liegt in der sicheren Zone (80 %)", () => {
-    const s = maskableScale();
-    expect(s).toBeLessThan(1);
-    // äußerster Punkt ist der Rand des orangen Punkts: Abstand zur Mitte plus Radius
-    const far = (Math.hypot(23.5 - 16, 8.5 - 16) + 3.6) * s;
-    expect(far).toBeCloseTo(MASKABLE_SAFE_DIAMETER * 16, 6);
+    for (const mark of [MARK, MARK_SMALL]) {
+      const s = maskableScale(mark);
+      expect(s).toBeGreaterThan(0);
+      expect(s).toBeLessThanOrEqual(1);
+      expect(markReach(mark) * s).toBeLessThanOrEqual((MASKABLE_SAFE_DIAMETER * mark.view) / 2 + 1e-9);
+    }
+    // äußerster Punkt des Standardschnitts ist das runde Ende des Fußes; das Zeichen wird dafür verkleinert
+    expect(markReach(MARK)).toBeCloseTo(Math.hypot(MARK.footEnd - 512, MARK.curveY + MARK.stroke - 512) + MARK.stroke / 2, 6);
+    expect(maskableScale(MARK)).toBeLessThan(1);
+    expect(maskableScale(MARK)).toBeGreaterThan(0.9);
+  });
+
+  test("randlose Symbole ohne durchsichtige Pixel, abgerundete mit durchsichtigen Ecken", () => {
+    const alpha = (pixels: Uint8Array) => pixels.filter((_, i) => i % 4 === 3);
+    expect(alpha(renderIconPixels(TOUCH_ICON.size, TOUCH_ICON.variant)).every(a => a === 255)).toBe(true);
+    const rounded = renderIconPixels(64, "any");
+    expect(rounded[3]).toBe(0);
+    // Oberer Arm des Winkels in Creme, Stamm des t in Fast-Schwarz, die linke obere Zone im Grund (Orange)
+    const at = (pixels: Uint8Array, x: number, y: number) => [...pixels.subarray((y * 64 + x) * 4, (y * 64 + x) * 4 + 3)];
+    expect(at(rounded, 17, 27)).toEqual([0xec, 0xe8, 0xde]);
+    expect(at(rounded, 38, 35)).toEqual([0x14, 0x13, 0x11]);
+    expect(at(rounded, 12, 12)).toEqual([0xea, 0x5b, 0x1c]);
   });
 
   test("Symbole ohne Sitzung erreichbar, als image/png", async () => {

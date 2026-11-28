@@ -27,6 +27,7 @@ import { BUILTIN_AGENTS, createAgent, deleteAgent, mayConsult } from "../src/age
 import { createTurnFinish } from "../src/lib/turn-finish";
 import type { Message } from "../src/lib/store/types";
 import { isolateAgentCatalog } from "./catalog-fixture";
+import { CONSULT_EXAMPLE, PROTECTED_TAG_CONTEXTS } from "./fixtures/protected-tags";
 
 isolateAgentCatalog();
 
@@ -54,6 +55,19 @@ function recordingChannel(answer = "Antwort") {
 }
 
 describe("Tags", () => {
+  test("geschützte Konsultationen bleiben sichtbar", () => {
+    for (const { wrap } of PROTECTED_TAG_CONTEXTS) {
+      expect(stripConsultTags(wrap(CONSULT_EXAMPLE))).toBe(wrap(CONSULT_EXAMPLE));
+    }
+  });
+
+  test("gemischte Antwort: nur wirksame Konsultation fällt weg", () => {
+    const example = `\`${CONSULT_EXAMPLE}\``;
+    const reply = `${example}\n\n[INVOKE:research|Quellen?]`;
+    expect(stripConsultTags(reply)).toBe(example);
+    expect(extractConsults(reply)).toEqual([{ targetAgent: "research", question: "Quellen?" }]);
+  });
+
   test("[INVOKE:agent|Frage] wortgleich: Kennung klein, mit Bindestrich, Frage ohne Rand, Reihenfolge bleibt", () => {
     const reply = "Vorab. [INVOKE:Research|  Was kostet das? ] Dann [INVOKE:projekt-planer|Welche Schritte?] Ende";
     expect(extractConsults(reply)).toEqual([
@@ -115,6 +129,16 @@ describe("Rechte im Agenten-Katalog", () => {
 });
 
 describe("consult", () => {
+  test("Antwort und Gesprächsauszug behalten Beispiele, aktive Ketten bleiben entfernt", async () => {
+    const example = `\`\`\`\n${CONSULT_EXAMPLE}\n\`\`\``;
+    const { channel, events } = recordingChannel(`${example}\n\n[INVOKE:research|weiter?]`);
+    const result = await consult("general", { targetAgent: "critic", question: "Beispiel?" }, { chatId: GROUP }, channel, { recent: async () => [] });
+    expect(result).toBe(example);
+    expect(extractConsults(result!)).toEqual([]);
+    expect(events).toEqual(["typing critic", "ask critic", `deliver critic ${example}`]);
+    expect(buildConsultExcerpt([{ role: "assistant", content: example, created_at: at(1) }], null, NOW)).toContain(CONSULT_EXAMPLE);
+  });
+
   test("ohne Recht: keine Tippt-Anzeige, kein Aufruf, null", async () => {
     const { channel, events } = recordingChannel();
     const result = await consult("critic", { targetAgent: "research", question: "?" }, { chatId: GROUP }, channel, { recent: async () => [] });
@@ -235,7 +259,7 @@ describe("Gesprächsauszug statt doppelter Frage", () => {
     }
   });
 
-  test("Neueste Antwort über 800 Zeichen kommt ganz mit, ältere werden wie im Gesprächskontext gekürzt", () => {
+  test("auch ältere Antworten über 800 Zeichen kommen vollständig mit, solange das Budget reicht", () => {
     const older = `Alt ${"o".repeat(1_000)} ALT-ENDE`;
     const newest = `Neu ${"n".repeat(1_000)} NEU-ENDE`;
     const excerpt = buildConsultExcerpt(
@@ -248,7 +272,16 @@ describe("Gesprächsauszug statt doppelter Frage", () => {
     );
     expect(excerpt).toContain(newest);
     expect(excerpt).toContain("Alt ");
-    expect(excerpt).not.toContain("ALT-ENDE");
+    expect(excerpt).toContain(older);
+  });
+
+  test("mit längeren älteren Antworten passen bewusst weniger Zeilen ins Konsultationsbudget", () => {
+    const older = { chat_id: GROUP, role: "assistant" as const, content: "Alt " + "a".repeat(7_000), created_at: at(3) };
+    const newest = { ...older, content: "Neu " + "n".repeat(1_000), created_at: at(1) };
+    const excerpt = buildConsultExcerpt([older, newest], null, NOW);
+    expect(excerpt).toContain(newest.content);
+    expect(excerpt).not.toContain("Alt ");
+    expect(excerpt.length).toBeLessThanOrEqual(CONSULT_EXCERPT_MAX_CHARS);
   });
 
   test("Prompt-Text: Auszug vor der Frage, fragender Agent genannt", () => {

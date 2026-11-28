@@ -8,8 +8,9 @@
  * Datenbank alle offenen Ziele der Datei in ihrer Reihenfolge. Die Frist
  * (deadline, ISO) wird zum Tag in der Zeitzone des Nutzers, eine
  * verstrichene markiert den Eintrag. Scheitert Supabase, liefert der
- * Gedächtnis-Dienst die offenen Ziele der lokalen Ablage (Auswahl dann wie
- * ohne Datenbank); fehlen auch die, scheitert die Quelle.
+ * Gedächtnis-Dienst die noch nicht übernommenen offenen Ziele der lokalen
+ * Ablage (Auswahl dann wie ohne Datenbank); fehlen auch die oder ist die
+ * Übernahme abgeschlossen, scheitert die Quelle.
  */
 import { openGoals, type OpenGoals } from "../memory";
 import type { Backend } from "../store";

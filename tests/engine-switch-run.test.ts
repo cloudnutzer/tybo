@@ -55,7 +55,7 @@ describe("noteStageRun", () => {
 
 const failures: [EngineErrorKind | undefined, "limit" | "outage" | undefined][] = [
   ["usage_limit", "limit"], ["quota", "limit"], ["auth", "outage"], ["not_installed", "outage"],
-  ["capacity", "outage"], ["other", "outage"], [undefined, "outage"], ["rate_limit", undefined], ["context", undefined],
+  ["capacity", "outage"], ["other", "outage"], [undefined, "outage"], ["rate_limit", undefined], ["context", undefined], ["prefix_mismatch", undefined],
 ];
 describe("Fehler einer aufgegebenen Stufe", () => {
   for (const [errorKind, kind] of failures) {

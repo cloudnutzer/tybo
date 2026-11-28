@@ -11,7 +11,7 @@
  * consultViaAgentBots und createBotTurns, Telefon-Weg über createCallTaskTurn
  * mit callClaude wie in src/bot.ts. Dazu die Klasse: jeder Turn ohne
  * Rückfragen-Weg (kein onQuestion) beantwortet keine offene Rückfrage und
- * bekommt kein ask_user. Kein Bot-Import.
+ * darf mit ask_user nicht pausieren. Kein Bot-Import.
  */
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -255,14 +255,14 @@ describe("Folgeauftrag eines Denkauftrags ([INVOKE:]) auf dem Motor api", () => 
 
     const { answers } = await thinkWithConsult([textReply("Research meint: Grün.")]);
     expect(answers).toEqual(["Research meint: Grün."]);
-    // Der befragte Agent sieht die Frage als offen, beantwortet sie nicht und bekommt kein ask_user
+    // Der befragte Agent sieht die Frage als offen, beantwortet sie nicht und darf mit ask_user nicht pausieren
     const body = consultBody();
     expect(body.messages.at(-1).content).toEqual([
       { type: "tool_result", tool_use_id: "l1", content: "Wetter: sonnig" },
       { type: "tool_result", tool_use_id: "q1", content: API_TEXT.questionOpen },
       { type: "text", text: expect.stringContaining("Welche Farbe passt?") },
     ]);
-    expect(body.tools.map((t: any) => t.name)).not.toContain("ask_user");
+    expect(body.tools.map((t: any) => t.name)).toContain("ask_user");
     expect((await getChoice(choice.id))?.state).toBe("open");
     expect([...tasks.rows.values()][0]).toMatchObject({ status: "needs_input", session_id: asked });
     expect(readFileSync(sessionFile, "utf8")).toBe(before);
@@ -283,14 +283,14 @@ describe("Folgeauftrag eines Denkauftrags ([INVOKE:]) auf dem Motor api", () => 
     expect([...tasks.rows.values()][0]).toMatchObject({ status: "completed", result: "Dann Blau." });
   });
 
-  test("ask_user im Folgeauftrag: nicht angeboten, ein Aufruf trotzdem ergibt Fehlerergebnis, keine Pause und keine Rückfrage", async () => {
+  test("ask_user im Folgeauftrag: angeboten, ein Aufruf ohne Register ergibt Fehlerergebnis, keine Pause und keine Rückfrage", async () => {
     const { answers } = await thinkWithConsult([
       toolReply([{ id: "q9", name: "ask_user", input: { question: "Welche Farbe?" } }]),
       textReply("Ohne Rückfrage: Grün."),
     ]);
     expect(answers).toEqual(["Ohne Rückfrage: Grün."]);
     const body = consultBody();
-    expect(body.tools.map((t: any) => t.name)).not.toContain("ask_user");
+    expect(body.tools.map((t: any) => t.name)).toContain("ask_user");
     expect(fake.lastBody().messages.at(-1).content).toEqual([
       { type: "tool_result", tool_use_id: "q9", content: expect.stringContaining("keine Rückfragen"), is_error: true },
     ]);
@@ -384,7 +384,7 @@ async function expectStillOpenThenAnswerOnce(choice: Choice, asked: string, sess
     { type: "tool_result", tool_use_id: "q1", content: API_TEXT.questionOpen },
     { type: "text", text: expect.stringContaining(marker) },
   ]);
-  expect(body.tools.map((t: any) => t.name)).not.toContain("ask_user");
+  expect(body.tools.map((t: any) => t.name)).toContain("ask_user");
   expect((await getChoice(choice.id))?.state).toBe("open");
   expect([...tasks.rows.values()][0]).toMatchObject({ status: "needs_input", session_id: asked });
   expect(readFileSync(sessionFile, "utf8")).toBe(before);
@@ -427,13 +427,13 @@ describe("Gewöhnliche Konsultation ([INVOKE:]) ohne noTelegram auf dem Motor ap
     await expectStillOpenThenAnswerOnce(choice, asked, sessionFile, before);
   });
 
-  test("WebUI: ask_user nicht angeboten, ein Aufruf trotzdem hinterlässt keine Pause ohne Rückfrage im Register", async () => {
+  test("WebUI: ask_user angeboten, ein Aufruf ohne Register hinterlässt keine Pause ohne Rückfrage im Register", async () => {
     const { answers } = await thinkWithConsult(
       [toolReply([{ id: "q9", name: "ask_user", input: { question: "Welche Farbe?" } }]), textReply("Ohne Rückfrage: Grün.")],
       false
     );
     expect(answers).toEqual(["Ohne Rückfrage: Grün."]);
-    expect(consultBody().tools.map((t: any) => t.name)).not.toContain("ask_user");
+    expect(consultBody().tools.map((t: any) => t.name)).toContain("ask_user");
     expect(fake.lastBody().messages.at(-1).content).toEqual([
       { type: "tool_result", tool_use_id: "q9", content: expect.stringContaining("keine Rückfragen"), is_error: true },
     ]);
@@ -445,11 +445,11 @@ describe("Gewöhnliche Konsultation ([INVOKE:]) ohne noTelegram auf dem Motor ap
     expect(telegramSent).toContain("Ohne Rückfrage: Grün.");
   });
 
-  test("Telegram: ask_user nicht angeboten, ein Aufruf trotzdem hinterlässt keine Pause ohne Rückfrage im Register", async () => {
+  test("Telegram: ask_user angeboten, ein Aufruf ohne Register hinterlässt keine Pause ohne Rückfrage im Register", async () => {
     fake.respond(toolReply([{ id: "q9", name: "ask_user", input: { question: "Welche Farbe?" } }]));
     fake.respond(textReply("Ohne Rückfrage: Grün."));
     expect(await telegramConsult()).toBe("Ohne Rückfrage: Grün.");
-    expect(consultBody().tools.map((t: any) => t.name)).not.toContain("ask_user");
+    expect(consultBody().tools.map((t: any) => t.name)).toContain("ask_user");
     expect(fake.lastBody().messages.at(-1).content).toEqual([
       { type: "tool_result", tool_use_id: "q9", content: expect.stringContaining("keine Rückfragen"), is_error: true },
     ]);
@@ -501,12 +501,12 @@ describe("Auftrag aus einem Anruf auf dem Motor api (Prüfung Runde 5)", () => {
     await expectStillOpenThenAnswerOnce(choice, asked, sessionFile, before);
   });
 
-  test("Konsultation aus dem Anruf: ask_user nicht angeboten, ein Aufruf trotzdem hinterlässt keine Pause ohne Rückfrage", async () => {
+  test("Konsultation aus dem Anruf: ask_user angeboten, ein Aufruf ohne Register hinterlässt keine Pause ohne Rückfrage", async () => {
     fake.respond(textReply("Ich frage Research. [INVOKE:research|Welche Farbe passt?]"));
     fake.respond(toolReply([{ id: "q9", name: "ask_user", input: { question: "Welche Farbe?" } }]));
     fake.respond(textReply("Ohne Rückfrage: Grün."));
     await phoneTask("Anruf: Streichen planen");
-    expect(consultBody().tools.map((t: any) => t.name)).not.toContain("ask_user");
+    expect(consultBody().tools.map((t: any) => t.name)).toContain("ask_user");
     expect(fake.lastBody().messages.at(-1).content).toEqual([
       { type: "tool_result", tool_use_id: "q9", content: expect.stringContaining("keine Rückfragen"), is_error: true },
     ]);
@@ -517,7 +517,7 @@ describe("Auftrag aus einem Anruf auf dem Motor api (Prüfung Runde 5)", () => {
     expect(parseSessionRef(stored!.engineSessionId)?.mark).toBeUndefined();
   });
 
-  test("der Anruf-Auftrag selbst beantwortet keine offene Rückfrage seines Agenten und bekommt kein ask_user", async () => {
+  test("der Anruf-Auftrag selbst beantwortet keine offene Rückfrage seines Agenten und darf mit ask_user nicht pausieren", async () => {
     const { choice, asked } = await researchAsks("general");
     const sessionFile = join(fake.sessionDir, `${parseSessionRef(asked)!.id}.json`);
     const before = readFileSync(sessionFile, "utf8");
@@ -546,11 +546,11 @@ describe("Klasse: Turn ohne Rückfragen-Weg (kein onQuestion) auf dem Motor api"
     await expectStillOpenThenAnswerOnce(choice, asked, sessionFile, before, "Fasse das Gespräch zusammen");
   });
 
-  test("ask_user nicht angeboten, ein Aufruf trotzdem ergibt ein Fehlerergebnis ohne Pause", async () => {
+  test("ask_user angeboten, ein Aufruf ohne Register ergibt ein Fehlerergebnis ohne Pause", async () => {
     fake.respond(toolReply([{ id: "q9", name: "ask_user", input: { question: "Welche Farbe?" } }]));
     fake.respond(textReply("Grün."));
     expect(await plainTurn("Welche Farbe?")).toBe("Grün.");
-    expect(fake.bodies()[0].tools.map((t: any) => t.name)).not.toContain("ask_user");
+    expect(fake.bodies()[0].tools.map((t: any) => t.name)).toContain("ask_user");
     expect(fake.lastBody().messages.at(-1).content).toEqual([
       { type: "tool_result", tool_use_id: "q9", content: expect.stringContaining("keine Rückfragen"), is_error: true },
     ]);

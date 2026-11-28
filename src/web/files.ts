@@ -167,6 +167,11 @@ async function resolveInside(dir: string, file: NoticeFile): Promise<Resolved> {
   }
 }
 
+/** Verfügbarkeit für den Verlauf, ohne den Dateiinhalt zu lesen. Dieselben Grenzen wie beim Download. */
+export async function outboxFileAvailable(dir: string, file: NoticeFile): Promise<boolean> {
+  return (await resolveInside(dir, file)) !== null;
+}
+
 async function readHead(path: string): Promise<Uint8Array> {
   const handle = await open(path, "r");
   try {

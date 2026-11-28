@@ -13,17 +13,21 @@
  * (Status, Startzeile).
  */
 import { ABORT_REPLY, type SessionIdListener, type SessionMetaListener, type TurnInfo, type TurnOptions, type TurnQuestion, type TurnSessionMeta, type TurnSink } from "../lib/chat-turn";
+import { isWebChatId } from "../lib/channels";
+import type { UserNotifier } from "../lib/user-notify";
 import type { EngineId } from "../lib/engines";
 import type { GoalTarget } from "../lib/goal-engine";
 import { sessionKeyFor } from "../lib/store/message-rules";
 import type { TurnTools } from "../lib/turn-tools";
 
 export interface TurnExtras {
+  currentMessageId?: string;
   onInfo?(info: TurnInfo): void;
   onTools?(tools: TurnTools | undefined): void;
   onSessionId?: SessionIdListener;
   onSessionMeta?: SessionMetaListener;
   turnHint?: string;
+  foreignInput?: string;
   onQuestion?(question: TurnQuestion): void;
 }
 
@@ -35,6 +39,7 @@ export interface BotTurnsDeps<Ctx> {
   allowedTools(agent: string): string[] | undefined;
   /** Letzte Session für Status und Startzeile */
   rememberSession(id: string, engine: EngineId): Promise<void>;
+  notifyWeb?: UserNotifier;
   sendAsAgent(agent: string, chatId: string, text: string, options: { threadId?: number }): Promise<unknown>;
   /** Fortschritt im Gespräch der Nachricht */
   progressSink(ctx: Ctx, notice: (text: string) => Promise<unknown>): TurnSink;
@@ -55,9 +60,12 @@ export function createBotTurns<Ctx>(deps: BotTurnsDeps<Ctx>): BotTurns<Ctx> {
 
   const options = (prompt: string, chatId: string, agent: string, topicId: number | undefined, extras: TurnExtras, sink: TurnSink): TurnOptions => ({
     userMessage: prompt,
+    ...(extras.currentMessageId ? { currentMessageId: extras.currentMessageId } : {}),
     chatId,
+    ...(isWebChatId(chatId) ? { channel: "web" as const } : {}),
     agentName: agent,
     topicId,
+    ...(extras.foreignInput ? { foreignInput: extras.foreignInput } : {}),
     ...(extras.turnHint ? { turnHint: extras.turnHint } : {}),
     sink,
     onSessionId: trackSession(extras.onSessionId),
@@ -68,7 +76,9 @@ export function createBotTurns<Ctx>(deps: BotTurnsDeps<Ctx>): BotTurns<Ctx> {
   });
 
   const notice = (agent: string, chatId: string, topicId: number | undefined) => (text: string) =>
-    deps.sendAsAgent(agent, chatId, text, { threadId: topicId });
+    isWebChatId(chatId)
+      ? Promise.resolve(deps.notifyWeb?.(text, { chatId, source: "ziel" }))
+      : deps.sendAsAgent(agent, chatId, text, { threadId: topicId });
 
   const guarded = async (chatId: string, agent: string, topicId: number | undefined, run: () => Promise<string>): Promise<string> => {
     try {

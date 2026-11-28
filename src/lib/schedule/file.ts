@@ -14,6 +14,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { updateJsonState } from "../json-state";
+import { deliveryError, isUnconfirmedDelivery, PLANNER_ERRORS } from "./delivery-notice";
 import {
   byDue,
   changeRow,
@@ -90,7 +91,7 @@ export function fileScheduleStore(path: () => string): ScheduleStore {
       recurrence: row.recurrence,
       status: "pending",
       attempts: 0,
-      lastError: null,
+      lastError: row.last_error ?? null,
       leaseOwner: null,
       leaseUntil: null,
       sendStartedAt: null,
@@ -126,11 +127,16 @@ export function fileScheduleStore(path: () => string): ScheduleStore {
       }),
     list: filter => change([], tasks => tasks.filter(t => matchesFilter(t, { ...filter, idPrefix: undefined })).sort(byDue).map(copy)),
     listAll: filter => change<ScheduledTask[] | null>(null, tasks => tasks.filter(t => matchesFilter(t, filter)).sort(byDue).map(copy)),
-    due: (now, limit, kind) =>
+    recentUnconfirmed: (since, limit) => change<ScheduledTask[] | null>(null, tasks => tasks
+      .filter(t => isUnconfirmedDelivery(t) && Date.parse(t.updatedAt) >= since.getTime())
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
+      .slice(0, Math.max(0, limit)).map(copy)),
+    due: (now, limit, kind, retryNotSentBefore) =>
       change([], tasks => {
         const cutoff = now.getTime();
         return tasks
           .filter(t => t.status === "pending" && Date.parse(t.dueAt) <= cutoff && (kind === undefined || t.kind === kind))
+          .filter(t => !retryNotSentBefore || t.lastError !== deliveryError(t, PLANNER_ERRORS.notSent) || Date.parse(t.updatedAt) <= retryNotSentBefore.getTime())
           .sort(byDue)
           .slice(0, Math.max(0, limit))
           .map(copy);

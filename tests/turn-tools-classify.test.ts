@@ -103,7 +103,7 @@ describe("classifyTurnTools", () => {
     expect(classify([{ name: "Bash", command: "gh api repos/cloudnutzer/y/issues" }]).status).toBe("own");
     expect(classify([{ name: "Bash", command: "gh issue list -R cloudnutzer/y" }]).status).toBe("own");
     expect(classify([{ name: "Bash", command: "gh api repos/fremd/x; gh issue list -R cloudnutzer/y" }]).status).toBe("foreign");
-    expect(classify([{ name: "Bash", command: "git status && bun test" }]).status).toBe("own");
+    expect(classify([{ name: "Bash", command: "git status && bun run check" }]).status).toBe("own");
   });
 
   test("ohne Angabe gelten die Konten aus TYBO_TRUSTED_GITHUB_OWNERS", () => {

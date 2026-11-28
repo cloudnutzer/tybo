@@ -57,6 +57,7 @@ import { reviewConversation, type PostWeb } from "./review-choices";
 import type { ScheduledTask, ScheduleStore } from "./schedule/contract";
 import { shortStamp, type SendOutcome } from "./schedule/planner";
 import { webOnlyChatOf } from "./schedule/remind";
+import { isDeliveryNotice } from "./schedule/delivery-notice";
 import { choiceButtons } from "./telegram-choices";
 import type { UserDeliverer } from "./user-notify";
 import { clockAt, effectiveTimeZone, fromLocal, shiftDays } from "./when";
@@ -175,18 +176,20 @@ export function createReminderSender(deps: ReminderSenderDeps): (task: Scheduled
     }
     let choice: Choice | null = null;
     try {
-      choice = await create(
-        {
-          kind: "reminder",
-          conversation: target.conversation,
-          text,
-          options: REMINDER_OPTIONS,
-          ref: task.id,
-          action: occurrenceAction(task.dueAt),
-          ...(target.webOnly ? { noTelegram: { conversationId: target.webOnly } } : {}),
-        },
-        { replace: c => c.kind === "reminder" && c.ref === task.id },
-      );
+      if (!isDeliveryNotice(task)) {
+        choice = await create(
+          {
+            kind: "reminder",
+            conversation: target.conversation,
+            text,
+            options: REMINDER_OPTIONS,
+            ref: task.id,
+            action: occurrenceAction(task.dueAt),
+            ...(target.webOnly ? { noTelegram: { conversationId: target.webOnly } } : {}),
+          },
+          { replace: c => c.kind === "reminder" && c.ref === task.id },
+        );
+      }
     } catch {
       log(`[erinnerung] ${task.id}: Rückfrage nicht angelegt, Erinnerung ohne Knöpfe`);
     }
@@ -213,7 +216,7 @@ export function createReminderSender(deps: ReminderSenderDeps): (task: Scheduled
     });
     if (!choice) return delivery.outcome;
     try {
-      if (delivery.outcome === "rejected") await expire(choice.id);
+      if (delivery.outcome === "rejected" || delivery.outcome === "not-sent") await expire(choice.id);
       else if (delivery.telegram.length) {
         const stored = await attach(choice.id, delivery.telegram);
         if (!stored) await deps.refresh?.({ ...choice, state: "expired" }, delivery.telegram);

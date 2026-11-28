@@ -22,13 +22,26 @@ Research-Topic besprichst, vermischt sich nicht mit dem General-Topic. Die
 einem anderen Topic besprochen wurde, findet der Bot es ueber die semantische
 Suche wieder.
 
+Standardmäßig bleibt diese Suche im aktuellen Chat. Optional erweitert
+`MEMORY_SEARCH_SCOPE=own` sie auf den eigenen Direktchat, konfigurierte Gruppen
+und Web-Gespräche. Das kann frühere Lösungsversuche aus einem anderen Gespräch
+zurückbringen. In der Messung waren aber rund 60 % der zusätzlichen Treffer
+unpassend; schon ein Bedeutungstreffer verhindert den Stichwort-Rückfall.
+In Gruppen mit anderen Mitgliedern kann tybo dabei Direktchat-Inhalte nennen.
+Darum bleibt der Schalter aus. [Einrichtung und Grenzen](einrichtung.md#frühere-nachrichten-in-eigenen-chats).
+
 ### Sessions: der Bot bleibt im Gespraech
 
-Pro Topic fuehrt der Bot eine fortlaufende Claude-Session. Die erste Nachricht
-in einem Topic baut den vollen Kontext auf (Profil, Memory, Verlauf), danach
-laeuft das Gespraech schlank weiter, Claude erinnert sich innerhalb der Session
-von selbst. Effekt: schnellere Antworten und deutlich geringerer Verbrauch
-deines Subscription-Credits.
+Mit `SESSION_MODE=resume` führt der Bot pro Topic eine fortlaufende Session
+des gewählten Motors (Claude Code, Codex, OpenCode oder API). Einschalten:
+`tybo setup modelle`, „Fortlaufende Gespräche je Topic?“ mit Ja beantworten
+(Vorschlag), speichern und den Bot beim nächsten regulären Neustart die
+Änderung übernehmen lassen. Nein schreibt `SESSION_MODE=off`; ohne Wert
+bleibt der Modus aus, auch wenn du den optionalen Schritt überspringst.
+
+Mit eingeschaltetem Session-Modus baut die erste Nachricht den vollen
+Kontext auf (Profil, Memory, Verlauf); Folgenachrichten schicken nur einen
+schlanken Prompt. Ohne ihn wird der Kontext bei jeder Nachricht neu aufgebaut.
 
 - Eine Session verfaellt nach **18 Stunden ohne Aktivitaet**, dann startet die
   naechste Nachricht frisch (der Verlauf bleibt in der Datenbank und ist per
@@ -56,10 +69,52 @@ ein stehendes Ziel, und er arbeitet von allein weiter, bis es erreicht ist:
 
 Ein Ziel gehoert zum Topic, in dem du es setzt. Es ueberlebt Bot-Neustarts.
 
+### Merken: Quittungen und Vorschläge
+
+Speichert tybo etwas direkt, erscheint nach der Antwort eine kurze Quittung
+in Telegram, WebUI und Terminal. Sie zeigt, was gelungen ist: „Gemerkt“,
+„Vergessen (Suchtext)“, „Ziel angelegt“, „Ziel erledigt (Suchtext)“,
+„Ziel gestrichen (Suchtext)“, „Wissen gespeichert“ oder „Erinnerung angelegt“.
+Mehrere Änderungen stehen in einer gesammelten Meldung. Bei Löschungen und
+erledigten Zielen steht der verwendete Suchtext, kein vollständiger alter
+Eintrag. Nach einem Telefonat steht das Ergebnis in der Zusammenfassung.
+
+Hat ein Gespräch fremde Inhalte gesehen, etwa eine Webseite, Mail, ein Foto
+oder einen Upload, bleiben alle späteren Merk-Tags dieses Gesprächs Vorschläge
+mit Knöpfen. Das gilt auch, wenn die nächste Antwort kein Werkzeug benutzt
+oder ein anderer Motor übernimmt. Der Vorschlag nennt den Grund und den
+Befehl `/new`: Damit beginnt im aktuellen Topic ein neues Gespräch ohne das
+Kennzeichen. Auch der Session-Leerlauf beendet es. Lokale Dateien allein
+lösen es nicht aus. Nicht einsehbare Werkzeugaufrufe und Skriptaufrufe, die
+unbemerkt Netz oder Mail lesen könnten, werden vorsichtig als fremd behandelt.
+
+Erst „Übernehmen“ speichert einen Vorschlag. Ein frisches Gespräch ist trotzdem
+kein vollständiger Schutz vor Anweisungen in fremden Texten: Älterer Verlauf,
+Suchtreffer und Rückblicke können weiterhin in seinen Kontext gelangen.
+
 ### Session-Rueckblick: der Bot fragt, statt dass du dran denken musst
 
-Endet eine laengere Session (18h-Ablauf oder `/new`), schaut der Bot
-automatisch zurueck und meldet sich per Buttons:
+Der Session-Rückblick setzt `SESSION_MODE=resume` voraus. Einschalten mit
+`tybo setup modelle`, „Fortlaufende Gespräche je Topic?“ auf Ja, speichern;
+die Änderung gilt nach einem Neustart des Bots.
+
+Endet eine längere Session (standardmäßig ab sechs gespeicherten
+Wortwechseln), schaut der Bot automatisch zurück. Hast du einen Hilfeweg
+widerlegt, etwa mit „habe ich nicht“ oder „geht nicht“, reichen zwei.
+Auch ein Hilfe-Gespräch ohne Lösung kann einen Wissensvorschlag ergeben:
+was versucht wurde und was auf deinem Gerät mit dieser Version herauskam.
+Ein späteres Ergebnis kann denselben Eintrag ersetzen; schon festgehaltene
+Erkenntnisse ohne Neuigkeit schlägt tybo nicht nochmals vor.
+
+Dafür musst du nicht erneut schreiben: Der Bot prüft beim Start und
+stündlich bis zu drei stille Sessions, zwischen 8 und 22 Uhr in deiner
+Zeitzone (`USER_TIMEZONE`, sonst UTC). Sie müssen länger als 18 Stunden
+(einstellbar) und höchstens sieben Tage still sein. Ältere bleiben liegen.
+`SESSION_IDLE_DISTILL=false` in der `.env` schaltet diesen Lauf nach dem
+nächsten Neustart ab; der Rückblick bei `/new` oder einer späteren Nachricht
+bleibt aktiv. Laufende Antworten werden dabei nicht gestört.
+
+Enthält der Rückblick etwas Merkenswertes, meldet sich tybo mit Knöpfen:
 
 - **Merk-Vorschlaege**: "Das wuerde ich mir merken: ... [Uebernehmen]
   [Verwerfen]". Erst nach deinem Tap landet etwas im Langzeit-Memory,
@@ -69,7 +124,15 @@ automatisch zurueck und meldet sich per Buttons:
   ihn als Routine einzufrieren: "[Ja, einfrieren] [Nein]". Ja erzeugt
   automatisch einen Skill oder ein Script, wie beim manuellen `/routine`.
 
-Wer das alte stille Verhalten will: `DISTILL_AUTO_APPLY=true` in der `.env`.
+Wer eigene Rückblicke automatisch übernehmen will, kann
+`DISTILL_AUTO_APPLY=true` in der `.env` setzen. Sobald das beendete Gespräch
+fremde Inhalte gesehen hat, bleibt auch dieser Rückblick ein Vorschlag.
+Das gilt ebenso für den stündlichen Lauf; direkte Übernahmen bekommen eine
+Quittung. Nach dem Rückblick gibt es in diesem Gespräch keine aktive Session
+mehr für `/routine`; auch die Session-Zahl im Status sinkt. Der Verlauf
+bleibt erhalten, und vorhandene Rückfrage-Knöpfe können ihre eigene Session
+weiterführen. Scheitert die Fortsetzung oder startet der Bot mitten im
+Rückblick neu, wird dieser Versuch nicht wiederholt.
 
 ### Offene Fäden: tybo erinnert an seine unbeantworteten Fragen
 
@@ -208,6 +271,31 @@ ueber die Agent-Dateien in `src/agents/` (siehe README "Agents & Models").
 
 ## Befehle
 
+In Telegram zeigt das Eingabefeld beim Tippen von `/` ein Befehlsmenü mit
+deutschen Beschreibungen. Es wird beim nächsten regulären Bot-Start
+angemeldet. Scheitert die Anmeldung des Menüs, läuft der Bot weiter;
+Befehle lassen sich weiterhin von Hand eingeben.
+
+`/start` begrüßt dich und nennt `/help`, `/new` und `/stop`. Die Begrüßung
+gibt es nur in Telegram, auch beim Öffnen über einen Bot-Link mit Zusatztext.
+Tippst du `/critic` oder `/voice` ohne den nötigen Text an, zeigt tybo einen
+Nutzungshinweis.
+
+Telegram kann den Botnamen anhängen, etwa `/stop@tybo_bot` oder
+`/goal@research_bot pause`. Namen des Haupt-Bots und angemeldeter, aktiver
+Agenten-Bots werden erkannt, unabhängig von Groß- und Kleinschreibung.
+Ersetze die Beispielnamen durch die Namen deiner Bots. `/stop` und
+`/goal pause` wirken damit auch während einer laufenden Antwort. Befehle an
+andere Bots bleiben ohne Antwort und lösen bei tybo nichts aus. Das Menü
+meldet nur der Haupt-Bot an, damit es in Gruppen nicht mehrfach erscheint.
+
+Bei einem eindeutigen Tippfehler fragt tybo in Telegram etwa „Meintest du
+/help?“ und führt nichts aus. Schicke den gewünschten Befehl danach selbst.
+Das gilt nur für ein einzelnes Befehlswort mit genau einem fehlenden,
+zusätzlichen, falschen oder mit seinem Nachbarn vertauschten Zeichen.
+Mehrdeutige Fälle bleiben normale Nachrichten, ebenso `/usr/bin`, `/etc`
+und `/newspaper`. Browser und Terminal behalten ihre bisherige Erkennung.
+
 ### Memory
 Diese Befehle gehen in Telegram, im Browser und im Terminal gleich, die
 Antworten kommen auf Deutsch.
@@ -215,17 +303,33 @@ Antworten kommen auf Deutsch.
 | Befehl | Wirkung |
 |---|---|
 | `/remember <Fakt>` | Fakt dauerhaft speichern; Passwörter und Schlüssel lehnt er ab, sie gehören in die `.env` |
-| `/forget <Text>` | Ersten gespeicherten Fakt loeschen, der den Text enthaelt |
+| `/forget <Text>` | Passenden Fakt endgueltig loeschen und seinen Text bestaetigen; bei mehreren Treffern zuerst auswaehlen |
 | `/memory` oder `/facts` | Alle gespeicherten Fakten anzeigen, Passwörter und Schlüssel maskiert |
 | `/track <Ziel>` | Ziel anlegen, mit Frist: `/track <Ziel> \| deadline: <Frist>` (etwa `morgen`, `2026-12-01`) |
-| `/done <Text>` | Erstes passendes Ziel als erledigt markieren |
-| `/cancel <Text>` | Erstes passendes Ziel verwerfen |
+| `/done <Text>` | Passendes offenes Ziel erledigen und seinen Text bestaetigen; bei mehreren Treffern zuerst auswaehlen |
+| `/cancel <Text>` | Passendes offenes Ziel streichen und seinen Text bestaetigen; bei mehreren Treffern zuerst auswaehlen |
 | `/goals` | Aktive Ziele anzeigen |
 | `/recall <Suche>` (auch `/search`, `/find`) | Die fuenf besten Treffer im Verlauf dieses Chats |
 | `/learn <URL oder Text>` | Quelle in die Knowledge Base destillieren |
+| `/wissen [Seite]` | Aktive Wissenseinträge mit Kennung anzeigen, etwa `/wissen 2` für die nächste Seite |
+| `/wissen loeschen <Kennung>` | Genau einen Wissenseintrag samt ersetzten Vorgängern nach Rückfrage löschen |
 
-Ohne Text dahinter zeigt der Befehl, wie er benutzt wird. Die Ziele hier
+Schreibbefehle ohne den nötigen Text zeigen, wie sie benutzt werden. Die Ziele hier
 sind gespeicherte Ziele, nicht `/goal` (siehe unten).
+
+Bei `/forget`, `/done` und `/cancel` braucht der Suchtext mindestens drei Zeichen.
+Ist er kuerzer, bittet tybo um einen genaueren Text und aendert nichts.
+Ein eindeutiger Treffer wird sofort angewendet. Passen mehrere Eintraege,
+zeigt tybo eine Auswahl mit Knoepfen, im Terminal mit Nummern. Erst die Auswahl
+aendert genau diesen Eintrag; **„Keins davon“** laesst alles stehen. Bei mehr als
+zehn Treffern siehst du die aeltesten zehn mit einem Hinweis. Kann die Auswahl
+nicht zugestellt werden, bleibt alles unveraendert und tybo bittet um einen
+genaueren Suchtext. Ohne Treffer nennt es das ebenfalls.
+
+Die Bestaetigung nennt den betroffenen Text, etwa `Vergessen: „Ich fahre ein altes Auto".`.
+Geheimnisse aus alten Eintraegen erscheinen maskiert; sehr lange Texte sind auf
+3.500 Zeichen mit `…` gekuerzt. Das gilt mit Supabase und mit der lokalen Ablage.
+`/forget` loescht endgueltig, es gibt dabei kein Rueckgaengig.
 
 In Telegram gelten weiter die frueheren Schreibweisen ohne Schraegstrich:
 `remember: <Fakt>`, `forget: <Text>`, `track: <Ziel> | deadline: <Frist>`,
@@ -250,9 +354,17 @@ Erinnerungen mit Uhrzeit funktionieren, steht in [Erinnerungen](erinnerungen.md)
 | `/stop` | Laufende Antwort oder Ziel-Arbeit im Topic sofort abbrechen |
 
 ### Sessions & Topics
+
+Die Session-Funktionen von `/new` und `/routine` brauchen
+`SESSION_MODE=resume`. Einschalten mit `tybo setup modelle`,
+„Fortlaufende Gespräche je Topic?“ auf Ja, speichern; die Änderung gilt
+nach einem Neustart des Bots. Ohne Session-Modus beginnt jede Nachricht
+frisch; `/new` beendet trotzdem das Kennzeichen für fremde Inhalte.
+
 | Befehl | Wirkung |
 |---|---|
-| `/new` oder `/reset` | Session des aktuellen Topics neu starten (Destillat laeuft vorher automatisch) |
+| `/new` oder `/reset` | Session des aktuellen Topics neu starten; bei genügend Inhalt einen Rückblick anstoßen |
+| `/routine [Hinweis]` | Den in der Session gezeigten Ablauf als Routine einfrieren |
 | `/topics` | Topic→Agent-Zuordnung dieses Chats anzeigen, inkl. ID des aktuellen Topics |
 
 Schreibst du in ein **neues, noch nicht zugeordnetes Topic**, fragt der Bot
@@ -275,6 +387,7 @@ Haupt-Bot, und Mentions bleiben normale Nachrichten an den Topic-Agenten.
 ### Sonstiges
 | Befehl | Wirkung |
 |---|---|
+| `/start` | Nur Telegram: Begrüßung mit `/help`, `/new` und `/stop` |
 | `/help` | Spickzettel aller Befehle im Chat |
 | `/tasks` | Offene Human-in-the-Loop-Aufgaben anzeigen |
 | `/kern` | Festen Kern zeigen (siehe [Fester Kern](#fester-kern)); `/kern entwurf`, `/kern setzen <text>`, `/kern loeschen` |
@@ -282,14 +395,88 @@ Haupt-Bot, und Mentions bleiben normale Nachrichten an den Topic-Agenten.
 | `/faeden zu <nr>` / `/faeden alle` | Faden schließen / auch die geschlossenen der letzten 7 Tage |
 | `/erinnerungen` | Offene Erinnerungen aller Gespräche mit Kennung (siehe [Erinnerungen](erinnerungen.md)) |
 | `/erinnerungen absagen <kennung>` | Erinnerung absagen, eine Serie ganz |
-| `/credit` | Verbrauch deines Agent-SDK-Credits im aktuellen Abrechnungszyklus |
-| `/plan` | Erkannter/konfigurierter Plan-Ceiling des Credit Guards |
+| `/credit` | Verbrauchszähler mit rechnerischen Kostenmeldungen, keine Abbuchungen vom Abo. `claude -p` mit Abo-Anmeldung zählt gegen die [Limits des Abos](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan), geprüft 21.11.2026. Echte Limit-Fenster: `/motor` oder Einstellungen → Status, soweit gemessen. |
+| `/plan` | Eigene Obergrenze und Zählerzyklus; nach einem Limit-Fehler gilt dessen Zählerstand als Obergrenze, kein nachgewiesenes Monatslimit. Ohne gesetzte oder gelernte Obergrenze keine Warnung. [Anthropic zur Abo-Anmeldung](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan), geprüft 21.11.2026. |
 | `/voice <Text>` | Antwort zusaetzlich als Sprachnachricht |
 | `/sprachagent` | Sprachagenten aus Rezepten: `liste` (auch `/sprachagenten`), `testen <kennung>`, `loeschen <kennung>` mit Rückfrage, `link <kennung>` (siehe [Sprachagenten](sprechen.md#befehl-sprachagent)) |
 
 Faellt Claude aus und ein Fallback-Modell will ein schreibendes Tool nutzen
 (Datei senden, Deploy), fragt der Bot vorher per Button um Erlaubnis; ohne
 Antwort innerhalb von 10 Minuten gilt das als abgelehnt.
+
+## Daten löschen
+
+### Ein Gespräch entfernen
+
+1. Öffne das Web-Gespräch oder verwaltete Topic in der WebUI und dort das
+   Menü mit den drei Punkten. Wähle „Löschen“.
+2. Lies die Rückfrage. Beim Topic tippe den angezeigten Namen genau ein.
+   Der Fokus liegt zuerst auf „Abbrechen“; ein zweites Enter löscht nicht
+   versehentlich.
+3. Wähle **„Löschen“**, um den lokalen Web-Verlauf samt Anhängen und Session
+   beziehungsweise das Topic samt Telegram-Nachrichten, Zuordnung, Name und
+   Session zu entfernen. Mit Supabase bleibt der Nachrichtenverlauf in der
+   Datenbank und damit über die Suche auffindbar. Die Rückfrage sagt das.
+4. Soll auch dieser Nachrichtenverlauf aus der Datenbank verschwinden,
+   wähle stattdessen **„Samt Verlauf im Gedächtnis löschen“**. Das entfernt
+   seine Suchvektoren, Abschnitte und Einträge zur Neuindizierung mit.
+
+Bei **beiden** Wegen bleiben Fakten und Ziele aus dem Gespräch,
+Wissenseinträge, gespeicherte Bilder, offene Fäden, Rückfragen, Dateien von
+Meldungen und Job-Logs. Bilder können keinem Gespräch eindeutig zugeordnet
+werden. Ohne Supabase fehlen der zweite Knopf und der Satz über den
+bleibenden Datenbankverlauf. Direktchat und General lassen sich nicht löschen.
+
+Meldet die Datenbank einen Fehler, bleibt das Gespräch sichtbar und das
+Menü zeigt den Fehler. Bereits gelöschte Zeilen können bei einem Teilfehler
+fehlen. Meldet Telegram nach erfolgreicher Verlaufslöschung einen Fehler,
+heißt es „Verlauf gelöscht, Topic besteht noch.“ Prüfe diese Meldung vor
+einem erneuten Versuch.
+
+### Einen Wissenseintrag löschen
+
+1. Schreibe `/wissen` in Telegram, im Browser oder im Terminal-Chat.
+   Du erhältst bis zu 20 aktive Einträge mit Titel und vollständiger Kennung.
+   `/wissen 2`, `/wissen 3` und so weiter blättern weiter.
+2. Kopiere die Kennung des gewünschten Eintrags und schreibe
+   `/wissen loeschen <Kennung>`, wobei du `<Kennung>` durch die kopierte
+   Zeichenfolge ersetzt.
+3. Prüfe die Kennung in der Rückfrage und wähle „Löschen“ oder „Abbrechen“.
+   Die Freigabe gilt zehn Minuten. Hat sich der Eintrag inzwischen geändert,
+   musst du ihn erneut zum Löschen auswählen.
+
+Nach erfolgreicher Löschung sind der Eintrag und alle durch ihn ersetzten
+Vorgänger aus Wissensliste, Suche und neuem Kontext entfernt. Nachrichten,
+Fakten, Ziele, Bilder und lokale Ablagen bleiben erhalten. Bereits im
+Gespräch ausgegebene Texte, etwa die Liste aus `/wissen`, und laufende
+Sessions behalten ihre Inhalte; `/new` beginnt eine frische Session.
+Ohne Supabase ist diese Wissensverwaltung nicht verfügbar.
+
+### Datenbank und privaten Speicherordner leeren
+
+Dieser Befehl ist für die eingerichtete Supabase-Datenbank gedacht. Er startet
+keinen Bot und löscht keine Telegram-Topics.
+
+1. Öffne ein Terminal und gib `tybo daten loeschen` ein.
+2. Lies die angezeigten Zahlen: Nachrichten (`messages`) und ihre Abschnitte
+   (`message_chunks`), Fakten und Ziele (`memory`), Wissen (`knowledge`),
+   Bilder und Dateien (`assets`), Neuindizierung (`embedding_reindex_queue`)
+   sowie Dateien im privaten Speicherordner. Genau diese Daten werden entfernt,
+   einschließlich verwaister Dateien in diesem Speicherordner.
+3. Wenn du diesen Umfang unwiderruflich leeren willst, tippe genau
+   `DATEN LOESCHEN` ein und drücke Enter. Jede andere Eingabe bricht ab.
+   Eine Bestätigung über eine Pipe oder Datei wird nicht angenommen.
+4. Warte auf die Ergebnismeldung. Bei einem Fehler können Teile bereits
+   gelöscht sein; ein erneuter Aufruf zählt den verbliebenen Bestand.
+
+Es bleiben `.env`, `config/` einschließlich des festen Kerns, lokale
+Web-Gespräche samt Anhängen und Sessions, Telegram-Nachrichten, Erinnerungen,
+offene Fäden, Rückfragen, Dateien von Meldungen, Job-Logs, Sicherungen und
+andere Tabellen. Ohne Supabase wird nichts gelöscht, auch das Gedächtnis in
+Dateien bleibt. Während des Löschens keine neuen Gespräche oder Jobs starten:
+Ein laufender Bot kann neue Daten schreiben. Laufende Sessions behalten ihren
+Kontext; die Seitenleiste kann bis zum nächsten regulären Neustart alte Zeiten
+anzeigen. Der Befehl startet selbst nichts neu.
 
 ## Medien
 
@@ -299,11 +486,12 @@ Antwort innerhalb von 10 Minuten gilt das als abgelehnt.
 
 ## Wenn etwas nicht funktioniert
 
-- Bot antwortet nicht: bis ~30 s warten (laengere Claude-Antworten), dann im
-  [Developer Guide](developer-guide.md#betrieb--troubleshooting) nachsehen.
-- Antwort kommt von OpenRouter/Ollama statt Claude: Claude war kurzzeitig nicht
-  erreichbar (Rate Limit, Auth). Der Bot sagt dir, welches Backend geantwortet
-  hat; das renkt sich normalerweise von selbst wieder ein.
+- Bot antwortet nicht: Im Reiter „Status“ nachsehen, wenn die WebUI noch
+  erreichbar ist; sonst [Bot antwortet nicht](troubleshooting.md#bot-antwortet-nicht).
+- Antwort kommt vom Ersatzmodell statt Claude: Den Ursachenhinweis im
+  Gespräch beachten. Anmeldung, Nutzungslimit und Suchpfad brauchen
+  unterschiedliche Abhilfe, siehe
+  [Claude Code antwortet nicht](troubleshooting.md#claude-code-antwortet-nicht).
 - Der Bot wirkt "vergesslich" innerhalb eines Topics: pruefe mit `/topics`, ob
   du im erwarteten Topic bist, und ob evtl. jemand `/new` ausgefuehrt hat.
 - Der Bot arbeitet an etwas Falschem oder zu lange: `/stop` bricht sofort ab.

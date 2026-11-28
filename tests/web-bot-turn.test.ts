@@ -114,11 +114,12 @@ describe("createBotChat", () => {
     expect(webChatId("abc")).toBe("web:abc");
     expect(state.coreCalls[0]).toMatchObject({ userMessage: "Was weißt du über mich?", chatId: "web:abc", agentName: "general" });
     expect(state.saved).toEqual([
-      { chat_id: "web:abc", role: "user", content: "Was weißt du über mich?", metadata: { channel: "web" } },
+      { chat_id: "web:abc", role: "user", content: "Was weißt du über mich?", metadata: { channel: "web", msgId: expect.any(String) } },
       { chat_id: "web:abc", role: "assistant", content: reply, metadata: { agent: "general", channel: "web" } },
     ]);
     // unverändert, mit Tag
     expect(state.intents).toEqual([reply]);
+    expect(state.coreCalls[0]!.currentMessageId).toBe(state.saved[0]!.metadata?.msgId);
     expect(state.restarts).toHaveLength(1);
   });
 

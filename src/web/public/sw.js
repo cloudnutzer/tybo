@@ -385,6 +385,12 @@ const SHARE_TYPES = {
   "image/gif": "image",
   "image/webp": "image",
   "application/pdf": "document",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "document",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "document",
+  "text/csv": "document",
+  "text/plain": "document",
+  "application/vnd.ms-excel": "document",
   "audio/ogg": "audio",
   "audio/opus": "audio",
   "audio/mp4": "audio",
@@ -400,9 +406,10 @@ const SHARE_TYPES = {
   "video/webm": "video",
   "video/x-matroska": "video",
 };
-/** Endungen für Dateien ohne Typ, wie attachmentKind in app.js */
+/** Endungen wie attachmentKind in app.js; Office/Text immer mit Endung */
 const SHARE_EXTENSIONS = {
   png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image", pdf: "document",
+  docx: "document", xlsx: "document", pptx: "document", csv: "document", txt: "document",
   ogg: "audio", oga: "audio", opus: "audio", m4a: "audio", wav: "audio", mp3: "audio", mpeg: "audio",
   mp4: "video", m4v: "video", mov: "video", webm: "video", mkv: "video",
 };
@@ -432,10 +439,13 @@ function shareFresh(at, now) {
 /** Art einer geteilten Datei; null, wenn sie kein erlaubter Anhang ist */
 function shareKind(file) {
   const type = String(file.type || "").toLowerCase();
+  const match = /\.([a-z0-9]+)$/i.exec(String(file.name || ""));
+  const ext = match ? match[1].toLowerCase() : "";
+  if (["docx", "xlsx", "pptx", "csv", "txt"].includes(ext)) return SHARE_EXTENSIONS[ext];
+  if (SHARE_TYPES[type] === "document" && type !== "application/pdf") return null;
   if (SHARE_TYPES[type]) return SHARE_TYPES[type];
   if (type && type !== "application/octet-stream") return null;
-  const match = /\.([a-z0-9]+)$/i.exec(String(file.name || ""));
-  return match ? SHARE_EXTENSIONS[match[1].toLowerCase()] || null : null;
+  return SHARE_EXTENSIONS[ext] || null;
 }
 
 /** Textfeld aus dem Formular; Dateien und alles andere ergeben leeren Text */

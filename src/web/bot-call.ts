@@ -68,10 +68,11 @@ import { getAgentConfigOrGeneral, getUserProfile } from "../agents/base";
 import { addCallRecap } from "../lib/call-recap";
 import { storeOr } from "../lib/store";
 import { sessionKeyFor } from "../lib/store/message-rules";
-import { describeApplied, extractIntentTags, gateTurnIntents, type IntentGateDeps, type IntentTarget, type TurnIntentResult } from "../lib/intent-gate";
+import { describeApplied, gateTurnIntents, type IntentGateDeps, type IntentTarget, type TurnIntentResult } from "../lib/intent-gate";
 import { shortStamp } from "../lib/schedule/planner";
 import { effectiveTimeZone } from "../lib/when";
 import type { ProcessedIntents } from "../lib/memory";
+import { recurrenceText } from "../lib/schedule/overview";
 import { reserveBudget, settleBudget } from "../lib/daily-budget";
 import { isIntakeClosed } from "../lib/execution-context";
 import { getMemoryContext } from "../lib/memory";
@@ -217,7 +218,7 @@ export function createCallMemory(
 
 /** Merk-Tags im Gespräch durch das Tor: Suche im eigenen Verlauf ist kein fremder Inhalt */
 export function callIntents(gateDeps?: Partial<IntentGateDeps>) {
-  return (text: string, target: IntentTarget): Promise<TurnIntentResult> => gateTurnIntents(text, { uses: [] }, target, gateDeps);
+  return (text: string, target: IntentTarget): Promise<TurnIntentResult> => gateTurnIntents(text, { uses: [] }, { ...target, receipt: false }, gateDeps);
 }
 
 /**
@@ -226,7 +227,7 @@ export function callIntents(gateDeps?: Partial<IntentGateDeps>) {
  * Vorschläge. null, wenn nichts gemerkt und nichts vorgeschlagen wurde.
  */
 export function callMemoryNotice(applied: ProcessedIntents[], staged: number): string | null {
-  const sum: Required<Omit<ProcessedIntents, "asked" | "remindersAdded" | "goalsFailed" | "goalChangesFailed" | "factsRefused">> = { goalsAdded: [], goalsCompleted: [], goalsCancelled: [], factsAdded: [], factsRemoved: [], knowledgeAdded: [] };
+  const sum: Required<Omit<ProcessedIntents, "asked" | "remindersAdded" | "remindersFailed" | "goalsFailed" | "goalChangesFailed" | "factsRefused">> = { goalsAdded: [], goalsCompleted: [], goalsCancelled: [], factsAdded: [], factsRemoved: [], knowledgeAdded: [] };
   for (const p of applied) for (const k of Object.keys(sum) as Array<keyof typeof sum>) sum[k].push(...(p[k] ?? []));
   // Erinnerungen aus [REMIND:] (Issue #322), mit Zeitpunkt in USER_TIMEZONE
   const reminders = applied.flatMap(p => p.remindersAdded ?? []);
@@ -237,7 +238,7 @@ export function callMemoryNotice(applied: ProcessedIntents[], staged: number): s
     ...sum.goalsCancelled.map(t => `- Ziel gestrichen: ${t}`),
     ...sum.factsRemoved.map(t => `- Vergessen: ${t}`),
     ...sum.knowledgeAdded.map(t => `- Wissen gespeichert: ${t}`),
-    ...reminders.map(r => `- Erinnerung: ${r.text} (${shortStamp(Date.parse(r.dueAt), effectiveTimeZone())})`),
+    ...reminders.map(r => `- ${r.recurrence ? "Serie" : "Erinnerung"}: ${r.text} (${shortStamp(Date.parse(r.dueAt), effectiveTimeZone())}${r.recurrence ? `; ${recurrenceText(r.recurrence)}` : ""})`),
   ];
   if (!lines.length && !staged) return null;
   // Markdown im Verlauf: Absätze mit Leerzeile, die Liste Zeile für Zeile
@@ -793,8 +794,7 @@ export function createBotCall(deps: BotCallDeps): BotCallPort {
           } catch (e) {
             log(`Kontext fürs nächste Tippen nicht gemerkt (${e instanceof Error ? e.name : typeof e})`);
           }
-          // Merk-Tags (#259)
-          if (!extractIntentTags(record.rawText)) return;
+          // Herkunft auch ohne Merk-Tags beobachten, damit sie im Folgeturn gilt (#580).
           const t: IntentTarget = {
             chatId: where.chatId,
             ...(where.topicId !== null ? { topicId: where.topicId } : {}),

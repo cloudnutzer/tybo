@@ -55,10 +55,12 @@ import { resetEngineShutdownForTests } from "../src/lib/engines/calls";
 import { resetCodexMcpLogForTests } from "../src/lib/engines/codex";
 import { setCodexMcpInputsForTests, setCodexMcpReaderForTests } from "../src/lib/engines/codex-mcp";
 import { setToolParityReadersForTests } from "../src/lib/engines/tool-parity";
+import { PROJECT_ROOT } from "../src/lib/env";
 import { resetAgentCapacity } from "../src/lib/execution-context";
 import { setClaudeNotesSourceForTests } from "../src/lib/prompt-builder";
 import { resetStore } from "../src/lib/store";
 import { resetSupabaseClient } from "../src/lib/supabase";
+import { resetSupabaseAvailability } from "../src/lib/supabase-request";
 import { resetCallTurnsForTests } from "../src/web/call-turns";
 
 /** Arbeitsspeicher, mit dem die Tests rechnen (3 Plätze) */
@@ -98,6 +100,8 @@ process.env.ENGINE_USAGE_FILE_PATH = join(mkdtempSync(join(tmpdir(), "tybo-test-
 // Sperren (Issue #669): auch nach setSwitchStateFileForTests(null) nie den echten Zustand lesen.
 const switchStateDir = mkdtempSync(join(tmpdir(), "tybo-test-switch-"));
 let switchTestNo = 0;
+const originDir = mkdtempSync(join(tmpdir(), "tybo-test-origin-"));
+const messageQueueDir = mkdtempSync(join(tmpdir(), "tybo-test-message-queue-"));
 process.env.ENGINE_SWITCH_FILE_PATH = join(switchStateDir, "engine-switch-0.json");
 // Zeitzone immer gesetzt, nie gelöscht: Unter bun 1.3 (CI) bleibt die
 // Zeitzone nach einem `delete process.env.TZ` für den Rest des Prozesses
@@ -110,14 +114,19 @@ resetAgentCapacity({ totalmem: TEST_TOTALMEM });
 beforeEach(() => {
   // Ein frischer Standard je Test; ausdrückliche setSwitchStateFileForTests-Pfade gehen weiter vor.
   process.env.ENGINE_SWITCH_FILE_PATH = join(switchStateDir, `engine-switch-${++switchTestNo}.json`);
+  process.env.TYBO_CONVERSATION_ORIGIN_PATH = join(originDir, `origin-${switchTestNo}.json`);
+  process.env.TYBO_MESSAGE_QUEUE_PATH = join(messageQueueDir, `queue-${switchTestNo}.sqlite`);
   // Auch Codex-Turns mit nur teilweise ersetzten Prompt-Quellen bleiben vom echten ~/.claude fern.
   setClaudeNotesSourceForTests(() => "");
   // MCP-Anbindung: weder private MCP-Dateien noch Credentials oder .env lesen.
   // Jeder Test beginnt leer; nur gezielte MCP-Tests setzen eigene Quellen ein.
   const missingFile = () => { throw Object.assign(new Error("Testdatei fehlt"), { code: "ENOENT" }); };
-  setCodexMcpReaderForTests(missingFile);
+  // Eine leere Projektdatei unterdrückt auch den eingebauten MCP-Standard.
+  const projectMcpFiles = [join("/test-projekt", "config", "mcp-servers.json"), join(PROJECT_ROOT, "config", "mcp-servers.json")];
+  const mcpText = (path: string) => projectMcpFiles.includes(path) ? '{"servers":{}}' : missingFile();
+  setCodexMcpReaderForTests(mcpText);
   // Der Werkzeugbestand ersetzt auch seine Plan-Umgebung, ohne den globalen MCP-Leser zu ändern (Issue #665).
-  setToolParityReadersForTests({ text: missingFile, children: missingFile, stat: missingFile,
+  setToolParityReadersForTests({ text: mcpText, children: missingFile, stat: missingFile,
     inspectSkills: missingFile, planEnv: () => ({}) });
   setCodexMcpInputsForTests({ parentEnv: () => ({}), projectRoot: () => "/test-projekt",
     settings: () => ({}), lookup: () => undefined, secrets: () => [] });
@@ -129,4 +138,5 @@ beforeEach(() => {
   resetCallTurnsForTests();
   resetStore();
   resetSupabaseClient();
+  resetSupabaseAvailability();
 });

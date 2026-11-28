@@ -13,6 +13,14 @@ import { PROJECT_ROOT } from "../src/lib/env";
 import type { CodexSkillLinksInput } from "../src/lib/engines/codex-skills";
 import { readCodexUsage } from "../src/lib/engines/codex-usage";
 import { recordUsage } from "../src/lib/engines/usage";
+import type { LocalImportReport } from "../src/lib/store/local-import";
+
+const importedReport = (completedNow = false): LocalImportReport => ({
+  facts: { added: 3, existing: 0, rejected: 0, failed: 0 },
+  goals: { added: 1, existing: 0, rejected: 0, failed: 0 },
+  reminders: { added: 2, existing: 0, rejected: 0, failed: 0 },
+  complete: true, completedNow,
+});
 
 interface RoutineMenu {
   offerStatus?: "sent" | "none" | "unknown";
@@ -27,6 +35,8 @@ function setup(overrides: Partial<BackgroundServices> = {}, env: Record<string, 
   const lines: string[] = [];
   let threadDeps: Parameters<BackgroundServices["startThreadReminders"]>[0] | undefined;
   const services: Partial<BackgroundServices> = {
+    startMessageRecovery: () => () => {},
+    importLocalStores: async () => importedReport(),
     // Nie die echte Claude CLI (Issue #566)
     inspectClaude: async () => ({ engine: "claude", checked: true, installed: true, loggedIn: true }),
     checkCodex: async () => ({ engine: "codex", checked: true, installed: false, loggedIn: false }),
@@ -42,7 +52,8 @@ function setup(overrides: Partial<BackgroundServices> = {}, env: Record<string, 
     watchDeps: (root => (events.push(`watchDeps ${root}`), { marker: "watch-deps", send: async (text: string, meta: unknown) => (plainAlerts.push({ text, meta }), { sent: true, recorded: true }) })) as never,
     startRoutineWatch: (deps => ((watchArgs = deps), events.push("routineWatch"), { id: "watch" })) as never,
     startThreadReminders: (deps => ((threadDeps = deps), events.push("threadReminders"), { id: "threads" })) as never,
-    startReminderPlanner: (() => (events.push("planner"), { id: "planner" })) as never,
+    startIdleSessionDistiller: () => ({ stop() {}, idle: async () => {} }),
+    startReminderPlanner: () => (events.push("planner"), { owner: "planner", stop() {}, idle: async () => {} }),
     setSwitchNotifier: () => {},
     startSwitchWatch: () => () => {},
     installClaudeUsageMeasurement: () => () => {},
@@ -72,7 +83,103 @@ function setup(overrides: Partial<BackgroundServices> = {}, env: Record<string, 
 
 const tick = () => new Promise(r => setTimeout(r, 5));
 
+describe("startBackground: lokale Übernahme", () => {
+  const env = { SUPABASE_URL: "https://beispiel.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "sb_secret_attrappe" };
+
+  test("nur mit Supabase, mit Projektpfaden; bei hängender Übernahme wartet nur der Planer", async () => {
+    let finish!: (report: LocalImportReport) => void;
+    const calls: unknown[] = [];
+    const importing: BackgroundServices["importLocalStores"] = (e, root) => { calls.push([e, root]); return new Promise(resolve => { finish = resolve; }); };
+    const local = setup({ importLocalStores: importing });
+    await local.background.firstSweep;
+    expect(calls).toHaveLength(0);
+    const s = setup({ importLocalStores: importing, probeSchema: async () => null }, env);
+    await tick();
+    expect(calls).toEqual([[env, "/srv/tybo"]]);
+    expect(s.events).not.toContain("planner");
+    expect(s.events).toContain("sweep");
+    await s.background.firstSweep;
+    finish(importedReport());
+    await s.background.reminderPlanner.idle();
+    expect(s.events.slice(-2)).toEqual(["sweep", "planner"]);
+  });
+
+  test("hängender Versand der Übernahmemeldung hält die erste Ablaufprüfung nicht auf", async () => {
+    let sends = 0;
+    const notices = createBotNotices({
+      telegram: () => false,
+      send: () => { sends++; return new Promise(() => {}); },
+      sendStatusMessage: async () => {}, dmChatId: () => "",
+    });
+    const s = setup({ importLocalStores: async () => importedReport(true), probeSchema: async () => null }, env, {}, notices);
+    await tick();
+    expect(sends).toBe(1);
+    expect(s.events).toContain("sweep");
+    expect(s.events).not.toContain("planner");
+    await s.background.firstSweep;
+  });
+
+  test("Beenden während der Übernahme startet danach keinen Planer", async () => {
+    let finish!: (report: LocalImportReport) => void;
+    const s = setup({ importLocalStores: () => new Promise(resolve => { finish = resolve; }), probeSchema: async () => null }, env);
+    await tick();
+    s.background.reminderPlanner.stop();
+    finish(importedReport());
+    await s.background.reminderPlanner.idle();
+    expect(s.events).not.toContain("planner");
+  });
+
+  test.each([false, true])("Zahlen als Meldung über deliverToUser, Telegram: %s; Versandfehler kosten keinen Abschluss", async telegram => {
+    const sent: SendAndRecordInput[] = [];
+    let success = false;
+    const notices = createBotNotices({
+      telegram: () => telegram,
+      send: async input => (sent.push(input), { sent: success && telegram, recorded: success }),
+      sendStatusMessage: async () => {}, dmChatId: () => "4242",
+    });
+    const overrides = { importLocalStores: async () => importedReport(true), probeSchema: async () => null };
+    const s = setup(overrides, env, {}, notices);
+    await s.background.reminderPlanner.idle();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ text: "Übernommen aus der lokalen Ablage: 3 Fakten, 1 Ziel, 2 Erinnerungen.", source: "system", format: "plain" });
+    // Ohne chatId wählt die Outbox mit Telegram den Direktchat selbst.
+    expect(sent[0].chatId).toBe(telegram ? undefined : "web");
+    expect(s.lines).toContain("[ablage] Übernommen aus der lokalen Ablage: 3 Fakten, 1 Ziel, 2 Erinnerungen.");
+    expect(s.lines).toContain("WARN [ablage] Meldung nicht zugestellt; die Zahlen stehen im Log.");
+    success = true;
+    await setup({ ...overrides, importLocalStores: async () => importedReport(false) }, env, {}, notices).background.reminderPlanner.idle();
+    expect(sent).toHaveLength(1);
+  });
+
+  test("Fehlerantworten erscheinen nie im Log; Start läuft nach dem fehlgeschlagenen Versuch weiter", async () => {
+    const s = setup({ importLocalStores: async () => { throw new Error("privater Inhalt aus der Datenbank"); }, probeSchema: async () => null }, env);
+    await s.background.reminderPlanner.idle();
+    expect(s.lines.join("\n")).not.toContain("privater Inhalt");
+    expect(s.lines).toContain("WARN [ablage] Lokale Übernahme gescheitert; der nächste Bot-Start versucht es erneut.");
+    expect(s.events).toContain("planner");
+  });
+});
+
 describe("startBackground", () => {
+  test("stiller Rückblick nutzt dieselbe Umgebung und Zielprüfung, Beenden stoppt den Zeitgeber", async () => {
+    let deps!: Parameters<BackgroundServices["startIdleSessionDistiller"]>[0];
+    let stopped = false;
+    const env = { SESSION_MODE: "resume", USER_TIMEZONE: "Europe/Berlin" };
+    const s = setup({
+      startIdleSessionDistiller: d => { deps = d; return { stop() { stopped = true; }, idle: async () => {} }; },
+      topicDeleted: async (_chat, topic) => topic === 7,
+      webConversationExists: async id => id === "vorhanden",
+    }, env);
+    expect(deps.env()).toBe(env);
+    expect(deps.now()).toBeGreaterThan(0);
+    expect(await deps.conversationGone({ type: "telegram", chatId: "-123", topicId: 7 })).toBe(true);
+    expect(await deps.conversationGone({ type: "telegram", chatId: "-123", topicId: 8 })).toBe(false);
+    expect(await deps.conversationGone({ type: "web", conversationId: "vorhanden" })).toBe(false);
+    expect(await deps.conversationGone({ type: "web", conversationId: "gelöscht" })).toBe(true);
+    s.background.stopSwitchNotices();
+    expect(stopped).toBe(true);
+    await s.background.firstSweep;
+  });
   test.each(["local", "server"])("Job-Rückgaben im Profil %s beim Start und im Minutenlauf", async profile => {
     let calls = 0;
     const s = setup({}, { TYBO_PROFILE: profile }, {}, undefined, async () => { calls++; });
@@ -155,13 +262,13 @@ describe("startBackground", () => {
     s.background.stopSwitchNotices();
     expect(connections).toEqual([notices.deliverToUser, "watch", "stop", null]);
   });
-  test("Reihenfolge: Embedding, Logs, Jobs, Routinen-Wache, Fäden, Erinnerungen, dann die erste Ablauf-Prüfung", async () => {
+  test("Reihenfolge ohne Übernahme: Embedding, Logs, Jobs, Routinen-Wache, Fäden, erste Ablauf-Prüfung, Erinnerungen", async () => {
     const s = setup();
     await s.background.firstSweep;
-    expect(s.events.slice(0, 9)).toEqual(["checkEmbedding", "drain", "rotate", "jobs /srv/tybo true", "watchDeps /srv/tybo", "routineWatch", "threadReminders", "planner", "sweep"]);
+    expect(s.events.slice(0, 9)).toEqual(["checkEmbedding", "drain", "rotate", "jobs /srv/tybo true", "watchDeps /srv/tybo", "routineWatch", "threadReminders", "sweep", "planner"]);
     expect(s.background.routineWatch).toEqual({ id: "watch" } as never);
     expect(s.background.threadReminders).toEqual({ id: "threads" } as never);
-    expect(s.background.reminderPlanner).toEqual({ id: "planner" } as never);
+    expect(s.background.reminderPlanner.owner).toBe("planner");
   });
 
   test("Abweichung des Embedding-Anbieters als Warnung, nachgezogene Einträge im Log", async () => {

@@ -54,7 +54,7 @@ describe("Vorlage example.ts", () => {
 
   test("leere Liste: keine Einträge, Hinweis", async () => {
     const outcome = await runSource(exampleSource, { env: ENV, now: NOW, fetch: fakeFetch(() => json([])).fn });
-    expect(outcome).toMatchObject({ status: "ok", section: { items: [], note: "Nothing new today" } });
+    expect(outcome).toMatchObject({ status: "ok", section: { items: [], note: "Heute keine neuen Einträge." } });
   });
 
   test("401: failed ohne Antworttext", async () => {

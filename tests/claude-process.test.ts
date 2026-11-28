@@ -155,14 +155,14 @@ describe("Fehler-Auswertung über die öffentlichen Wege", () => {
   test("Textformat: nur Textmuster, Text getrimmt", async () => {
     current = fakeProcess({ output: "  Failed to authenticate.  \n" });
     const r = await callClaude({ prompt: "p" });
-    expect(r).toEqual({ text: "Failed to authenticate.", isError: true });
+    expect(r).toEqual({ text: "Failed to authenticate.", isError: true, errorKind: "auth" });
     current = fakeProcess({ output: "Hallo\n" });
     expect(await callClaude({ prompt: "p" })).toEqual({ text: "Hallo", isError: false });
   });
 
   test("callClaude JSON, kein gültiges JSON: Textmuster auf die Ausgabe", async () => {
     current = fakeProcess({ output: "OAuth token has expired" });
-    expect(await callClaude({ prompt: "p", outputFormat: "json" })).toEqual({ text: "OAuth token has expired", isError: true });
+    expect(await callClaude({ prompt: "p", outputFormat: "json" })).toEqual({ text: "OAuth token has expired", isError: true, errorKind: "auth" });
   });
 });
 

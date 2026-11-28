@@ -28,6 +28,7 @@ import type { SendAndRecordInput, SendAndRecordResult } from "../src/lib/outbox"
 import { buildPromptContext, buildResumePrompt, type PromptSources } from "../src/lib/prompt-builder";
 import { setPendingReviewsFileForTests, setReviewNotifier, takePendingReview } from "../src/lib/session-distill";
 import { getStore, resetStore } from "../src/lib/store";
+import * as memoryBackend from "../src/lib/store/supabase/memory";
 import { resetSupabaseClient } from "../src/lib/supabase";
 import { createHistorySearchHandler } from "../src/lib/tools/history-search";
 import { createVoiceContext } from "../src/lib/voice-brain/context";
@@ -38,6 +39,7 @@ import { pgAvailable, respondViaPg, startPg, type PgServer } from "./pg-harness"
 import { FAKE_SUPABASE_URL, useFakeSupabase } from "./supabase-fixture";
 
 const available = pgAvailable();
+const attachEmbedding = memoryBackend.attachEmbedding;
 
 if (!available.ok && process.env.CI) {
   test("PostgreSQL für die Geheimnisse in Fakten ist in der CI eingerichtet", () => {
@@ -103,6 +105,7 @@ describe.skipIf(!available.ok)("Geheimnisse in Fakten gegen das echte Schema", (
   let notices: string[];
   let out: string[];
   let logs: string[];
+  let embeddingWrites: Promise<void>[];
   let stopHandler: () => void;
   const spies: { mockRestore(): void }[] = [];
   const savedBudget = process.env.MEMORY_CONTEXT_CHARS;
@@ -114,8 +117,8 @@ describe.skipIf(!available.ok)("Geheimnisse in Fakten gegen das echte Schema", (
   };
   const rows = () => pg.admin.unsafe("SELECT id, content, embedding, archived_at FROM public.memory ORDER BY id") as Promise<{ id: unknown; content: string; embedding: unknown; archived_at: unknown }[]>;
   const memory = () => getStore().memory;
-  /** Der Vektor wird im Hintergrund nachgetragen */
-  const settled = () => new Promise(resolve => setTimeout(resolve, 300));
+  /** Auf den echten Hintergrundauftrag warten, einschließlich Datenbank-Update. */
+  const settled = () => Promise.all(embeddingWrites);
 
   const tybo = (...args: string[]) =>
     runTybo({
@@ -158,6 +161,12 @@ describe.skipIf(!available.ok)("Geheimnisse in Fakten gegen das echte Schema", (
     await pg.admin.unsafe("TRUNCATE public.memory, public.messages, public.embedding_settings RESTART IDENTITY CASCADE");
     await pg.admin.unsafe(`INSERT INTO public.embedding_settings (id, state, provider, model) VALUES (true, 'festgehalten', 'openai', 'text-embedding-3-small')`);
     embeddings = [];
+    embeddingWrites = [];
+    spies.push(spyOn(memoryBackend, "attachEmbedding").mockImplementation((...args) => {
+      const pending = attachEmbedding(...args);
+      embeddingWrites.push(pending);
+      return pending;
+    }));
     notices = [];
     out = [];
     logs = [];
@@ -241,14 +250,19 @@ describe.skipIf(!available.ok)("Geheimnisse in Fakten gegen das echte Schema", (
       expect(previews).toHaveLength(1);
       expect(previews[0]).toContain(SECRET_MASK);
       const stored = JSON.parse(readFileSync(join(root, "data", "pending-reviews.json"), "utf8"));
-      const decision = await decideReview("ok", Object.keys(stored.reviews ?? stored)[0], { takePendingReview, processIntents });
+      const id = Object.keys(stored.reviews ?? stored)[0];
+      const decision = await decideReview("ok", id, { takePendingReview, processIntents });
       const reply = decision.kind === "applied" ? decision.text : decision.kind;
       expect(reply).toBe(secretRefusedText());
       expect(reply).toContain(".env");
       await settled();
       expect(await rows()).toEqual([]);
       expect(embeddings).toEqual([]);
-      for (const part of rest) for (const shown of [previews[0], reply, logs.join("\n")]) expect(shown).not.toContain(part);
+      // Die zufällige Kennung des Vorschlags steht im Log („als Vorschlag 11dvj2b6 abgelegt“) und sah in
+      // der CI einmal wie der Teil " 11" einer PIN aus (#746). Sie ist kein Teil des Werts und zählt hier nicht.
+      expect(id).toMatch(/^[a-z0-9]+$/);
+      const withoutId = (shown: string) => shown.replaceAll(id, "<kennung>");
+      for (const part of rest) for (const shown of [previews[0], reply, logs.join("\n")]) expect(withoutId(shown)).not.toContain(part);
     });
 
     test.each(HARMLESS_FACTS)("Harmloses wird gespeichert und erreicht den Anbieter (Pfad, Hash, Verweis, Maske): %s", async text => {

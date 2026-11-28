@@ -84,6 +84,14 @@ export const SCHEMA_MARKERS: Record<SchemaFileName, SchemaMarker[]> = {
   "db/migrations/20261031_memory_facts_search.sql": [
     { kind: "function", name: "match_facts_checked", args: { p_provider: PROBE_VALUE, p_model: PROBE_VALUE, query_embedding: PROBE_VALUE } },
   ],
+  "db/migrations/20261119_message_identity.sql": [{ kind: "function", name: "message_identity_ready", args: {} }],
+  "db/migrations/20261122_fact_similarities.sql": [
+    { kind: "function", name: "embedding_fact_similarities", args: { p_provider: PROBE_VALUE, p_model: PROBE_VALUE, query_embedding: PROBE_VALUE } },
+  ],
+  "db/migrations/20261125_message_search_scope.sql": [
+    { kind: "function", name: "match_messages_in_chats_checked", args: { p_provider: PROBE_VALUE, p_model: PROBE_VALUE, query_embedding: PROBE_VALUE } },
+    { kind: "function", name: "search_messages_in_chats", args: { p_chat_ids: PROBE_VALUE } },
+  ],
 };
 
 /** Befehl, der fehlende Dateien einspielt */

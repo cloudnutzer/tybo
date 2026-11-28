@@ -7,6 +7,7 @@ import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { TEST_FLAGS } from "../scripts/check-processes";
 import { inheritedNames } from "./preload-env";
 import { createToolParitySnapshot } from "../src/lib/engines/tool-parity";
 import { ENGINE_IDS } from "../src/lib/engines/types";
@@ -32,13 +33,16 @@ test("entfernt Namen aus .env.example, TYBO_*, WEB_*, CLAUDE*; PATH und HOME ble
   );
 });
 
-test("im Testlauf ist nichts davon gesetzt, das Skript test lädt das Preload", async () => {
+test("im Testlauf nur isolierte Warteschlangen- und Herkunftspfade statt Betriebsvariablen; test lädt das Preload", async () => {
   const example = await readFile(join(import.meta.dir, "..", ".env.example"), "utf8");
   expect(example).toContain("MAX_AGENT_PROCESSES");
   expect(process.env.MAX_AGENT_PROCESSES).toBeUndefined();
-  expect(inheritedNames(example, process.env)).toEqual([]);
+  expect(inheritedNames(example, process.env).sort()).toEqual(["TYBO_CONVERSATION_ORIGIN_PATH", "TYBO_MESSAGE_QUEUE_PATH"]);
+  expect(process.env.TYBO_CONVERSATION_ORIGIN_PATH).toStartWith(join(tmpdir(), "tybo-test-origin-"));
+  expect(process.env.TYBO_MESSAGE_QUEUE_PATH).toStartWith(join(tmpdir(), "tybo-test-message-queue-"));
   const pkg = JSON.parse(await readFile(join(import.meta.dir, "..", "package.json"), "utf8"));
-  expect(pkg.scripts.test).toContain("--preload ./tests/preload-env.ts");
+  expect(pkg.scripts.test).toContain("scripts/check-tests.ts");
+  expect(TEST_FLAGS.join(" ")).toContain("--timeout 30000 --preload ./tests/preload-env.ts");
 });
 
 test("Werkzeugbestand bleibt mit Standardeingaben von echten Dateien und Verzeichnissen fern", () => {

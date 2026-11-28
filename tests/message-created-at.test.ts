@@ -184,12 +184,12 @@ describe("saveAndAnnounce: Live-Ereignis und Speicher mit demselben Zeitpunkt", 
     expect(r.events[0].createdAt).toBe(PAST);
   });
 
-  test("ungültiges oder zukünftiges created_at: nicht weitergegeben, Ereignis mit Speicherzeitpunkt", async () => {
+  test("ungültiges oder zukünftiges created_at: durch Eingangszeitpunkt ersetzt, gleich im Speicher und Ereignis", async () => {
     for (const value of ["2026-09-24", future()]) {
       const r = run(value);
       const before = Date.now();
       await r.save();
-      expect("created_at" in r.persisted[0]).toBe(false);
+      expect(r.persisted[0].created_at).toBe(r.events[0].createdAt);
       const at = Date.parse(r.events[0].createdAt);
       expect(at).toBeGreaterThanOrEqual(before);
       expect(at).toBeLessThanOrEqual(Date.now());
@@ -200,7 +200,7 @@ describe("saveAndAnnounce: Live-Ereignis und Speicher mit demselben Zeitpunkt", 
   test("ohne created_at wie bisher", async () => {
     const r = run(undefined);
     await r.save();
-    expect("created_at" in r.persisted[0]).toBe(false);
+    expect(r.persisted[0].created_at).toBe(r.events[0].createdAt);
     expect(Number.isFinite(Date.parse(r.events[0].createdAt))).toBe(true);
   });
 });

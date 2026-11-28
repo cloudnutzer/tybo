@@ -68,9 +68,9 @@ export function servicesUsage(): string {
     `${BRAND.cli} dienste <Dienst>        nur diesen Dienst; auch --service <Dienst>`,
     "",
     `Dienste: ${SERVICE_NAMES.join(", ")}, all`,
-    "all lässt software-update und wartung weg und nimmt supabase nur mit, wenn SUPABASE_URL auf dieses Gerät zeigt.",
+    "all lässt software-update, wartung und datenbank-sicherung weg und nimmt supabase nur mit, wenn SUPABASE_URL auf dieses Gerät zeigt.",
     "Unveränderte, schon geladene Dienste werden nicht neu geladen.",
-    "macOS: launchd. Linux: Bot und Supabase unter PM2, Check-in, Briefing, Wartung und Nachtcheck als systemd-Timer in der Zeitzone aus USER_TIMEZONE.",
+    "macOS: launchd. Linux: Bot und Supabase unter PM2, Check-in, Briefing, Wartung, Datenbank-Sicherung und Nachtcheck als systemd-Timer in der Zeitzone aus USER_TIMEZONE.",
     "Linux ohne systemd: Nachtcheck unter PM2 als Zeitplan (ohne pm2: cron), die übrigen Routinen als cron-Zeilen.",
   ].join("\n");
 }

@@ -36,8 +36,8 @@ export interface ProcessBackgroundDeps {
 }
 
 export const PROCESS_TEXT = {
-  photoFailed: "Could not download the photo from Telegram.",
-  failed: "Sorry, something went wrong processing your message on the local machine.",
+  photoFailed: "Das Foto konnte nicht von Telegram heruntergeladen werden. Schick es noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status.",
+  failed: "Deine Nachricht konnte auf diesem Rechner nicht verarbeitet werden. Versuch es noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status.",
 };
 
 /** Auftrag, wenn das Foto ohne eigenen Text kommt */

@@ -304,7 +304,7 @@ describe("tybo setup autostart (macOS)", () => {
     const first = await autostartStep.apply!({}, ctx);
     expect(first).toEqual({
       ok: true,
-      message: "Autostart eingerichtet: tybo läuft jetzt und startet mit dem Rechner.",
+      message: "Autostart eingerichtet: tybo läuft jetzt und startet, sobald du an diesem Mac angemeldet bist.",
       changed: [join(ctx.launchAgentsDir, `${NEW}.plist`)],
     });
     expect((await autostartStep.status(ctx)).state).toBe("erledigt");

@@ -1,3 +1,4 @@
+import { SCRIPT_FOREIGN_COMMANDS, SCRIPT_OWN_COMMANDS } from "./fixtures/bash-network-cases";
 /**
  * Issue #525: Merk-Vorschläge nur noch bei Inhalten aus dem Netz. Welche
  * Bash-Befehle als Netzabruf zählen, vor allem gh gegen eigene und fremde
@@ -305,7 +306,7 @@ describe("ohne Netz: wie bisher eigen", () => {
     "gh --version",
     "gh --help",
     "bun run check",
-    "git status && bun test",
+    "git status && bun run check",
     "ls ~/Downloads",
     "cat /etc/hosts",
     "grep -r gh src",
@@ -313,7 +314,7 @@ describe("ohne Netz: wie bisher eigen", () => {
     "git log --oneline | head",
     "cat ~/.config/gh/hosts.yml",
     'git commit -m "it\'s high time"',
-    'bash -c "$BEFEHL"',
+
   ])("%s", command => own(command));
 });
 
@@ -397,4 +398,13 @@ describe("Befehlskürzung: ein fremder Teil am Ende verschwindet nicht", () => {
     expect(open.tools[0]!.command!.length).toBe(MAX_COMMAND_CHARS);
     expect(classify(open.tools).status).toBe("foreign");
   });
+});
+
+
+describe("Skripte und App-Zugriff (#580)", () => {
+  test.each(SCRIPT_FOREIGN_COMMANDS)("fremd: %s", command => {
+    foreign(command);
+    expect(classifyTurnTools({ uses: [bashToolUse(command, OWNERS)] }, "/projekt", { githubOwners: OWNERS }).status).toBe("foreign");
+  });
+  test.each(SCRIPT_OWN_COMMANDS)("eigen: %s", command => own(command));
 });

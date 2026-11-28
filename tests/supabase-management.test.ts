@@ -60,6 +60,9 @@ describe("SCHEMA_FILES", () => {
       "tybo_20261021_base_grants",
       "tybo_20261031_memory_archive",
       "tybo_20261031_memory_facts_search",
+      "tybo_20261119_message_identity",
+      "tybo_20261122_fact_similarities",
+      "tybo_20261125_message_search_scope",
     ]);
   });
 

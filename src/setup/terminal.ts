@@ -378,8 +378,18 @@ class SetupRun {
     const known = existing;
     const values: SetupValues = {};
 
-    for (const baseField of step.fields) {
+    for (const baseField of step.describeFields?.(this.ctx) ?? step.fields) {
       if (baseField.visible && !baseField.visible({ ...known, ...enteredValues(values) })) continue;
+      if (baseField.kind === "confirm") {
+        this.out.line(`  ${baseField.help}`);
+        // Keine Zustimmung vom vorigen Versuch übernehmen. Enter ist Nein.
+        if (!(await this.askYesNo(baseField.label, false))) {
+          this.out.line("  Nicht bestätigt. Nichts wurde gespeichert.");
+          return null;
+        }
+        values[baseField.name] = "true";
+        continue;
+      }
       let field = baseField;
       if (baseField.choicesFrom) {
         const loaded = await this.loadChoices(baseField, step, values);
@@ -487,7 +497,11 @@ class SetupRun {
     if (step.id === "autostart") {
       const how = MANAGER_LABEL[(values.manager as AutostartManager | undefined) ?? (this.ctx.platform === "darwin" ? "launchd" : "pm2")] ?? "PM2";
       this.out.line(`  Autostart einrichten (${how}): ${BRAND.name} startet dann sofort im Hintergrund`);
-      this.out.line("  und künftig mit dem Rechner und nach Abstürzen von selbst.");
+      if (this.ctx.platform === "darwin") {
+        this.out.line("  und künftig ab deiner Anmeldung an diesem Mac und nach Abstürzen von selbst.");
+      } else {
+        this.out.line("  und künftig mit dem Rechner und nach Abstürzen von selbst.");
+      }
       this.out.line(`  Läuft ${BRAND.name} gerade schon in einem anderen Fenster (bun run start), dort erst beenden,`);
       this.out.line("  sonst holen sich zwei Bots dieselben Telegram-Nachrichten.");
       if (values.manager === "systemd") {
@@ -498,11 +512,12 @@ class SetupRun {
       return;
     }
     const entered = enteredValues(values);
-    const names = step.fields.filter(f => entered[f.name] !== undefined).map(f => f.label);
+    const fields = step.fields.filter(f => f.kind !== "confirm" && !f.transient);
+    const names = fields.filter(f => entered[f.name] !== undefined).map(f => f.label);
     this.out.line("  Zusammenfassung (ohne Werte):");
     if (names.length) this.out.line(`  Neu gesetzt: ${names.join(", ")}`);
     else this.out.line("  Keine neuen Eingaben; fehlende Teile werden aus den vorhandenen Werten ergänzt.");
-    const kept = step.fields.filter(f => entered[f.name] === undefined && f.kind !== "choice" && f.kind !== "yesno");
+    const kept = fields.filter(f => entered[f.name] === undefined && f.kind !== "choice" && f.kind !== "yesno");
     if (kept.length && names.length) this.out.line(`  Bleibt, wie es ist: ${kept.map(f => f.label).join(", ")}`);
   }
 
@@ -537,14 +552,35 @@ class SetupRun {
     if (warning) this.out.line(`  ${warning}`);
   }
 
-  /** Voraussetzungen und andere Schritte ohne Eingaben und ohne Schreiben: nur prüfen */
-  async checkOnly(step: SetupStep): Promise<Outcome> {
+  /** Reine Prüfung, bei angebotenem Fund mit genau einer bedingten Zustimmung. */
+  async checkOnly(step: SetupStep, initialStatus?: StepStatus): Promise<Outcome> {
     if (!step.test) return "unverändert";
+    let saved = false;
     for (;;) {
+      if (step.confirmation && step.apply) {
+        // Auch nach „Nochmal prüfen“ neu ermitteln: die Installation kann inzwischen fertig sein.
+        const status = initialStatus ?? await this.interrupt.guard(step.status(this.ctx));
+        initialStatus = undefined;
+        if (status.canConfirm) {
+          if (!(await this.askYesNo(step.confirmation.question, true))) {
+            this.out.line("  Nicht gespeichert.");
+            printItems(this.out, status.items);
+            return "übersprungen";
+          }
+          // Wie beim normalen Speichern: einen begonnenen Schreibvorgang zu Ende führen.
+          const result = await step.apply({ [step.confirmation.input]: "true" }, this.ctx);
+          this.progress!.changed.push(...result.changed);
+          this.progress!.failed = !result.ok;
+          this.out.line(`  ${result.message}`);
+          if (this.interrupt.requested) throw new AbortAfterWrite();
+          if (!result.ok) return "übersprungen";
+          saved = true;
+        }
+      }
       this.out.line("  Prüfe …");
       const result = await this.runTest(step, {});
       this.printTest(result);
-      if (result.ok) return "geprüft";
+      if (result.ok) return saved ? "gespeichert" : "geprüft";
       if (!(await this.askRetry("Nochmal prüfen"))) return "übersprungen";
     }
   }
@@ -569,7 +605,7 @@ class SetupRun {
       this.out.line(`  ${NO_CHANNEL_MESSAGE}`);
       if (await this.askYesNo("Trotzdem überspringen?", false)) return "übersprungen";
     }
-    if (!step.apply && step.fields.length === 0) return this.checkOnly(step);
+    if (step.confirmation || (!step.apply && step.fields.length === 0)) return this.checkOnly(step, status);
 
     let previous: SetupValues = {};
     for (;;) {
@@ -805,7 +841,9 @@ class SetupRun {
     } else {
       this.out.line(`  Zum Ausprobieren starten: cd ${this.ctx.root} && bun run start`);
       this.out.line("  (läuft, bis das Fenster geschlossen wird)");
-      this.out.line(`  Dauerhaft mit dem Rechner starten: ${BRAND.cli} setup autostart`);
+      this.out.line(this.ctx.platform === "darwin"
+        ? `  Dauerhaft ab der Anmeldung am Mac starten: ${BRAND.cli} setup autostart`
+        : `  Dauerhaft mit dem Rechner starten: ${BRAND.cli} setup autostart`);
     }
     await this.printWebHint();
   }

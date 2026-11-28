@@ -33,6 +33,8 @@ import {
 } from "../lib/settings";
 import { getSpeech } from "../lib/speech";
 import { describeThreadsSettings } from "../lib/threads/config";
+import { proactiveConfig } from "../lib/proactive/config";
+import { proactiveTimeZone } from "../lib/proactive/clock";
 import { InstructionsChanged, type InstructionsPort } from "./instructions";
 import type { VoicePort } from "./voice";
 import {
@@ -109,6 +111,11 @@ export function effectiveSettings(settings: SettingsData): EffectiveSettings {
     speech: { stt: speech.stt, tts: speech.tts, language: speech.language },
     // Offene Fäden (Issue #293): Datei, THREADS/THREADS_REMIND_DAYS/THREADS_QUIET_HOURS, Standard
     threads: describeThreadsSettings(process.env, s),
+    proactive: {
+      ...proactiveConfig(s),
+      timeZone: proactiveTimeZone(),
+      systemTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    },
   };
 }
 

@@ -36,9 +36,10 @@ export interface UpdateScopeDeps {
   restartPendingText: string;
 }
 
-export function createUpdateScope(deps: UpdateScopeDeps): (ctx: ScopedUpdate, run: () => Promise<void>) => Promise<void> {
-  return async (ctx, run) => {
-    const text = ctx.message?.text ?? "";
+export function createUpdateScope(deps: UpdateScopeDeps): (ctx: ScopedUpdate, run: () => Promise<void>, commandText?: string) => Promise<void> {
+  return async (ctx, run, commandText) => {
+    // Der Kanal entfernt den eigenen Botnamen vor dem Bereich, auch bei /goal@name pause.
+    const text = commandText ?? ctx.message?.text ?? "";
     if (runsImmediately(text)) return run();
     const threadId = ctx.msg?.message_thread_id;
     const key = sessionKeyFor(String(ctx.chat?.id ?? ""), threadId ?? null);

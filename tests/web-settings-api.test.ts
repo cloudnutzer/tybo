@@ -31,6 +31,9 @@ const ENV_KEYS = [
   "OPENROUTER_MODEL",
   "OLLAMA_MODEL",
   "FALLBACK_OFFLINE_ONLY",
+  "FALLBACK_K3",
+  "FALLBACK_K3_MODEL",
+  "FALLBACK_K3_PROVIDER",
   "TYBO_ENGINE",
 ] as const;
 const savedEnv: Record<string, string | undefined> = {};
@@ -99,6 +102,9 @@ describe("GET /api/settings", () => {
     expect(body.effective.aux.judge).toEqual({ value: "claude:claude-opus-5", source: "code" });
     expect(body.effective.aux.distill).toEqual({ value: "claude:claude-haiku-5-5", source: "code" });
     expect(body.effective.fallback).toEqual({
+      k3: { value: true, source: "code" },
+      k3Model: { value: "moonshotai/kimi-k3", source: "code" },
+      k3Provider: { value: "Fireworks", source: "code" },
       openrouterModel: { value: "minimax/minimax-m2.7", source: "code" },
       ollamaModel: { value: "qwen3:8b", source: "code" },
       offlineOnly: { value: false, source: "code" },
@@ -115,6 +121,55 @@ describe("GET /api/settings", () => {
 });
 
 describe("PATCH /api/settings", () => {
+  test("K3: false und true gespeichert, null erbt .env, ohne .env Standard an", async () => {
+    process.env.FALLBACK_K3 = "false";
+    process.env.FALLBACK_K3_MODEL = "vendor/k3-alternative";
+    process.env.FALLBACK_K3_PROVIDER = "Moonshot";
+    const ctx = await server();
+    const patch = async (k3: boolean | null) => {
+      const response = await ctx.api("/api/settings", "PATCH", { fallback: { k3 } });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    for (const k3 of [true, false]) {
+      const body = await patch(k3);
+      expect(await readFileJson()).toEqual({ fallback: { k3 } });
+      expect(body.effective.fallback.k3).toEqual({ value: k3, source: "settings" });
+      expect(body.inheritedModels.fallback.k3).toEqual({ value: false, source: "env" });
+      expect(body.effective.fallback.k3Model).toEqual({ value: "vendor/k3-alternative", source: "env" });
+      expect(body.effective.fallback.k3Provider).toEqual({ value: "Moonshot", source: "env" });
+    }
+    const reset = await patch(null);
+    expect(await readFileJson()).toEqual({});
+    expect(reset.effective.fallback.k3).toEqual({ value: false, source: "env" });
+    delete process.env.FALLBACK_K3;
+    const standard = await (await ctx.api("/api/settings")).json();
+    expect(standard.effective.fallback.k3).toEqual({ value: true, source: "code" });
+  });
+
+  test("K3: nur exakt false in .env schaltet ab", () => {
+    for (const value of ["false", "False", "FALSE", " false ", "0", "", "true"]) {
+      process.env.FALLBACK_K3 = value;
+      expect(effectiveSettings({}).fallback.k3).toEqual({ value: value !== "false", source: "env" });
+    }
+  });
+
+  test("Aufbewahrung: drei Fristen, Teiländerung, Rücksetzen und ungültige Wahl", async () => {
+    const ctx = await server();
+    await writeFile(file, JSON.stringify({ defaults: { effort: "low" } }));
+    for (const history of ["90d", "365d", "unlimited"]) {
+      const res = await ctx.api("/api/settings", "PATCH", { retention: { history } });
+      expect(res.status).toBe(200);
+      expect((await res.json()).restartRequired).toBe(false);
+      expect(await readFileJson()).toEqual({ defaults: { effort: "low" }, retention: { history } });
+    }
+    for (const retention of [{ history: "30d" }, { history: 90 }, { days: 90 }]) {
+      expect((await ctx.api("/api/settings", "PATCH", { retention })).status).toBe(400);
+      expect((await readFileJson() as SettingsData).retention?.history).toBe("unlimited");
+    }
+    expect((await ctx.api("/api/settings", "PATCH", { retention: { history: null } })).status).toBe(200);
+    expect(await readFileJson()).toEqual({ defaults: { effort: "low" } });
+  });
   test("Hook läuft nach Freigabe der Dateisperre, nur bei Erfolg; sein Fehler macht kein 500", async () => {
     let locked = false;
     let calls = 0;
@@ -306,6 +361,10 @@ describe("PATCH /api/settings", () => {
       { agents: { research: "claude-sonnet-5" } },
       { agents: { research: { model: 5 } } },
       { fallback: { offlineOnly: "true" } },
+      { fallback: { k3: "false" } },
+      { fallback: { k3: 0 } },
+      { fallback: { k3Model: "vendor/model" } },
+      { fallback: { k3Provider: "Moonshot" } },
       { fallback: { openrouterModel: false } },
       { aux: { judge: "gpt-5" } },
       { aux: { judge: "claude:" } },
@@ -714,7 +773,7 @@ describe("Geerbte Werte für den Reiter „Modelle\" (Issue #39)", () => {
           if (!reset.ok) throw new Error(reset.error);
           expect({ p, v: inh.aux[p] }).toEqual({ p, v: effectiveSettings(reset.value).aux[p] });
         }
-        for (const k of ["openrouterModel", "ollamaModel", "offlineOnly"] as const) {
+        for (const k of ["k3", "openrouterModel", "ollamaModel", "offlineOnly"] as const) {
           const reset = applySettingsPatch(settings, { fallback: { [k]: null } }, AGENT_NAMES);
           if (!reset.ok) throw new Error(reset.error);
           expect({ k, v: inh.fallback[k] }).toEqual({ k, v: effectiveSettings(reset.value).fallback[k] });

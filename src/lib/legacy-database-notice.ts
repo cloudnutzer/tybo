@@ -1,8 +1,9 @@
 /**
  * Hinweis auf eine Convex-Konfiguration aus früheren Versionen (Issue #324,
  * Entscheidung E1). Convex wird nicht mehr unterstützt: der Store
- * (src/lib/store) liest CONVEX_URL nicht. Ohne Supabase bleiben nur Fakten
- * und Ziele lokal (memory.json); für den Telegram-Verlauf gibt es dann keinen
+ * (src/lib/store) liest CONVEX_URL nicht. Ohne Supabase bleiben Fakten
+ * und Ziele lokal (memory.json.sqlite), dazu Erinnerungen unter data/;
+ * für den Telegram-Verlauf gibt es dann keinen
  * Speicher. Die Gespräche der WebUI liegen unabhängig davon unter data/web/.
  * Steht CONVEX_URL noch in der
  * Umgebung, sagt der Bot das einmal beim Start und nennt den Umzugsweg.
@@ -31,8 +32,8 @@ export function legacyDatabaseNotice(env: Env): string | null {
   const head = `${RETIRED_DATABASE_VARIABLE} ist gesetzt, aber Convex wird nicht mehr unterstützt; ${BRAND.name} liest dort nichts mehr.`;
   const supabase = filled(env, "SUPABASE_URL") && filled(env, "SUPABASE_SERVICE_ROLE_KEY");
   const tail = supabase
-    ? `Gespeichert wird in Supabase. Ist der Umzug fertig, ${RETIRED_DATABASE_VARIABLE} aus der .env entfernen (${MIGRATION_GUIDE}).`
-    : `Ohne Supabase speichert ${BRAND.name} nur Fakten und Ziele, lokal in memory.json; den Telegram-Verlauf speichert es nicht (Gespräche der WebUI liegen getrennt unter data/web/). Umzug nach Supabase: ${BRAND.cli} setup datenbank (${MIGRATION_GUIDE}).`;
+    ? `Gespeichert wird in Supabase. Lokale Fakten, offene Ziele und wartende Erinnerungen werden beim Start übernommen, Convex-Daten nicht. Ist der Umzug fertig, ${RETIRED_DATABASE_VARIABLE} aus der .env entfernen (${MIGRATION_GUIDE}).`
+    : `Einrichtung: ${BRAND.cli} setup datenbank. Ohne Supabase: Fakten und Ziele lokal in memory.json.sqlite, Erinnerungen in data/reminders.json.sqlite; den Telegram-Verlauf speichert es nicht. Gespräche der WebUI liegen getrennt unter data/web/. Lokale Einträge werden beim ersten Start mit Supabase übernommen (${MIGRATION_GUIDE}).`;
   return `${head} ${tail}`;
 }
 

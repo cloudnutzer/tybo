@@ -36,9 +36,11 @@ function withEnv<T>(values: Partial<Record<(typeof NAMES)[number], string>>, fn:
 /** Methoden, die unter Supabase schon gebaut sind und deshalb nicht werfen */
 const BUILT: Partial<Record<StorePart, string[]>> = {
   messages: [
+    "deleteSession",
     "save",
     "saveDisplayOnly",
     "recent",
+    "recentIds",
     "boardRows",
     "lastUserMessageAt",
     "search",
@@ -63,8 +65,10 @@ const BUILT: Partial<Record<StorePart, string[]>> = {
     "cancelGoal",
     "changedSince",
     "factVectors",
+    "factSimilarities",
     "matchingFacts",
     "matchingGoals",
+    "entryById",
     "archivedFacts",
     "archiveFact",
     "restoreFact",
@@ -75,8 +79,8 @@ const BUILT: Partial<Record<StorePart, string[]>> = {
   ],
   tasks: ["create", "update", "byId", "pending", "running", "stale", "heartbeat", "nodeStatus"],
   logs: ["write", "ping"],
-  knowledge: ["add", "search", "recent", "context"],
-  assets: ["upload", "setDescription", "byId", "recent", "search"],
+  knowledge: ["add", "search", "recent", "context", "byId", "deleteById"],
+  assets: ["deleteById", "upload", "setDescription", "byId", "recent", "search"],
 };
 
 /** Unter file gebaut: das Gedächtnis (Datei-Adapter, #316) */
@@ -208,6 +212,7 @@ describe("Nachrichten unter Supabase (#309, #310)", () => {
     expect(await store.messages.save({ chat_id: "1", role: "user", content: "x" })).toBe(false);
     expect(await store.messages.saveDisplayOnly({ chat_id: "1", role: "user", content: "x" })).toBe(false);
     expect(await store.messages.recent("1", 5, null)).toEqual([]);
+    expect(await store.messages.recentIds("1", 5, null)).toEqual([]);
     expect(await store.messages.boardRows(7)).toEqual([]);
     expect(await store.messages.search("1", "x", 5)).toEqual([]);
     expect(await store.messages.history("1", null, { limit: 5 })).toEqual([]);
@@ -257,6 +262,7 @@ describe("Fakten und Ziele unter Supabase (#311)", () => {
     expect(await store.memory.cancelGoal("x")).toBe(false);
     expect(await store.memory.changedSince(new Date(0))).toEqual([]);
     expect(await store.memory.factVectors({ vector: [1], config: { provider: "openai", model: "text-embedding-3-small" } })).toBeNull();
+    expect(await store.memory.factSimilarities({ vector: [1], config: { provider: "openai", model: "text-embedding-3-small" } })).toBeNull();
     expect(await store.memory.matchingFacts("x", 5)).toEqual([]);
     expect(await store.memory.matchingGoals("x", 5)).toEqual([]);
     expect(await store.memory.deleteFactById("1")).toBe(false);

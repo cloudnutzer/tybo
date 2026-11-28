@@ -2,9 +2,13 @@
  * Text-Eingang aus Telegram (Issue #344): was mit einer Textnachricht des
  * Besitzers passiert, bevor ein Agent antwortet. Reihenfolge:
  *
+ * Der Kanal verwirft zuvor Befehle an fremde Bots und entfernt eigene
+ * Botnamen für den Abgleich, vor Warteschlange und gezielten Job-Antworten.
  * 1. Topic-Namen nebenbei merken (ohne zu warten)
  * 2. Nachricht speichern, ein Zitat als kurzer Vermerk in den Metadaten
  * 3. Befehl der gemeinsamen Befehls-Schicht (Issue #74, seit #346 auch /credit): fertig
+ *    Bei fehlendem Pflicht-Argument folgt ein Nutzungshinweis als Klartext;
+ *    ein einzelnes ähnliches Befehlswort ergibt einen Vorschlag, keinen Turn.
  * 4. @agentbot-Erwähnung eines aktiven Agenten: dieser Agent antwortet
  * 5. Topic ohne Agent: einmal fragen, wem es gehört (Register, sonst alte Knöpfe)
  * 6. Antwort des Topic-Agenten bzw. von general
@@ -70,6 +74,7 @@ export interface TextReplyRequest<C> {
   ctx: C;
   chatId: string;
   userMessage: string;
+  currentMessageId: string;
   agentName: string;
   topicId?: number;
   threads: true;
@@ -81,6 +86,8 @@ export interface TextInboxDeps<C extends TextUpdate> {
   captureTopicName(topicId: number, message: unknown): Promise<unknown>;
   saveMessage(message: Message): Promise<unknown>;
   matchCommand(text: string): CommandMatch | null | undefined;
+  /** Nutzungshinweis oder Tippfehler-Vorschlag nach einem Fehltreffer, als Klartext statt Turn */
+  commandHint?(text: string): string | undefined;
   runCommand(ctx: C, chatId: string, topicId: number | undefined, text: string, match: CommandMatch): Promise<void>;
   agentForMention(text: string): { agent: string; cleanedText: string } | null;
   isActiveAgent(agent: string): boolean;
@@ -106,29 +113,37 @@ async function askForTopicAgent<C extends TextUpdate>(deps: TextInboxDeps<C>, ct
   }
 }
 
-export function createTelegramTextInbox<C extends TextUpdate>(deps: TextInboxDeps<C>): (ctx: C) => Promise<void> {
-  return async ctx => {
+export function createTelegramTextInbox<C extends TextUpdate>(deps: TextInboxDeps<C>): (ctx: C, commandText?: string) => Promise<void> {
+  return async (ctx, commandText) => {
     const text = ctx.message?.text?.trim();
     if (!text) return;
-    const chatId = String(ctx.chat?.id ?? "");
-    const topicId = ctx.message?.message_thread_id;
-
     if (await deps.jobReply?.(ctx)) return;
 
+    const chatId = String(ctx.chat?.id ?? "");
+    const topicId = ctx.message?.message_thread_id;
     if (topicId !== undefined) void deps.captureTopicName(topicId, ctx.message).catch(() => {});
 
     const quote = replyQuote(ctx.message);
-    const metadata = { topicId, messageId: ctx.message?.message_id, replyTo: quote?.text.slice(0, QUOTE_NOTE_CHARS) };
+    const currentMessageId = crypto.randomUUID();
+    const metadata = { msgId: currentMessageId, topicId, messageId: ctx.message?.message_id, replyTo: quote?.text.slice(0, QUOTE_NOTE_CHARS) };
+    // Speichern hat seine eigene Frist. Das Turn-Budget beginnt erst im
+    // Chat-Kern unter runExecution, nach Session-Sperre und freiem Platz.
     await deps.saveMessage({ chat_id: chatId, role: "user", content: text, metadata });
 
-    const match = deps.matchCommand(text);
+    const match = deps.matchCommand(commandText ?? text);
     if (match) {
       await deps.runCommand(ctx, chatId, topicId, text, match);
       return;
     }
 
+    const hint = deps.commandHint?.(commandText ?? text);
+    if (hint) {
+      await ctx.reply(hint, { message_thread_id: topicId });
+      return;
+    }
+
     const answer = (agentName: string, prompt: string) =>
-      deps.reply({ ctx, chatId, userMessage: promptWithQuote(prompt, quote), agentName, topicId, threads: true });
+      deps.reply({ ctx, chatId, userMessage: promptWithQuote(prompt, quote), currentMessageId, agentName, topicId, threads: true });
 
     // Gelöschte Agenten (Issue #49) kommen nicht mehr, auch wenn ihr Bot-Token noch gilt
     const mention = deps.agentForMention(text);

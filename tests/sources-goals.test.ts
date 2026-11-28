@@ -5,7 +5,7 @@
  * Supabase ohne Netz (memory-fixture.ts, Service-Schlüssel im Kopf).
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resetStore, type Backend } from "../src/lib/store";
@@ -15,6 +15,8 @@ import { runSource } from "../src/lib/sources/run";
 import { draftBriefing } from "../src/routines/briefing";
 import { useMemoryTable } from "./memory-fixture";
 import { useFakeSupabase } from "./supabase-fixture";
+import { openGoals } from "../src/lib/memory/service";
+import { updateJsonState } from "../src/lib/json-state";
 
 const ENV_KEYS = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "MEMORY_FILE_PATH", "GO_PROJECT_ROOT", "USER_TIMEZONE", "CONVEX_URL"];
 const cleanups: (() => void)[] = [];
@@ -134,11 +136,13 @@ describe("goalsSource über den Gedächtnis-Dienst", () => {
     ]);
   });
 
-  test("Supabase: completed=true fehlt, Abfrage mit dem Service-Schlüssel", async () => {
+  test("Supabase: erledigte Ziele fehlen, Abfrage mit dem Service-Schlüssel", async () => {
+    // Wie im echten Schema (Issue #518): erledigt ist type completed_goal, eine Spalte completed gab es nie.
+    // Der Adapter holt nur noch die Spalten eines Ziels (Issue #738), ein erfundenes Feld käme nicht mehr an
     const fake = useMemoryTable({
       rows: [
-        { type: "goal", content: "Laufen lernen", completed: false, deadline: null },
-        { type: "goal", content: "Alter Erfolg", completed: true, completed_at: "2026-10-05T08:00:00Z" },
+        { type: "goal", content: "Laufen lernen", deadline: null },
+        { type: "completed_goal", content: "Alter Erfolg", completed_at: "2026-10-05T08:00:00Z" },
         { type: "fact", content: "Alex trinkt Tee" },
       ],
     });
@@ -210,6 +214,7 @@ describe("Supabase scheitert: Rückfall auf lokale Ziele (draftBriefing)", () =>
       expect(failed).toBe(false);
       expect(part?.lines).toEqual(["• Steuer abgeben (bis 2026-11-30)", "• Bericht schreiben"]);
       expect(part?.count).toBe(2);
+      expect(existsSync(process.env.MEMORY_FILE_PATH + ".sqlite")).toBe(false);
     });
 
     test(`${name} ohne lokale Ziele: Fehlerhinweis statt „Keine offenen Ziele"`, async () => {
@@ -240,5 +245,42 @@ describe("Supabase scheitert: Rückfall auf lokale Ziele (draftBriefing)", () =>
     expect(failed).toBe(false);
     expect(part?.lines).toEqual(["Keine offenen Ziele"]);
     expect(part?.count).toBe(0);
+  });
+
+  test.each([false, true])("übernommene Kopie wird nie zum Rückfall, SQLite: %s; ursprünglicher Fehler bleibt", async sqlite => {
+    useFailingSupabase(unauthorized);
+    const copied = { ...FILE_MEMORY, supabaseImport: {
+      sourceId: "quelle", startedAt: NOW.toISOString(), completedAt: NOW.toISOString(), completedEntries: 2,
+      entries: { "goal:g1": "added", "goal:g2": "existing" },
+    } };
+    useLocalFile(copied);
+    const path = process.env.MEMORY_FILE_PATH!;
+    if (sqlite) updateJsonState(path, () => copied, () => {});
+    const file = sqlite ? path + ".sqlite" : path;
+    const before = { bytes: readFileSync(file), mtime: statSync(file).mtimeMs, mode: statSync(file).mode };
+    await expect(openGoals()).rejects.toThrow("Supabase");
+    expect((await briefingGoals()).failed).toBe(true);
+    const source = await runSource(goalsSource(), { now: NOW });
+    expect(source.status).toBe("failed");
+    expect(readFileSync(file)).toEqual(before.bytes);
+    expect(statSync(file).mtimeMs).toBe(before.mtime);
+    expect(statSync(file).mode).toBe(before.mode);
+    if (!sqlite) expect(existsSync(path + ".sqlite")).toBe(false);
+  });
+
+  test("Teillauf: bestätigtes Ziel bleibt draußen, noch nicht übernommenes bleibt als Rückfall", async () => {
+    useFailingSupabase(unauthorized);
+    useLocalFile({ ...FILE_MEMORY, goals: FILE_MEMORY.goals.map((g, i) => ({ ...g, id: `g${i}` })),
+      supabaseImport: { sourceId: "quelle", startedAt: NOW.toISOString(), entries: { "goal:g0": "added" } } });
+    const result = await openGoals();
+    expect(result.from).toBe("file");
+    expect(result.goals.map(g => g.content)).toEqual(["Bericht schreiben"]);
+  });
+
+  test("unlesbare lokale Markierung ersetzt den ursprünglichen Supabase-Fehler nicht", async () => {
+    useFailingSupabase(unauthorized);
+    useLocalFile({ ...FILE_MEMORY, supabaseImport: "kaputt" });
+    await expect(openGoals()).rejects.toThrow("Supabase");
+    expect(existsSync(process.env.MEMORY_FILE_PATH + ".sqlite")).toBe(false);
   });
 });

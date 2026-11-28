@@ -163,15 +163,15 @@ export class UploadStore {
   }
 
   /**
-   * Prüft Art und Größe allein aus den Bytes und legt die Datei als pending
-   * ab. name ist nur Anzeige; ohne Namen ein Standardname nach Art.
+   * Prüft Inhalt, Größe und bei Office/Text die Endung und legt als pending
+   * ab. name wird nie zum Pfad; andere Medien dürfen ohne Namen ankommen.
    */
   async save(conversationId: string, bytes: Uint8Array, name: string | undefined): Promise<SaveResult> {
     if (!isUploadConversationId(conversationId)) throw new Error("Ungültige Gesprächs-ID");
     if (bytes.length === 0) return { ok: false, status: 400, error: UPLOAD_TEXT.empty };
-    const check = checkMediaUpload(bytes);
+    const check = checkMediaUpload(bytes, name);
     // Erkannt, aber abgelehnt heißt: zu groß; nicht erkannt: Typ nicht erlaubt (auch SVG, HTML)
-    if (!check.ok) return { ok: false, status: detectMedia(bytes) ? 413 : 415, error: check.reason };
+    if (!check.ok) return { ok: false, status: detectMedia(bytes, name) ? 413 : 415, error: check.reason };
     return this.serial(conversationId, async () => {
       // Erst hier prüfen: ein Ablegen, das vor dem Löschen angenommen wurde, wartet in der Reihe
       if (this.removed.has(conversationId)) return { ok: false, status: 404, error: UPLOAD_TEXT.gone };

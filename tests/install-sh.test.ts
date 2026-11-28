@@ -1,6 +1,6 @@
 /**
  * Issue #144: install.sh (curl … | sh). Läuft in einem Temp-HOME mit einem
- * eigenen PATH, der nur Attrappen (git, bun, curl, uname, id, sudo, unzip)
+ * eigenen PATH, der nur Attrappen (git, xcode-select, bun, claude, curl, uname, id, sudo, unzip)
  * und einige harmlose Werkzeuge (sed, ls, mktemp, …) enthält. Jede Attrappe
  * schreibt ihren Namen, ihr Arbeitsverzeichnis und ihre Argumente in ein
  * Protokoll. Echtes Bun, Git oder curl erreicht das Skript so nie; auch der
@@ -21,6 +21,12 @@ const pkg = await Bun.file(resolve(import.meta.dir, "..", "package.json")).json(
 
 const SHELLS = ["/bin/sh", ...(existsSync("/bin/dash") ? ["/bin/dash"] : [])];
 const SEP = "\x1f";
+const BROWSER_QUESTION = "Einrichtung im Browser öffnen? [J/n]";
+const OTHER_ENGINE_QUESTION = "Einrichtung trotzdem mit einem anderen Motor starten? [j/N]";
+
+// ask_yes öffnet TYBO_TTY für jede Frage neu. Für „Bun j, Browser n“ legt
+// die Bun-Attrappe nach Installation/Upgrade die zweite Antwort hinein.
+const NEXT_ANSWER = 'if [ -n "${FAKE_NEXT_ANSWER:-}" ]; then cp "$FAKE_NEXT_ANSWER" "$TYBO_TTY"; fi';
 
 /** Protokollzeile einer Attrappe: Name, Arbeitsverzeichnis, Argumente */
 const LOG_LINE = `printf '%s' "$(basename "$0")${SEP}$(pwd)" >>"$MOCK_LOG"; for a in "$@"; do printf '${SEP}%s' "$a" >>"$MOCK_LOG"; done; printf '\\n' >>"$MOCK_LOG"`;
@@ -28,8 +34,14 @@ const LOG_LINE = `printf '%s' "$(basename "$0")${SEP}$(pwd)" >>"$MOCK_LOG"; for 
 const MOCKS: Record<string, string> = {
   id: `${LOG_LINE}\n[ "$1" = "-u" ] && echo "\${FAKE_UID:-1000}"\nexit 0`,
   uname: `${LOG_LINE}\necho "\${FAKE_UNAME:-Linux}"`,
+  "xcode-select": `${LOG_LINE}\n[ "$1" = "-p" ] || exit 1\necho /Library/Developer/CommandLineTools`,
   sudo: `${LOG_LINE}\nexit 1`,
   unzip: `${LOG_LINE}\nexit 0`,
+  claude: `${LOG_LINE}
+[ "$1" = "--version" ] || exit 2
+[ -z "\${FAKE_CLAUDE_FAIL:-}" ] || exit 1
+[ -z "\${FAKE_CLAUDE_SILENT:-}" ] || exit 0
+echo "2.1.300 (Claude Code)"`,
   curl: `${LOG_LINE}
 [ -n "\${FAKE_CURL_FAIL:-}" ] && exit 22
 out=""
@@ -41,24 +53,38 @@ printf 'bun-installer\\x1f%s\\x1f%s\\n' "$(pwd)" "$BUN_INSTALL" >>"$MOCK_LOG"
 [ -n "\${FAKE_INSTALLER_FAIL:-}" ] && exit 1
 mkdir -p "$BUN_INSTALL/bin"
 cp "$FAKE_BUN_SRC" "$BUN_INSTALL/bin/bun"
+${NEXT_ANSWER}
 exit 0
 EOF`,
   bun: `${LOG_LINE}
 state="$FAKE_STATE/bun-version"
 case "$1" in
   --version) if [ -f "$state" ]; then cat "$state"; else echo "\${FAKE_BUN_VERSION:-1.3.10}"; fi ;;
-  upgrade) [ -n "\${FAKE_UPGRADE_FAIL:-}" ] && exit 1; echo "\${FAKE_UPGRADE_TO:-1.4.0}" >"$state" ;;
+  upgrade)
+    [ -n "\${FAKE_UPGRADE_FAIL:-}" ] && exit 1
+    echo "\${FAKE_UPGRADE_TO:-1.4.0}" >"$state"
+    ${NEXT_ANSWER} ;;
   install) [ -n "\${FAKE_INSTALL_FAIL:-}" ] && exit 1; exit 0 ;;
   link) exit 0 ;;
   --no-env-file)
+    if [ -p /dev/stdin ]; then printf 'setup-pipe\\n' >>"$MOCK_LOG"; fi
     IFS= read -r line || true
     printf 'setup-stdin${SEP}%s\\n' "$line" >>"$MOCK_LOG"
     # was tybo setup sieht: Projektordner und das Bun, das which findet
     printf 'setup-env${SEP}%s${SEP}%s\\n' "\${TYBO_ROOT:-}" "$(command -v bun || true)" >>"$MOCK_LOG"
-    [ -n "\${FAKE_SETUP_FAIL:-}" ] && exit 1 ;;
+    [ -n "\${FAKE_SETUP_FAIL:-}" ] && exit 1
+    if [ -n "\${FAKE_SETUP_EXIT:-}" ]; then
+      printf '%s\\n' "\${FAKE_SETUP_ERROR:-}" >&2
+      exit "$FAKE_SETUP_EXIT"
+    fi ;;
 esac
 exit 0`,
   git: `${LOG_LINE}
+if [ -n "\${FAKE_GIT_BROKEN:-}" ]; then
+  echo "Git-Attrappe: Standardausgabe"
+  echo "Git-Attrappe: Fehlerausgabe" >&2
+  exit 1
+fi
 if [ "$1" = "clone" ]; then
   [ -n "\${FAKE_CLONE_FAIL:-}" ] && exit 128
   mkdir -p "$5/.git" "$5/scripts" && : >"$5/scripts/tybo.ts"; exit 0
@@ -71,10 +97,19 @@ case "$1 $2" in
     if [ -n "\${FAKE_TOPLEVEL:-}" ]; then echo "$FAKE_TOPLEVEL"; else (cd "$d" && pwd -P); fi ;;
   "remote get-url") [ -n "\${FAKE_ORIGIN:-}" ] || exit 2; echo "$FAKE_ORIGIN" ;;
   "symbolic-ref --short") echo "\${FAKE_BRANCH:-master}" ;;
-  "status --porcelain") [ -n "\${FAKE_DIRTY:-}" ] && echo " M src/bot.ts"; exit 0 ;;
+  "status --porcelain")
+    if [ -n "\${FAKE_STATUS:-}" ]; then printf '%s\\n' "$FAKE_STATUS";
+    elif [ -n "\${FAKE_DIRTY:-}" ]; then echo " M src/bot.ts"; fi
+    exit 0 ;;
   "fetch origin") [ -n "\${FAKE_FETCH_FAIL:-}" ] && exit 1; exit 0 ;;
   "merge-base --is-ancestor") [ -n "\${FAKE_DIVERGED:-}" ] && exit 1; exit 0 ;;
-  "pull --ff-only") exit 0 ;;
+  "pull --ff-only")
+    [ -n "\${FAKE_PULL_FAIL:-}" ] && exit 1
+    [ -z "\${FAKE_STATUS:-}" ] || rm -f "$d/config/mcp-servers.json"
+    exit 0 ;;
+  "rev-parse --verify") echo 1234567890abcdef ;;
+  "show 1234567890abcdef:.gitignore") echo config/mcp-servers.json ;;
+  "restore --source=HEAD") printf 'ursprünglich\\n' >"$d/config/mcp-servers.json" ;;
   "rev-parse --short") echo abc1234 ;;
   "rev-parse HEAD") [ -n "\${FAKE_NO_HEAD:-}" ] && exit 128; echo "\${FAKE_OLD_HEAD:-0123456789abcdef}" ;;
   "diff --quiet") [ -n "\${FAKE_DIFF_ERROR:-}" ] && exit 128; [ -n "\${FAKE_DB_CHANGED:-}" ] && exit 1; exit 0 ;;
@@ -83,7 +118,7 @@ exit 0`,
 };
 
 /** Echte Werkzeuge, die das Skript und die Attrappen brauchen; bash nur für den Attrappen-Installer */
-const REAL_TOOLS = ["sed", "tr", "ls", "mktemp", "rm", "mkdir", "cat", "cp", "basename", "bash", "sleep"];
+const REAL_TOOLS = ["sed", "tr", "ls", "mktemp", "rm", "mkdir", "cat", "cp", "grep", "basename", "bash", "sleep"];
 
 let root: string;
 let mockDir: string;
@@ -111,8 +146,10 @@ interface RunOptions {
   bunInPath?: boolean;
   /** Attrappen, die fehlen sollen */
   without?: string[];
-  /** Inhalt der TYBO_TTY-Datei; null = kein Terminal */
+  /** Inhalt der TYBO_TTY-Datei; null = kein Terminal, leer = Dateiende */
   tty?: string | null;
+  /** Neue Antwortquelle nach der Bun-Installation bzw. dem Upgrade */
+  afterBunAnswer?: string;
   /** Skript über die Standardeingabe (wie curl … | sh) */
   viaPipe?: boolean;
   /** anderes Skript statt install.sh */
@@ -152,6 +189,8 @@ async function run(opts: RunOptions = {}): Promise<RunResult> {
   await writeFile(log, "");
   const ttyFile = join(dir, "tty");
   if (opts.tty !== null) await writeFile(ttyFile, opts.tty ?? "");
+  const nextAnswer = join(dir, "next-answer");
+  if (opts.afterBunAnswer !== undefined) await writeFile(nextAnswer, opts.afterBunAnswer);
   await opts.prepare?.(home);
 
   const env: Record<string, string> = {
@@ -161,7 +200,9 @@ async function run(opts: RunOptions = {}): Promise<RunResult> {
     MOCK_LOG: log,
     FAKE_STATE: state,
     FAKE_BUN_SRC: join(mockDir, "bun"),
+    FAKE_NEXT_ANSWER: opts.afterBunAnswer !== undefined ? nextAnswer : "",
     TYBO_TTY: opts.tty === null ? join(dir, "kein-terminal") : ttyFile,
+    // Keine Umgebung des Testrechners erben: Standard ist Linux ohne Oberfläche.
     ...opts.env,
   };
   const script = opts.script ?? SCRIPT;
@@ -170,10 +211,14 @@ async function run(opts: RunOptions = {}): Promise<RunResult> {
   const child = Bun.spawn(cmd, {
     cwd: home,
     env,
-    stdin: opts.viaPipe ? Bun.file(script) : "ignore",
+    stdin: opts.viaPipe ? "pipe" : "ignore",
     stdout: "pipe",
     stderr: "pipe",
   });
+  if (opts.viaPipe) {
+    child.stdin!.write(await readFile(script));
+    await child.stdin!.end();
+  }
   const [exit, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
@@ -242,11 +287,35 @@ const localClaude = (body: keyof typeof CLAUDE_BODIES | false) => async (home: s
     await writeFile(file, "kein Programm");
     return;
   }
-  await writeFile(file, `#!/bin/sh\n${CLAUDE_BODIES[body]}\n`);
+  await writeFile(file, `#!/bin/sh\n${LOG_LINE.replace('$(basename "$0")', 'local-claude')}\n${CLAUDE_BODIES[body]}\n`);
   await chmod(file, 0o755);
 };
 
 const setupEnv = (r: RunResult) => r.calls.find(c => c[0] === "setup-env");
+const setupCalls = (r: RunResult) => named(r, "bun").filter(c => c[1] === "--no-env-file");
+
+/** Installation fertig, Einrichtung wartet; die Fortsetzung ist die letzte Zeile. */
+function expectWaitingForClaude(r: RunResult) {
+  expect(r.exit).toBe(0);
+  expect(r.stderr).toBe("");
+  expect(has(r, "bun", "install", "--frozen-lockfile")).toBe(true);
+  expect(has(r, "bun", "link")).toBe(true);
+  expect(setupCalls(r)).toEqual([]);
+  expect(r.stdout).toContain(OTHER_ENGINE_QUESTION);
+  expect(r.stdout).not.toContain(BROWSER_QUESTION);
+  expect(r.stdout).toContain("Keine lauffähige Claude CLI gefunden.");
+  expect(r.stdout).toContain("tybo ist installiert. Die Einrichtung wurde noch nicht gestartet.");
+  expect(r.stdout).toContain(`Erst die Claude CLI installieren und anmelden: ${CLAUDE_INSTALL}, danach ~/.local/bin/claude starten.`);
+  expect(r.stdout).not.toContain("Als Nächstes die Claude CLI installieren");
+  expect(r.stdout.split(CLAUDE_INSTALL)).toHaveLength(2);
+  expect(r.stdout).toContain("im Schritt „Modelle und Fallback“ einen anderen Motor wählen, etwa Codex.");
+  expect(r.stdout.indexOf("Erst die Claude CLI installieren")).toBeGreaterThan(r.stdout.indexOf("Node.js ist für tybo selbst nicht nötig"));
+  expect(r.stdout.indexOf("Node.js ist für tybo selbst nicht nötig")).toBeGreaterThan(r.stdout.indexOf("export BUN_INSTALL="));
+  const lastLine = r.stdout.trimEnd().split("\n").at(-1)!;
+  expect(lastLine).toMatch(/^tybo: Danach: cd .+ && tybo setup$/);
+  const target = named(r, "git").find(c => c[1] === "clone")!.at(-1)!;
+  expect(cdTarget(lastLine)).toBe(target);
+}
 
 /** Legt einen vorhandenen Klon an (für den zweiten Lauf) */
 const existingClone = (sub = "tybo") => async (home: string) => {
@@ -367,6 +436,212 @@ describe("install.sh: halber Download", () => {
 });
 
 for (const shell of SHELLS) {
+  describe(`install.sh unter ${shell}: Claude vor dem Assistenten (Issue #616)`, () => {
+    test.each(["", "\n", "n\n", "Nein\n", "vielleicht\n", "j"])("Claude fehlt, Antwort %j: fertig installiert, aber kein Assistent", async answer => {
+      const r = await run({ shell, viaPipe: true, without: ["claude"], tty: answer, env: { DISPLAY: ":0" } });
+      expectWaitingForClaude(r);
+      expect(named(r, "curl")).toEqual([]);
+      expect(named(r, "claude")).toEqual([]);
+    });
+
+    test("Claude fehlt mit --yes: Bun wird installiert, die Bestätigung bleibt Nein", async () => {
+      const r = await run({ shell, without: ["claude"], args: ["--yes"], bunInPath: false, tty: "", env: { DISPLAY: ":0" } });
+      expectWaitingForClaude(r);
+      expect(named(r, "bun-installer")).toHaveLength(1);
+      expect(named(r, "curl")).toHaveLength(1);
+      expect(named(r, "curl")[0]).toContain("https://bun.sh/install");
+    });
+
+    test("Anhalteanleitung zitiert Sonderzeichen im Ordner und steht nach allen anderen Hinweisen", async () => {
+      const r = await run({ shell, without: ["claude"], args: ["--dir", "mein 'tybo' $(kein-befehl)"], tty: "n\n" });
+      expectWaitingForClaude(r);
+    });
+
+    test("Claude im PATH: Versionsprüfung einmal nach bun link und vor dem Assistenten", async () => {
+      const r = await run({ shell, tty: "" });
+      expect(r.exit).toBe(0);
+      expect(named(r, "claude")).toEqual([["claude", "--version"]]);
+      expect(setupCalls(r)).toHaveLength(1);
+      expect(r.stdout).not.toContain(OTHER_ENGINE_QUESTION);
+      const probe = r.calls.findIndex(c => c[0] === "claude");
+      expect(probe).toBeGreaterThan(r.calls.findIndex(c => c[0] === "bun" && c[2] === "link"));
+      expect(probe).toBeLessThan(r.calls.findIndex(c => c[0] === "bun" && c[2] === "--no-env-file"));
+    });
+
+    test.each(["j\n", "Ja\n", "yes\n"])("Claude fehlt, ausdrückliche Bestätigung %j: Assistent im Terminal", async answer => {
+      const r = await run({ shell, without: ["claude"], tty: answer });
+      expect(r.exit).toBe(0);
+      expect(r.stdout).toContain(OTHER_ENGINE_QUESTION);
+      expect(r.stdout).not.toContain(BROWSER_QUESTION);
+      expect(r.stdout).not.toContain("Die Einrichtung wurde noch nicht gestartet.");
+      expect(setupCalls(r)).toEqual([["bun", "--no-env-file", join(r.home, "tybo/scripts/tybo.ts"), "setup"]]);
+      expect(named(r, "curl")).toEqual([]);
+    });
+
+    test.each(["FAKE_CLAUDE_FAIL", "FAKE_CLAUDE_SILENT"])("Claude im PATH unbrauchbar (%s): kein Assistent, Prüfung nur einmal", async variable => {
+      const r = await run({ shell, tty: "", env: { [variable]: "1", DISPLAY: ":0" } });
+      expectWaitingForClaude(r);
+      expect(named(r, "claude")).toEqual([["claude", "--version"]]);
+    });
+
+    test("Claude im PATH defekt, native Installation lauffähig: Assistent startet", async () => {
+      const r = await run({ shell, tty: "", env: { FAKE_CLAUDE_FAIL: "1" }, prepare: localClaude("ok") });
+      expect(r.exit).toBe(0);
+      expect(named(r, "claude")).toEqual([["claude", "--version"]]);
+      expect(named(r, "local-claude")).toEqual([["local-claude", "--version"]]);
+      expect(setupCalls(r)).toHaveLength(1);
+      expect(r.stdout).not.toContain(OTHER_ENGINE_QUESTION);
+      expect(r.stdout).toContain("Die Claude CLI im PATH startet nicht. Die lauffähige CLI liegt in ~/.local/bin.");
+      expect(r.stdout).not.toContain("das ist noch nicht im PATH");
+    });
+
+    test("Claude im PATH defekt, anderer Motor bestätigt: Assistent und Reparaturhinweis", async () => {
+      const r = await run({ shell, tty: "j\n", env: { FAKE_CLAUDE_FAIL: "1" } });
+      expect(r.exit).toBe(0);
+      expect(setupCalls(r)).toHaveLength(1);
+      expect(named(r, "claude")).toHaveLength(1);
+      expect(r.stdout).toContain("Die Claude CLI im PATH startet nicht (claude --version scheitert).");
+    });
+
+    test.each([false, "fails", "silent"] as const)("native CLI unbrauchbar (%s): kein Assistent", async body => {
+      const r = await run({ shell, without: ["claude"], tty: "", prepare: localClaude(body), env: { DISPLAY: ":0" } });
+      expectWaitingForClaude(r);
+    });
+
+    test("hängende native CLI liegt auch im PATH: dieselbe Datei nur einmal prüfen", async () => {
+      const script = join(root, `install-kurze-frist-${++counter}.sh`);
+      await writeFile(script, SOURCE.replace('CLAUDE_VERSION_TIMEOUT="15"', 'CLAUDE_VERSION_TIMEOUT="1"'));
+      const r = await run({
+        shell, script, without: ["claude"], tty: "", prepare: localClaude("hangs"),
+        extraPath: home => [join(home, ".local", "bin")],
+      });
+      expectWaitingForClaude(r);
+      expect(named(r, "local-claude")).toEqual([["local-claude", "--version"]]);
+    });
+
+    test.each(["--no-setup", "ohne Terminal", "Update"])("%s prüft ein claude im PATH weiterhin nicht", async mode => {
+      const r = await run({
+        shell, tty: mode === "ohne Terminal" ? null : "", args: mode === "--no-setup" ? [mode] : [],
+        env: { FAKE_CLAUDE_FAIL: "1", FAKE_ORIGIN: "https://github.com/cloudnutzer/tybo.git" },
+        prepare: mode === "Update" ? existingClone() : undefined,
+      });
+      expect(r.exit).toBe(0);
+      expect(named(r, "claude")).toEqual([]);
+      expect(setupCalls(r)).toEqual([]);
+      expect(r.stdout).not.toContain(OTHER_ENGINE_QUESTION);
+      expect(r.stdout).not.toContain("Die Einrichtung wurde noch nicht gestartet.");
+    });
+  });
+
+  describe(`install.sh unter ${shell}: Browser-Auswahl (Issue #599)`, () => {
+    const desktops: [string, Record<string, string>][] = [
+      ["macOS ohne Display-Variable", { FAKE_UNAME: "Darwin" }],
+      ["Linux mit X11", { DISPLAY: ":0" }],
+      ["Linux mit Wayland", { WAYLAND_DISPLAY: "wayland-0" }],
+    ];
+
+    for (const [desktop, env] of desktops) {
+      test.each(["J\n", "j\n", "\n", "n\n"])(`${desktop}, Antwort %j: genau der gewählte Weg`, async answer => {
+        const r = await run({
+          shell, tty: answer, args: ["--dir", "neuer tybo"],
+          env: { ...env, TYBO_ROOT: join(root, "fremde installation") },
+        });
+        const browser = answer !== "n\n";
+        const target = join(realpathSync(r.home), "neuer tybo");
+        expect(r.exit).toBe(0);
+        expect(r.stdout.split(BROWSER_QUESTION)).toHaveLength(2);
+        expect(setupCalls(r)).toEqual([
+          ["bun", "--no-env-file", join(target, "scripts/tybo.ts"), "setup", ...(browser ? ["--web"] : [])],
+        ]);
+        expect(setupEnv(r)?.[1]).toBe(target);
+        expect(r.calls.filter(c => c[0] === "setup-stdin")).toEqual([["setup-stdin", browser ? "" : "n"]]);
+        if (browser) {
+          expect(r.stdout).toContain("Adresse und Einmal-Code stehen gleich hier im Terminal; öffne die Adresse im Browser und gib dort den Code ein.");
+        } else {
+          expect(r.stdout).not.toContain("Adresse und Einmal-Code");
+          expect(r.stdout).toContain("Jetzt startet die Einrichtung (tybo setup).");
+        }
+      });
+    }
+
+    for (const system of ["Darwin", "Linux"]) {
+      test.each(["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"])(`${system} mit %s: Terminal ohne Frage, auch mit Display`, async variable => {
+        const r = await run({ shell, tty: "j\n", env: {
+          FAKE_UNAME: system, [variable]: "ssh-test", DISPLAY: "localhost:10.0", WAYLAND_DISPLAY: "wayland-0",
+        } });
+        expect(r.exit).toBe(0);
+        expect(r.stdout).not.toContain(BROWSER_QUESTION);
+        expect(setupCalls(r)).toEqual([["bun", "--no-env-file", join(r.home, "tybo/scripts/tybo.ts"), "setup"]]);
+        expect(r.calls.filter(c => c[0] === "setup-stdin")).toEqual([["setup-stdin", "j"]]);
+      });
+    }
+
+    test.each([{}, { DISPLAY: "", WAYLAND_DISPLAY: "", SSH_CONNECTION: "", SSH_TTY: "", SSH_CLIENT: "" }])(
+      "Linux ohne Oberfläche (%j): Terminal ohne Frage", async env => {
+        const r = await run({ shell, tty: "j\n", env });
+        expect(r.exit).toBe(0);
+        expect(r.stdout).not.toContain(BROWSER_QUESTION);
+        expect(setupCalls(r)).toEqual([["bun", "--no-env-file", join(r.home, "tybo/scripts/tybo.ts"), "setup"]]);
+      });
+
+    test("--yes bestätigt Bun, aber die Browser-Frage bleibt und n startet das Terminal", async () => {
+      const r = await run({ shell, args: ["--yes"], bunInPath: false, tty: "n\n", env: { DISPLAY: ":0" } });
+      expect(r.exit).toBe(0);
+      expect(r.calls.some(c => c[0] === "bun-installer")).toBe(true);
+      expect(r.stdout).not.toContain("Bun jetzt mit dem offiziellen Installer");
+      expect(r.stdout).toContain(BROWSER_QUESTION);
+      expect(setupCalls(r)).toEqual([["bun", "--no-env-file", join(r.home, "tybo/scripts/tybo.ts"), "setup"]]);
+    });
+
+    test.each(["Installation", "Upgrade"])("Bun-%s mit j, danach Browser n: getrennte Antworten", async action => {
+      const r = await run({
+        shell, tty: "j\n", afterBunAnswer: "n\n", bunInPath: action === "Upgrade",
+        env: { DISPLAY: ":0", ...(action === "Upgrade" ? { FAKE_BUN_VERSION: "1.3.9" } : {}) },
+      });
+      expect(r.exit).toBe(0);
+      expect(r.stdout).toContain(action === "Upgrade"
+        ? "Bun jetzt mit bun upgrade aktualisieren? [J/n]"
+        : "Bun jetzt mit dem offiziellen Installer von bun.sh installieren? [J/n]");
+      expect(r.stdout).toContain(BROWSER_QUESTION);
+      expect(setupCalls(r)).toEqual([["bun", "--no-env-file", join(r.home, "tybo/scripts/tybo.ts"), "setup"]]);
+    });
+
+    test("Browser über echte Skript-Pipe: Bun liest keinen Skriptrest, Installer läuft bis zum Ende", async () => {
+      const script = join(root, `install-pipe-${++counter}.sh`);
+      await writeFile(script, `${SOURCE}\nprintf 'Installer-Ende\\n'\n`);
+      const r = await run({ shell, script, viaPipe: true, tty: "J\n", env: { DISPLAY: ":0" } });
+      expect(r.exit).toBe(0);
+      expect(r.stdout).toContain(BROWSER_QUESTION);
+      expect(setupCalls(r)).toEqual([["bun", "--no-env-file", join(r.home, "tybo/scripts/tybo.ts"), "setup", "--web"]]);
+      expect(r.calls.filter(c => c[0] === "setup-stdin")).toEqual([["setup-stdin", ""]]);
+      expect(r.calls.some(c => c[0] === "setup-pipe")).toBe(false);
+      expect(r.stdout).toContain("Installer-Ende\n");
+    });
+
+    test.each([
+      ["Port belegt", "1", "Einrichtungsmodus konnte nicht starten: der Port ist belegt (127.0.0.1:3100)."],
+      ["Bot läuft", "1", "tybo läuft bereits. Die Einrichtung im Browser startet nicht daneben."],
+      ["Strg+C", "130", "Einrichtung abgebrochen."],
+    ])("Browser scheitert (%s): Exit 1, Terminal-Befehl und abschließende Hinweise", async (_reason, code, message) => {
+      const r = await run({
+        shell, viaPipe: true, tty: "J\n", args: ["--yes", "--dir", "neuer tybo"], bunInPath: false,
+        env: { DISPLAY: ":0", FAKE_SETUP_EXIT: code, FAKE_SETUP_ERROR: message },
+      });
+      const target = join(realpathSync(r.home), "neuer tybo");
+      expect(r.exit).toBe(1);
+      expect(setupCalls(r)).toEqual([["bun", "--no-env-file", join(target, "scripts/tybo.ts"), "setup", "--web"]]);
+      expect(r.stderr).toContain(message);
+      expect(r.stderr).toContain("Einrichtung nicht abgeschlossen. Später weiter mit:");
+      expect(r.stderr).toContain("&& tybo setup\n");
+      expect(r.stderr).not.toContain("&& tybo setup --web");
+      expect(cdTarget(r.stderr)).toBe(target);
+      expect(exportedBunInstall(r.stdout)).toBe(join(r.home, ".bun"));
+      expect(named(r, "claude")).toEqual([["claude", "--version"]]);
+      expect(r.stdout).not.toContain("Erst die Claude CLI installieren");
+      expect(r.stdout).toContain("Node.js");
+    });
+  });
+
   describe(`install.sh unter ${shell}`, () => {
     test("neue Installation: Klon nach ~/tybo, bun install, bun link, setup in dieser Reihenfolge", async () => {
       const r = await run({ shell, tty: "Antwort für setup\n" });
@@ -387,6 +662,8 @@ for (const shell of SHELLS) {
         ["setup-stdin", "Antwort für setup"],
       ]);
       expect(named(r, "curl")).toEqual([]);
+      expect(has(r, "git", "--version")).toBe(false);
+      expect(named(r, "xcode-select")).toEqual([]);
       expect(r.stdout).toContain("tybo: tybo ist installiert. Jetzt startet die Einrichtung");
     });
 
@@ -412,25 +689,32 @@ for (const shell of SHELLS) {
     });
 
     test("--no-setup: kein Setup, stattdessen der nächste Befehl", async () => {
-      const r = await run({ shell, args: ["--no-setup"], tty: "" });
+      const r = await run({ shell, without: ["claude"], args: ["--no-setup"], tty: "", env: { DISPLAY: ":0" } });
       expect(r.exit).toBe(0);
       expect(has(r, "bun", "link")).toBe(true);
       expect(r.calls.some(c => c[2] === "--no-env-file")).toBe(false);
       expect(r.stdout).toContain(`Weiter mit: cd ${join(r.home, "tybo")} && tybo setup`);
+      expect(r.stdout).toContain(`Oder im Browser: cd ${join(r.home, "tybo")} && tybo setup --web`);
+      expect(r.stdout).not.toContain(BROWSER_QUESTION);
+      expect(r.stdout).not.toContain(OTHER_ENGINE_QUESTION);
     });
 
-    test("ohne Terminal (auch mit --yes): kein Setup", async () => {
-      const r = await run({ shell, args: ["--yes"], tty: null });
+    test.each([false, true])("ohne Terminal (mit --yes: %s): kein Setup, auch mit Oberfläche", async yes => {
+      const r = await run({ shell, without: ["claude"], args: yes ? ["--yes"] : [], tty: null, env: { DISPLAY: ":0" } });
       expect(r.exit).toBe(0);
       expect(r.calls.some(c => c[2] === "--no-env-file")).toBe(false);
       expect(r.stdout).toContain("Weiter mit: cd");
+      expect(r.stdout).toContain("&& tybo setup --web");
+      expect(r.stdout).not.toContain(BROWSER_QUESTION);
+      expect(r.stdout).not.toContain(OTHER_ENGINE_QUESTION);
     });
 
     test("zweiter Lauf (SSH-origin): git pull --ff-only, kein Klon, kein Setup", async () => {
       const r = await run({
         shell,
+        without: ["claude"],
         tty: "",
-        env: { FAKE_ORIGIN: "git@github.com:cloudnutzer/tybo.git" },
+        env: { FAKE_ORIGIN: "git@github.com:cloudnutzer/tybo.git", DISPLAY: ":0" },
         prepare: existingClone(),
       });
       expect(r.exit).toBe(0);
@@ -438,9 +722,34 @@ for (const shell of SHELLS) {
       expect(has(r, "git", "-C", dir, "pull", "--ff-only", "origin", "master")).toBe(true);
       expect(named(r, "git").some(c => c[1] === "clone")).toBe(false);
       expect(r.calls.some(c => c[2] === "--no-env-file")).toBe(false);
+      expect(r.stdout).not.toContain(BROWSER_QUESTION);
+      expect(r.stdout).not.toContain(OTHER_ENGINE_QUESTION);
       expect(has(r, "bun", "install", "--frozen-lockfile")).toBe(true);
       expect(r.stdout).toContain(`Aktualisiert auf abc1234. Läuft tybo schon, einmal neu starten: cd ${dir} && bun run restart:request "Update"`);
     });
+
+    test("Issue #585: nur eigene MCP-Datei, Update und Rückgabe unverändert", async () => {
+      const content = '{"servers":{"eigen":{"command":"bun"}}}\r\n';
+      const r = await run({ shell, env: { FAKE_ORIGIN: repoCloneUrl(), FAKE_STATUS: " M config/mcp-servers.json" },
+        prepare: async home => {
+          await existingClone()(home);
+          await mkdir(join(home, "tybo", "config"));
+          await writeFile(join(home, "tybo", "config", "mcp-servers.json"), content);
+        } });
+      expect(r.exit).toBe(0);
+      expect(await readFile(join(r.home, "tybo", "config", "mcp-servers.json"), "utf8")).toBe(content);
+      expect(r.stdout.split("\n")).toContain("tybo: config/mcp-servers.json enthält eigene Einträge. Sie bleibt erhalten und gehört ab jetzt dir.");
+      expect(has(r, "git", "-C", join(r.home, "tybo"), "pull", "--ff-only", "origin", "1234567890abcdef")).toBe(true);
+      expect(has(r, "bun", "install", "--frozen-lockfile")).toBe(true);
+    });
+
+    test.each([" M config/mcp-servers.json\n M src/bot.ts", "M  config/mcp-servers.json", "MM config/mcp-servers.json", " D config/mcp-servers.json"])(
+      "Issue #585: keine Ausnahme für %s", async status => {
+        const r = await run({ shell, env: { FAKE_ORIGIN: repoCloneUrl(), FAKE_STATUS: status }, prepare: existingClone() });
+        expect(r.exit).toBe(1);
+        expect(r.stderr).toContain("lokale Änderungen in");
+        expect(named(r, "git").some(c => c.includes("restore") || c.includes("pull") || c.includes("fetch"))).toBe(false);
+      });
 
     test("Issue #560: Update ohne Änderung in db/: kein Hinweis auf Migrationen, Vergleich mit dem Stand vor dem Pull", async () => {
       const r = await run({ shell, tty: "", env: { FAKE_ORIGIN: "git@github.com:cloudnutzer/tybo.git", FAKE_OLD_HEAD: "feed1234" }, prepare: existingClone() });
@@ -734,10 +1043,10 @@ for (const shell of SHELLS) {
       expect(r.calls.some(c => c[2] === "--no-env-file")).toBe(false);
     });
 
-    test("git clone schlägt fehl: Abbruch", async () => {
-      const r = await run({ shell, tty: "", env: { FAKE_CLONE_FAIL: "1" } });
+    test.each(["Linux", "Darwin"])("git clone schlägt fehl (%s): Abbruch mit Hinweis auf Netz und Git", async system => {
+      const r = await run({ shell, tty: "", env: { FAKE_UNAME: system, FAKE_CLONE_FAIL: "1" } });
       expect(r.exit).toBe(1);
-      expect(r.stderr).toContain("git clone ist fehlgeschlagen");
+      expect(r.stderr).toBe("tybo: git clone ist fehlgeschlagen. Internetverbindung und Git prüfen (git --version), dann erneut versuchen.\n");
       expect(has(r, "bun", "install")).toBe(false);
     });
 
@@ -749,8 +1058,67 @@ for (const shell of SHELLS) {
       expect(linux.stderr).toContain("sudo dnf install git");
       const mac = await run({ shell, without: ["git"], env: { FAKE_UNAME: "Darwin" } });
       expect(mac.exit).toBe(1);
-      expect(mac.stderr).toContain("xcode-select --install");
-      for (const r of [linux, mac]) expect(named(r, "bun")).toEqual([]);
+      expect(mac.stderr).toBe("tybo: Git fehlt. Installieren mit: xcode-select --install, danach diesen Befehl erneut ausführen.\n");
+      for (const r of [linux, mac]) {
+        expect(named(r, "git")).toEqual([]);
+        expect(named(r, "xcode-select")).toEqual([]);
+        expect(named(r, "bun")).toEqual([]);
+        expect(named(r, "curl")).toEqual([]);
+        expect(existsSync(join(r.home, "tybo"))).toBe(false);
+      }
+    });
+
+    test.each([true, false])("macOS mit Git-Platzhalter: Abbruch vor Bun und Zielordner (xcode-select vorhanden: %s)", async xcodeAvailable => {
+      const r = await run({
+        shell,
+        args: ["--yes"],
+        bunInPath: false,
+        without: xcodeAvailable ? [] : ["xcode-select"],
+        env: { FAKE_UNAME: "Darwin", FAKE_GIT_BROKEN: "1" },
+      });
+      expect(r.exit).toBe(1);
+      expect(r.stderr).toBe("tybo: Git fehlt. Es öffnet sich gleich ein Fenster von macOS: auf Installieren klicken, warten, dann diesen Befehl erneut ausführen. Öffnet sich kein Fenster: xcode-select --install\n");
+      expect(r.stdout).toBe("");
+      // Auch ein gültiger xcode-select-Pfad wäre kein Nachweis für lauffähiges Git.
+      expect(named(r, "git")).toEqual([["git", "--version"]]);
+      expect(named(r, "xcode-select")).toEqual([]);
+      expect(named(r, "bun")).toEqual([]);
+      expect(named(r, "curl")).toEqual([]);
+      expect(named(r, "bun-installer")).toEqual([]);
+      expect(existsSync(join(r.home, ".bun"))).toBe(false);
+      expect(existsSync(join(r.home, "tybo"))).toBe(false);
+    });
+
+    test("macOS mit lauffähigem Git ohne xcode-select: Versionsprüfung vor Bun-Download und Klon", async () => {
+      const r = await run({ shell, args: ["--yes"], bunInPath: false, without: ["xcode-select"], env: { FAKE_UNAME: "Darwin" } });
+      expect(r.exit, r.stderr).toBe(0);
+      expect(named(r, "git")[0]).toEqual(["git", "--version"]);
+      const gitVersion = r.calls.findIndex(c => c[0] === "git" && c[2] === "--version");
+      const download = r.calls.findIndex(c => c[0] === "curl");
+      const clone = r.calls.findIndex(c => c[0] === "git" && c[2] === "clone");
+      expect(gitVersion).toBeGreaterThanOrEqual(0);
+      expect(download).toBeGreaterThan(gitVersion);
+      expect(clone).toBeGreaterThan(download);
+      expect(named(r, "xcode-select")).toEqual([]);
+      expect(named(r, "bun-installer")).toHaveLength(1);
+      expect(has(r, "bun", "install", "--frozen-lockfile")).toBe(true);
+    });
+
+    test("macOS-Update mit defektem Git: Git-Hinweis vor Zielprüfung, vorhandener Klon bleibt unverändert", async () => {
+      const r = await run({
+        shell,
+        args: ["--yes"],
+        bunInPath: false,
+        prepare: existingClone(),
+        env: { FAKE_UNAME: "Darwin", FAKE_GIT_BROKEN: "1" },
+      });
+      expect(r.exit).toBe(1);
+      expect(r.stderr).toContain("tybo: Git fehlt.");
+      expect(r.stderr).not.toContain("gehört nicht zu tybo");
+      expect(named(r, "git")).toEqual([["git", "--version"]]);
+      expect(named(r, "bun")).toEqual([]);
+      expect(named(r, "curl")).toEqual([]);
+      expect(await readFile(join(r.home, "tybo", "README.md"), "utf8")).toBe("tybo");
     });
 
     test("als root: Abbruch „bitte ohne sudo ausführen“", async () => {
@@ -769,8 +1137,8 @@ for (const shell of SHELLS) {
       expect(named(r, "git")).toEqual([]);
     });
 
-    test("fehlende Claude CLI: nativer Installer; Node.js nur für PM2 und npm", async () => {
-      const r = await run({ shell, tty: "" });
+    test("fehlende Claude CLI mit --no-setup: nativer Installer; Node.js nur für PM2 und npm", async () => {
+      const r = await run({ shell, without: ["claude"], args: ["--no-setup"], tty: "" });
       expect(r.stdout).toContain("tybo: Als Nächstes die Claude CLI installieren: curl -fsSL https://claude.ai/install.sh | bash (braucht weder Node.js noch sudo)");
       expect(r.stdout).not.toContain("npm install -g @anthropic-ai/claude-code");
       expect(r.stdout).not.toContain("Node.js installieren");
@@ -783,7 +1151,7 @@ for (const shell of SHELLS) {
         tty: "",
         prepare: async home => {
           await mkdir(join(home, "werkzeuge"));
-          for (const name of ["claude", "node"]) await executable(join(home, "werkzeuge", name));
+          await executable(join(home, "werkzeuge", "node"));
         },
         extraPath: home => [join(home, "werkzeuge")],
       });
@@ -793,11 +1161,54 @@ for (const shell of SHELLS) {
     });
 
     test("~/.local/bin/claude vorhanden, nicht im PATH: PATH-Hinweis statt Installationsbefehl", async () => {
-      const r = await run({ shell, tty: "", prepare: localClaude("ok") });
+      const r = await run({ shell, without: ["claude"], tty: "", env: { SHELL: "/bin/bash" }, prepare: localClaude("ok") });
       expect(r.exit).toBe(0);
-      expect(r.stdout).toContain("tybo: Die Claude CLI liegt in ~/.local/bin, das ist noch nicht im PATH: neue Sitzung öffnen.");
-      expect(r.stdout).toContain('  export PATH="$HOME/.local/bin:$PATH"');
+      expect(r.stdout).toContain("tybo: Die Claude CLI liegt in ~/.local/bin, das ist noch nicht im PATH. Ein im Assistenten übernommener Pfad gilt bereits für tybo.");
+      expect(r.stdout).toContain("Unter Linux zuerst eine neue Sitzung öffnen.");
+      expect(r.stdout).toContain(`  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc`);
       expect(r.stdout).not.toContain(CLAUDE_INSTALL);
+      expect(r.stdout).not.toContain(OTHER_ENGINE_QUESTION);
+      expect(named(r, "local-claude")).toEqual([["local-claude", "--version"]]);
+      expect(setupCalls(r)).toHaveLength(1);
+    });
+
+    test.each([
+      ["Darwin", "/bin/zsh", ".zshrc"],
+      ["Darwin", "/bin/bash", ".bash_profile"],
+      ["Linux", "/bin/bash", ".bashrc"],
+      ["Linux", "/bin/zsh", ".zshrc"],
+    ])("Claude-PATH für %s und %s: Startdateien unverändert, Zeile ausführbar", async (system, login, rc) => {
+      const files = [".zshrc", ".bashrc", ".bash_profile"];
+      const before = "# eigener Inhalt\n";
+      const r = await run({
+        shell, without: ["claude"], tty: "", env: { SHELL: login, FAKE_UNAME: system },
+        prepare: async home => {
+          await localClaude("ok")(home);
+          for (const file of files) await writeFile(join(home, file), before);
+        },
+      });
+      expect(r.exit).toBe(0);
+      for (const file of files) expect(await readFile(join(r.home, file), "utf8")).toBe(before);
+      const command = `echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/${rc} && source ~/${rc}`;
+      expect(r.stdout).toContain(command);
+      expect(r.stdout.includes("Unter Linux zuerst eine neue Sitzung öffnen.")).toBe(system === "Linux");
+      // Die ausgegebene Zeile selbst ausführen, ausschließlich im temporären HOME.
+      if (existsSync(login)) {
+        const line = r.stdout.split("\n").find(l => l.trimStart().startsWith("echo 'export PATH="))!.trim();
+        const child = Bun.spawn([login, "-c", `${line}\ncommand -v claude`], { env: { HOME: r.home, PATH: "/usr/bin:/bin", ZDOTDIR: r.home }, stdout: "pipe", stderr: "pipe" });
+        const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+        expect(code).toBe(0);
+        expect(stderr).toBe("");
+        expect(stdout.trim()).toBe(join(r.home, ".local", "bin", "claude"));
+      }
+    });
+
+    test("Claude-PATH-Hinweis legt auch keine fehlenden Startdateien an", async () => {
+      const r = await run({ shell, without: ["claude"], tty: "", env: { SHELL: "/bin/fish" }, prepare: localClaude("ok") });
+      expect(r.exit).toBe(0);
+      expect(r.stdout).toContain("Für zsh:");
+      expect(r.stdout).toContain("Für bash:");
+      for (const file of [".zshrc", ".bashrc", ".bash_profile"]) expect(existsSync(join(r.home, file))).toBe(false);
     });
 
     // Befund Runde 1: -x allein belegt nicht, dass nur der PATH fehlt. Wie im
@@ -808,7 +1219,7 @@ for (const shell of SHELLS) {
       ["ausführbar, Exit 0 ohne Version", "silent"],
     ] as const) {
       test(`~/.local/bin/claude ${name}: Reparaturhinweis mit Installationsbefehl, kein PATH-Hinweis`, async () => {
-        const r = await run({ shell, tty: "", prepare: localClaude(body) });
+        const r = await run({ shell, without: ["claude"], args: ["--no-setup"], tty: "", prepare: localClaude(body) });
         expect(r.exit).toBe(0);
         expect(r.stdout).toContain(`tybo: Die Claude CLI liegt in ~/.local/bin, startet dort aber nicht (claude --version scheitert). Neu installieren: ${CLAUDE_INSTALL}`);
         expect(r.stdout).not.toContain("noch nicht im PATH");
@@ -826,10 +1237,11 @@ for (const shell of SHELLS) {
       expect(SOURCE).toContain('CLAUDE_VERSION_TIMEOUT="15"');
       await writeFile(script, SOURCE.replace('CLAUDE_VERSION_TIMEOUT="15"', 'CLAUDE_VERSION_TIMEOUT="1"'));
       const started = Date.now();
-      const r = await run({ shell, tty: "", script, prepare: localClaude("hangs") });
+      const r = await run({ shell, without: ["claude"], tty: "", script, prepare: localClaude("hangs") });
       expect(Date.now() - started).toBeLessThan(10_000);
       expect(r.exit).toBe(0);
-      expect(r.stdout).toContain("startet dort aber nicht (claude --version scheitert)");
+      expectWaitingForClaude(r);
+      expect(named(r, "local-claude")).toEqual([["local-claude", "--version"]]);
       expect(r.stdout).not.toContain("noch nicht im PATH");
     }, 30_000);
 
@@ -837,10 +1249,11 @@ for (const shell of SHELLS) {
       const script = join(root, `install-kurze-frist-${++counter}.sh`);
       await writeFile(script, SOURCE.replace('CLAUDE_VERSION_TIMEOUT="15"', 'CLAUDE_VERSION_TIMEOUT="1"'));
       const started = Date.now();
-      const r = await run({ shell, tty: "", script, prepare: localClaude("versionThenHang") });
+      const r = await run({ shell, without: ["claude"], tty: "", script, prepare: localClaude("versionThenHang") });
       expect(Date.now() - started).toBeLessThan(15_000);
       expect(r.exit).toBe(0);
-      expect(r.stdout).toContain("startet dort aber nicht (claude --version scheitert)");
+      expectWaitingForClaude(r);
+      expect(named(r, "local-claude")).toEqual([["local-claude", "--version"]]);
       expect(r.stdout).not.toContain("noch nicht im PATH: neue Sitzung");
     }, 30_000);
 
@@ -848,10 +1261,11 @@ for (const shell of SHELLS) {
       const script = join(root, `install-kurze-frist-${++counter}.sh`);
       await writeFile(script, SOURCE.replace('CLAUDE_VERSION_TIMEOUT="15"', 'CLAUDE_VERSION_TIMEOUT="1"'));
       const started = Date.now();
-      const r = await run({ shell, tty: "", script, prepare: localClaude("hangsIgnoringTerm") });
+      const r = await run({ shell, without: ["claude"], tty: "", script, prepare: localClaude("hangsIgnoringTerm") });
       expect(Date.now() - started).toBeLessThan(15_000);
       expect(r.exit).toBe(0);
-      expect(r.stdout).toContain("startet dort aber nicht (claude --version scheitert)");
+      expectWaitingForClaude(r);
+      expect(named(r, "local-claude")).toEqual([["local-claude", "--version"]]);
     }, 30_000);
 
     test("echter Pipe-Aufruf (wie curl … | sh -s --): neue Installation mit Setup", async () => {

@@ -6,15 +6,149 @@
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { parseEnvContent } from "../src/lib/env-file";
 import { parseAnswer, parseSelection } from "../src/setup/terminal";
 import { DATABASE_FIELDS } from "../src/setup/steps/database";
-import { cleanup, FAKE, SELF_DB_URL, FULL_ENV, leakedSecrets } from "./setup-fixture";
+import { prerequisitesStep } from "../src/setup/steps/prerequisites";
+import { backupsOf, cleanup, FAKE, SELF_DB_URL, FULL_ENV, fakeRun, leakedSecrets, makeCtx } from "./setup-fixture";
 import { linuxCtx, runWith, scripted } from "./setup-terminal-fixture";
 
 afterAll(cleanup);
+
+describe("Autostart-Text im Terminal", () => {
+  test("macOS: Beschreibung und Bestätigung nennen Dienst und Anmeldung", async () => {
+    const ctx = await makeCtx({ overrides: { run: fakeRun({ "which bun": { stdout: "/opt/bun/bin/bun" } }) } });
+    const result = await runWith({ mode: "step", step: "autostart" }, ctx, scripted(["n"]));
+    expect(result.code).toBe(0);
+    expect(result.out).toContain("tybo läuft als Dienst und startet nach Abstürzen von selbst.");
+    expect(result.out).toContain("Autostart einrichten (launchd)");
+    expect(result.out).toContain("und künftig ab deiner Anmeldung an diesem Mac und nach Abstürzen von selbst.");
+    expect(result.out).not.toContain("mit dem Rechner");
+    expect(result.out).toContain("Nicht gespeichert.");
+  });
+});
+
+describe("Claude-Pfad im Terminal übernehmen", () => {
+  async function localCtx() {
+    const ctx = await linuxCtx({ env: "# CLAUDE_PATH=claude\n" });
+    const local = join(ctx.home, ".local", "bin", "claude");
+    await mkdir(dirname(local), { recursive: true });
+    await writeFile(local, "#!/bin/sh\n", { mode: 0o755 });
+    ctx.providers.claudeVersion = async path => path === local
+      ? { ok: true, message: "Claude CLI 2.1.300" }
+      : { ok: false, message: "Claude CLI nicht gefunden.", notFound: true };
+    return { ctx, local };
+  }
+
+  test.each(["J", ""])("Antwort %s: genau eine Frage, Pfad gespeichert und Schritt erledigt", async answer => {
+    const { ctx, local } = await localCtx();
+    const prompt = scripted([answer]);
+    const result = await runWith({ mode: "step", step: "voraussetzungen" }, ctx, prompt);
+    expect(result.code).toBe(0);
+    expect(prompt.asked.map(a => a.question)).toEqual(["Claude liegt in ~/.local/bin. Diesen Pfad verwenden? [J/n] "]);
+    expect(parseEnvContent(await readFile(ctx.envPath, "utf8")).CLAUDE_PATH).toBe(local);
+    expect((await prerequisitesStep.status(ctx)).state).toBe("erledigt");
+    expect(result.out).toContain("Voraussetzungen: gespeichert");
+    expect(result.out).not.toContain("Zusammenfassung");
+  });
+
+  test("Nein: genau eine Frage, nichts geschrieben, Schritt offen und PATH-Abhilfe sichtbar", async () => {
+    const { ctx } = await localCtx();
+    const before = await readFile(ctx.envPath, "utf8");
+    const prompt = scripted(["n"]);
+    const result = await runWith({ mode: "step", step: "voraussetzungen" }, ctx, prompt);
+    expect(result.code).toBe(0);
+    expect(prompt.asked).toHaveLength(1);
+    expect(result.out).toContain('$HOME/.local/bin:$PATH');
+    expect(await readFile(ctx.envPath, "utf8")).toBe(before);
+    expect(await backupsOf(ctx)).toEqual([]);
+    expect((await prerequisitesStep.status(ctx)).state).not.toBe("erledigt");
+  });
+
+  test("Nochmal prüfen nach Reparatur bietet den lokalen Pfad an", async () => {
+    const { ctx, local } = await localCtx();
+    const working = ctx.providers.claudeVersion;
+    ctx.providers.claudeVersion = async () => ({ ok: false, message: "Claude startet nicht." });
+    const prompt = scripted([() => { ctx.providers.claudeVersion = working; return "e"; }, "J"]);
+    expect((await runWith({ mode: "step", step: "voraussetzungen" }, ctx, prompt)).code).toBe(0);
+    expect(prompt.asked).toHaveLength(2);
+    expect(prompt.asked[1].question).toBe("Claude liegt in ~/.local/bin. Diesen Pfad verwenden? [J/n] ");
+    expect(parseEnvContent(await readFile(ctx.envPath, "utf8")).CLAUDE_PATH).toBe(local);
+  });
+
+  test.each(["im PATH", "konfiguriert", "defekt", "anderer Motor"])("%s: keine Übernahme- oder Speicherfrage", async state => {
+    const { ctx, local } = await localCtx();
+    if (state === "im PATH") ctx.providers.claudeVersion = async () => ({ ok: true, message: "Claude CLI 2.1.300" });
+    if (state === "konfiguriert") await writeFile(ctx.envPath, `CLAUDE_PATH=${local}\n`);
+    if (state === "defekt") ctx.providers.claudeVersion = async path => ({ ok: false, message: "Claude startet nicht.", ...(path === local ? {} : { notFound: true }) });
+    if (state === "anderer Motor") await writeFile(ctx.settingsPath, JSON.stringify({ engine: { default: "codex" } }));
+    const before = await readFile(ctx.envPath, "utf8");
+    const prompt = scripted(state === "defekt" ? ["ü"] : []);
+    expect((await runWith({ mode: "step", step: "voraussetzungen" }, ctx, prompt)).code).toBe(0);
+    expect(prompt.asked.every(a => !a.question.includes("Pfad verwenden") && !a.question.includes("Speichern"))).toBe(true);
+    expect(await readFile(ctx.envPath, "utf8")).toBe(before);
+    expect(await backupsOf(ctx)).toEqual([]);
+  });
+});
+
+describe("Kimi K3 im Terminal", () => {
+  test.each([["", true], ["n", false]] as const)("neuer OpenRouter-Schlüssel: %s speichert k3=%s nach Erklärung", async (answer, k3) => {
+    const ctx = await linuxCtx({ env: "SESSION_MODE=off\n" });
+    const prompter = scripted(["", "", "", FAKE.openrouterKey, answer, "", "", "", "", ""]);
+    const result = await runWith({ mode: "step", step: "modelle" }, ctx, prompter);
+    expect(result.code).toBe(0);
+    expect(prompter.left()).toBe(0);
+    expect(result.out).toContain("Erste Stufe ist standardmäßig Kimi K3");
+    expect(result.out).toContain("Fireworks");
+    expect(result.out).toContain("OpenRouter darf vom Unteranbieter abweichen");
+    expect(prompter.asked.map(a => a.question)).toContain("Kimi K3 als erste Ersatzstufe nutzen? [j]: ");
+    expect(JSON.parse(await readFile(ctx.settingsPath, "utf8"))).toEqual({ fallback: { k3 } });
+    expect(parseEnvContent(await readFile(ctx.envPath, "utf8")).OPENROUTER_API_KEY).toBe(FAKE.openrouterKey);
+    expect(parseEnvContent(await readFile(ctx.envPath, "utf8")).FALLBACK_K3).toBeUndefined();
+    expect(leakedSecrets(result.out)).toEqual([]);
+  });
+});
+
+describe("Session-Frage im Terminal", () => {
+  test.each([["", "resume"], ["n", "off"]])("bestehende .env ohne Wert: Antwort %s speichert %s erst nach Bestätigung", async (answer, mode) => {
+    const before = "# bestehende Installation\nUSER_NAME=Alex\n";
+    const ctx = await linuxCtx({ env: before });
+    const prompter = scripted(["", "", "", "", "", "", "", answer, () => {
+      expect(parseEnvContent(readFileSync(ctx.envPath, "utf8")).SESSION_MODE).toBeUndefined();
+      return "";
+    }]);
+    const result = await runWith({ mode: "step", step: "modelle" }, ctx, prompter);
+    expect(result.code).toBe(0);
+    expect(prompter.left()).toBe(0);
+    expect(prompter.asked.map(a => a.question)).toContain("Fortlaufende Gespräche je Topic? [j]: ");
+    expect(parseEnvContent(await readFile(ctx.envPath, "utf8")).SESSION_MODE).toBe(mode);
+    expect(existsSync(ctx.settingsPath)).toBe(false);
+  });
+
+  test("Speichern abgelehnt: Vorschlag Ja ändert die bestehende .env nicht", async () => {
+    const before = "# bestehende Installation\nUSER_NAME=Alex\n";
+    const ctx = await linuxCtx({ env: before });
+    const prompter = scripted(["", "", "", "", "", "", "", "", "n"]);
+    expect((await runWith({ mode: "step", step: "modelle" }, ctx, prompter)).code).toBe(0);
+    expect(prompter.left()).toBe(0);
+    expect(await readFile(ctx.envPath, "utf8")).toBe(before);
+    expect(await backupsOf(ctx)).toEqual([]);
+  });
+
+  test.each(["resume", "off"])("vorhandenes %s bleibt bei Enter erhalten", async mode => {
+    const before = `SESSION_MODE=${mode}\n`;
+    const ctx = await linuxCtx({ env: before });
+    // Ohne Änderung entfällt die Speicherfrage.
+    const prompter = scripted(["", "", "", "", "", "", "", ""]);
+    expect((await runWith({ mode: "step", step: "modelle" }, ctx, prompter)).code).toBe(0);
+    expect(prompter.left()).toBe(0);
+    expect(await readFile(ctx.envPath, "utf8")).toBe(before);
+    expect(await backupsOf(ctx)).toEqual([]);
+  });
+});
 
 /** Antworten für einen vollständigen Durchlauf auf leerer Konfiguration */
 const FULL_RUN = [
@@ -159,8 +293,12 @@ describe("tybo setup: Durchlauf", () => {
     expect(await readFile(ctx.envPath, "utf8")).toBe(before);
   });
 
-  test("übersprungener Pflichtschritt bleibt als offen gemeldet", async () => {
-    const ctx = await linuxCtx();
+  test.each(["linux", "darwin"] as const)("%s: übersprungener Pflichtschritt bleibt als offen gemeldet", async platform => {
+    const ctx = await linuxCtx({ overrides: { platform } });
+    if (platform === "darwin") ctx.run = fakeRun({
+      "git --version": { stdout: "git version 2.50.0" },
+      "which bun": { stdout: "/opt/bun/bin/bun" },
+    });
     const answers = [...FULL_RUN];
     answers[answers.length - 1] = "n"; // Autostart ablehnen
     const r = await runWith({ mode: "all" }, ctx, scripted(answers));
@@ -168,7 +306,10 @@ describe("tybo setup: Durchlauf", () => {
     expect(r.out).toContain("Nicht gespeichert.");
     expect(r.out).toContain("Noch offen (Pflicht): Autostart");
     expect(r.out).toContain(`Zum Ausprobieren starten: cd ${ctx.root} && bun run start`);
-    expect(r.out).toContain("tybo setup autostart");
+    expect(r.out).toContain(platform === "darwin"
+      ? "Dauerhaft ab der Anmeldung am Mac starten: tybo setup autostart"
+      : "Dauerhaft mit dem Rechner starten: tybo setup autostart");
+    if (platform === "darwin") expect(r.out).not.toContain("mit dem Rechner");
     expect(ctx.run.calls.some(c => c[1] === "start")).toBe(false);
   });
 

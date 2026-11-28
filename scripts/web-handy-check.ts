@@ -25,6 +25,9 @@
  *   Nachricht bleiben sichtbar, hochgescrollt bleibt die Leseposition.
  * - Schublade: Zurück schließt sie, Wischen vom linken Rand öffnet sie.
  * - Querformat 844×390 ohne seitliches Scrollen, Eingabe sichtbar.
+ * - Eingabe (Issue #593): bei 390 px mindestens 240 px breit und höchstens
+ *   drei Zeilen für den Beispielsatz, kurzer Platzhalter, Fokus und Tabfolge;
+ *   bei 320 px kein seitliches Scrollen, auch mit Telefonhörer-Attrappe.
  */
 
 import { mkdtemp, rm } from "node:fs/promises";
@@ -34,6 +37,7 @@ import { createFakeChat } from "../src/web/fake-chat";
 import { createWebServer } from "../src/web/server";
 import { ConversationStore } from "../src/web/store";
 import { UploadStore } from "../src/web/uploads";
+import type { VoiceStatusBody } from "../src/web/voice";
 
 const CHROME = process.env.CHROME_PATH || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const PASSWORD = "browser-check-passwort";
@@ -78,6 +82,9 @@ const server = await createWebServer(
   }
 );
 const base = server.url.replace(/\/$/, "");
+// Nur für die Eingabemessungen am Ende: Status wie in der Telefonhörer-Demo.
+// Kein Start eines Sprachmodus, kein Zugriff auf ein echtes Mikrofon.
+let voiceDemo: VoiceStatusBody | null = null;
 // Jede Anfrage an den Server mitschreiben: POST /teilen darf nie ankommen
 const proxy = Bun.serve({
   hostname: "127.0.0.1",
@@ -85,6 +92,7 @@ const proxy = Bun.serve({
   async fetch(req) {
     const url = new URL(req.url);
     serverPaths.push(`${req.method} ${url.pathname}`);
+    if (url.pathname === "/api/voice" && voiceDemo) return Response.json(voiceDemo);
     const headers = new Headers(req.headers);
     headers.set("host", new URL(base).host);
     if (headers.has("origin")) headers.set("origin", base);
@@ -509,6 +517,97 @@ try {
   }
   await cdp("Emulation.setSafeAreaInsetsOverride", { insets: {} }).catch(() => {});
   await scheme("light");
+
+  // --- Platz zum Tippen, mit und ohne Telefonhörer (Issue #593) --------------------------
+  const example = "Fasse mir bitte die drei wichtigsten Termine dieser Woche zusammen.";
+  const setInput = (value: string) => js(`(() => {
+    const i = document.getElementById("input");
+    i.value = ${JSON.stringify(value)};
+    i.dispatchEvent(new Event("input"));
+  })()`);
+  const voiceHidden = `["record", "talk", "call"].every(id => document.getElementById(id).hidden)`;
+  const inputMetrics = () => js<{
+    width: number; lines: number; placeholder: string; placeholderFits: boolean;
+  }>(`(() => {
+    const i = document.getElementById("input");
+    const s = getComputedStyle(i);
+    const r = i.getBoundingClientRect();
+    const canvas = document.createElement("canvas").getContext("2d");
+    canvas.font = s.font;
+    const textWidth = r.width - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+    return {
+      width: r.width,
+      lines: Math.round((i.scrollHeight - parseFloat(s.paddingTop) - parseFloat(s.paddingBottom)) / parseFloat(s.lineHeight)),
+      placeholder: i.placeholder,
+      placeholderFits: canvas.measureText(i.placeholder).width <= textWidth,
+    };
+  })()`);
+  voiceDemo = { modes: {
+    local: {
+      ready: true,
+      stt: { id: "parakeet", label: "Parakeet", local: true, available: true },
+      tts: { id: "browser", label: "Browser-Stimme", where: "browser", available: true },
+    },
+    call: {
+      ready: false, model: "attrappe", via: "api", expectation: "Nur für die Eingabeprüfung",
+      stt: { id: "parakeet", local: true, warm: true },
+      tts: { id: "browser", where: "browser", stream: false },
+    },
+  } };
+  await touch(true);
+  for (const withCall of [false, true]) {
+    voiceDemo.modes.call!.ready = withCall;
+    await viewport(390);
+    await reload();
+    await openEntry(other.id);
+    await closeDrawer();
+    await setInput("");
+    const mode = withCall ? "mit Telefonhörer" : "ohne Telefonhörer";
+    check(`Eingabe ${mode}: Startknöpfe bereit`, await waitFor(`${shown("record")} && ${shown("talk")} && document.getElementById("call").hidden === ${!withCall}`));
+    for (const s of ["light", "dark"] as const) {
+      await scheme(s);
+      const label = `Eingabe 390 px ${s === "dark" ? "dunkel" : "hell"} ${mode}`;
+      const name = `handy-eingabe${withCall ? "-telefonhoerer" : ""}`;
+      const suffix = `390${s === "dark" ? "-dunkel" : ""}`;
+      await setInput("");
+      const empty = await inputMetrics();
+      check(`${label}: Platzhalter Nachricht passt vollständig`, empty.placeholder === "Nachricht" && empty.placeholderFits, JSON.stringify(empty));
+      const targets = await js<boolean>(`[...document.querySelectorAll("#composer-box .round-button:not([hidden])")].every(b => {
+        const r = b.getBoundingClientRect(); return r.width >= 44 && r.height >= 44;
+      })`);
+      check(`${label}: Tippflächen mindestens 44 px`, targets);
+      await shoot(`${name}-leer-${suffix}`);
+      await setInput(example);
+      const typed = await inputMetrics();
+      check(`${label}: mindestens 240 px, höchstens drei Zeilen`, typed.width >= 240 && typed.lines <= 3, JSON.stringify(typed));
+      check(`${label}: drei Startknöpfe hidden, Büroklammer und Senden sichtbar`,
+        await js<boolean>(`${voiceHidden} && ${shown("attach")} && ${shown("send")}`));
+      await shoot(`${name}-text-${suffix}`);
+
+      // Der Browser prüft Tabfolge und den Baum für Vorleseprogramme selbst.
+      await js(`document.getElementById("input").focus()`);
+      await pressKey("Tab", "Tab", 9);
+      check(`${label}: Tab führt vom Feld direkt zu Senden`, await js<boolean>(`document.activeElement.id === "send"`));
+      const labels = await js<string[]>(`["record", "talk", "call"].map(id => document.getElementById(id).getAttribute("aria-label"))`);
+      const tree = await cdp("Accessibility.getFullAXTree");
+      check(`${label}: Startknöpfe fehlen im zugänglichen Baum`,
+        !tree.nodes.some((n: any) => !n.ignored && n.role?.value === "button" && labels.includes(n.name?.value)));
+
+      await viewport(320);
+      await setInput("");
+      check(`Eingabe 320 px ${mode} ${s}: leer kein seitliches Scrollen`, await noHorizontalScroll(320));
+      await setInput(example);
+      check(`Eingabe 320 px ${mode} ${s}: mit Text kein seitliches Scrollen`, await noHorizontalScroll(320));
+      await viewport(390);
+    }
+    // Live vom Desktop zum Handy: fokussierter Startknopf weicht dem Text.
+    await viewport(1280);
+    check(`Eingabe Desktop ${mode}: Startknöpfe trotz Text sichtbar`, await waitFor(`${shown("record")} && ${shown("talk")} && document.getElementById("call").hidden === ${!withCall}`));
+    await js(`document.getElementById(${JSON.stringify(withCall ? "call" : "talk")}).focus()`);
+    await viewport(390);
+    check(`Eingabe ${mode}: Fensterwechsel gibt Fokus ans Feld`, await waitFor(`${voiceHidden} && document.activeElement.id === "input"`));
+    await setInput("");
+  }
 
   // --- Abschluss ------------------------------------------------------------------------
   check("nie ein POST /teilen am Server", !serverPaths.some(p => p === "POST /teilen"));

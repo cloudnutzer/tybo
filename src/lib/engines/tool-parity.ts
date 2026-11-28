@@ -53,7 +53,7 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
 const missing = (error: unknown) => (error as NodeJS.ErrnoException)?.code === "ENOENT";
 const byName = <T extends { name: string }>(items: T[]): T[] => items.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 export const safeSkillName = (name: string): string => NAME.test(name) ? name : safeMcpName(name);
-type JsonReader = (path: string | undefined) => Record<string, unknown> | undefined;
+type JsonReader = (path: string | undefined) => Record<string, unknown> | null | undefined;
 
 /** Spätere Projekt-Einträge können einen globalen Server auch abschalten. */
 export function readOpenCodeMcpNames(configDir: string, root: string, json: JsonReader, onError = () => {}): string[] {
@@ -105,7 +105,7 @@ export function createToolParitySnapshot(input: ToolParityInput = defaultInput()
     if (result.error) { if (!missing(result.error)) markUnknown(); throw result.error; }
     return result.value!;
   };
-  const json = (path: string | undefined, relaxed = false): Record<string, unknown> | undefined => {
+  const json = (path: string | undefined, relaxed = false): Record<string, unknown> | null | undefined => {
     if (!path) return;
     const id = resolve(path);
     const cacheKey = `${relaxed ? "jsonc" : "json"}:${id}`;
@@ -117,7 +117,7 @@ export function createToolParitySnapshot(input: ToolParityInput = defaultInput()
     }
     const result = jsonCache.get(cacheKey)!;
     if (result.failed) markUnknown();
-    return result.value;
+    return result.failed ? null : result.value;
   };
   const children = (path: string): string[] => {
     try { return io.children(path).sort(); }

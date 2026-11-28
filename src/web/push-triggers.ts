@@ -72,6 +72,7 @@ export const CHOICE_KIND_LABELS: Record<ChoiceKindName, string> = {
   call: "Anruf",
   cleanup: "Gedächtnis aufräumen",
   core: "Kern",
+  knowledge: "Wissen löschen",
   secret: "Geheimnis im Gedächtnis",
   sprachagent: "Sprachagent",
   job: "Job fortsetzen",

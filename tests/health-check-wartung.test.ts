@@ -108,7 +108,7 @@ describe("evaluateMaintenance", () => {
   });
 
   test("Lauf ohne abgeräumte Posten: „nichts abgeräumt“", () => {
-    expect(evaluate(read(lastRun({ items: [item({ status: "nichts" })] }))).detail).toBe("letzter Lauf vor 2 Tagen, nichts abgeräumt");
+    expect(evaluate(read(lastRun({ items: [item({ status: "nichts", count: 0 })] }))).detail).toBe("letzter Lauf vor 2 Tagen, nichts abgeräumt");
   });
 
   test("genau 8 Tage: noch ✅; darüber ⚠️", () => {

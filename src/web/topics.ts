@@ -15,6 +15,7 @@
 
 import type { MessageSavedListener, SavedMessageEvent } from "../lib/store/events";
 import type { TopicStateEntry } from "../lib/topic-state";
+import { HISTORY_DELETE_TEXT, historyDeleteError } from "./delete-history";
 import { DEFAULT_TITLE, titleFrom } from "./store";
 import { telegramTopicConversationId, type TelegramConversation } from "./telegram";
 
@@ -134,6 +135,8 @@ export interface TopicManagerDeps {
   /** Alle Agenten-Sessions des Schlüssels zurücksetzen; wirft bei Fehlern */
   resetSession(sessionKey: string): Promise<unknown>;
   executions: ExecutionPort;
+  /** Löscht ausschließlich Nachrichten von Chat und Sitzung, wirft bei jedem Fehler. */
+  deleteMessageHistory?: (chatId: string, sessionKey: string) => Promise<unknown>;
   /** Für die automatische Titelvergabe; ohne ihn gibt es keine */
   onMessageSaved?(listener: MessageSavedListener): () => void;
   now?: () => number;
@@ -223,7 +226,7 @@ export interface TopicManager {
    * `confirmed` prüft den bestätigten Namen gegen den aktuellen, innerhalb
    * derselben Topic-Sperre wie Umbenennen; false ergibt 400.
    */
-  delete(topicId: number, confirmed: () => Promise<boolean>): Promise<TopicResult>;
+  delete(topicId: number, confirmed: () => Promise<boolean>, deleteHistory?: boolean): Promise<TopicResult>;
   /** Automatische Titelvergabe einschalten; gibt die Abmeldung zurück */
   startAutoTitle(): () => void;
   /** Wartet auf laufende Titelvergaben (Tests) */
@@ -467,7 +470,7 @@ export function createTopicManager(deps: TopicManagerDeps): TopicManager {
       return result.status === 200 ? null : result;
     },
 
-    delete: (topicId, confirmed) =>
+    delete: (topicId, confirmed, deleteHistory = false) =>
       guard(async () => {
         const chatId = requireGroup();
         return withTopicLock(topicId, async () => {
@@ -487,11 +490,16 @@ export function createTopicManager(deps: TopicManagerDeps): TopicManager {
           if (exec.isActive(key)) return { status: 409, body: { error: TEXT.busy } };
           let release: (() => void) | null = exec.block(key);
           try {
+            if (deleteHistory) {
+              if (!deps.deleteMessageHistory) return { status: 503, body: { error: HISTORY_DELETE_TEXT.unavailable } };
+              try { await deps.deleteMessageHistory(chatId, key); }
+              catch (error) { return { status: 503, body: { error: historyDeleteError(error) } }; }
+            }
             try {
               await deps.state.setFlag(chatId, topicId, "deleted", true);
             } catch (e) {
               log(`Topic ${topicId}: Löschen nicht vermerkt (${errorName(e)}), nichts gelöscht`);
-              return { status: 500, body: { error: TEXT.stateFailed } };
+              return { status: 500, body: { error: deleteHistory ? HISTORY_DELETE_TEXT.topicRemains + " " + TEXT.stateFailed : TEXT.stateFailed } };
             }
             let gone = false;
             try {
@@ -510,6 +518,7 @@ export function createTopicManager(deps: TopicManagerDeps): TopicManager {
               } catch (rollback) {
                 log(`Topic ${topicId}: Löschen in Telegram gescheitert, bleibt aber in der WebUI ausgeblendet (${errorName(rollback)})`);
               }
+              if (deleteHistory) return { status: 502, body: { error: HISTORY_DELETE_TEXT.topicRemains, historyDeleted: true } };
               throw e;
             }
             log(gone ? `Topic ${topicId} war in Telegram schon gelöscht, räume auf` : `Topic ${topicId} in Telegram gelöscht`);

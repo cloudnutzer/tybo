@@ -7,6 +7,7 @@
  */
 
 import { Marked, type Tokens } from "marked";
+import { ASSET_DESC_TAG, CONSULT_TAG, INTENT_TAG, findActiveTags } from "../lib/tag-protocol";
 import { questionTagSpans } from "./question-tags";
 
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
@@ -65,16 +66,10 @@ const marked = new Marked({
   },
 });
 
-// Dieselben Muster wie die Merk-Tags (src/lib/memory/intents.ts), stripConsultTags
-// (src/lib/agent-consult.ts) und stripAssetDescTag (src/lib/asset-store.ts).
-// Bewusst kopiert statt importiert: processIntents schreibt ins Gedächtnis,
-// stripAssetDescTag klebt Wörter zusammen ("A [ASSET_DESC: x] B" wird "AB"),
-// und der Importbaum von web:dev bleibt in src/web.
-const CONTROL_TAGS = [
-  /[ \t]*\[(?:GOAL|DONE|CANCEL|REMEMBER|FORGET|KNOWLEDGE|REMIND):\s*[^\]]+?\s*\]/gi,
-  /[ \t]*\[INVOKE:[\w-]+\|[^\]]+\]/g,
-  /[ \t]*\[ASSET_DESC:[^\]]+\]/g,
-];
+// Dieselbe Erkennung wie im Merk-Tor und bei Konsultationen. Das gemeinsame
+// Modul lädt nur marked, keine Speicher-Dienste, auch nicht in web:dev.
+// ASSET_DESC folgt nur in der Anzeige dem Schutz; seine Auswertung bleibt gleich.
+const CONTROL_TAGS = [INTENT_TAG, CONSULT_TAG, ASSET_DESC_TAG];
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 
@@ -91,16 +86,23 @@ function readableQuestion(question: string, answers: string[]): string {
 
 const isBlank = (c: string | undefined) => c === " " || c === "\t";
 
-function readableQuestions(text: string): string {
+function replaceTags(text: string): string {
+  // Alle Entscheidungen am Original treffen. Entfernen oder lesbar Machen
+  // eines Tags darf keinen bisher geschützten Nachbarn nachträglich aktivieren.
+  const spans = [
+    ...findActiveTags(text, CONTROL_TAGS).map(m => ({ start: m.index, end: m.index + m[0].length, replacement: REMOVED, question: false })),
+    ...questionTagSpans(text).map(s => ({ ...s, replacement: readableQuestion(s.question, s.options), question: true })),
+  ].sort((a, b) => a.start - b.start || b.end - a.end);
   let out = "";
   let from = 0;
-  for (const span of questionTagSpans(text)) {
-    // Leerraum davor und danach auf derselben Zeile gehört zum Tag
+  for (const span of spans) {
+    if (span.start < from) continue;
+    // Leerraum davor gehört zum Steuer-Tag; Rückfragen räumen auch danach auf.
     let start = span.start;
     while (start > from && isBlank(text[start - 1])) start--;
     let end = span.end;
-    while (isBlank(text[end])) end++;
-    out += text.slice(from, start) + readableQuestion(span.question, span.options);
+    if (span.question) while (isBlank(text[end])) end++;
+    out += text.slice(from, start) + span.replacement;
     from = end;
   }
   return out + text.slice(from);
@@ -111,7 +113,7 @@ const REMOVED = "\u0000";
 
 /**
  * Zeilen, die nur aus Tags bestanden, fallen ganz weg; mehrere Leerzeilen
- * werden zu einer. Codeblöcke bleiben bis auf die Tags selbst unverändert.
+ * werden zu einer. Codeblöcke samt erwähnten Tags bleiben unverändert.
  */
 function cleanupLines(text: string): string {
   const out: string[] = [];
@@ -140,13 +142,11 @@ function cleanupLines(text: string): string {
  * Entfernt die Steuer-Tags ([GOAL:], [DONE:], [CANCEL:], [REMEMBER:],
  * [FORGET:], [KNOWLEDGE:], [REMIND:], [INVOKE:...|...], [ASSET_DESC:]) aus einer Antwort.
  * [FRAGE:] wird zu Frage und Antwortliste (außerhalb von Codeblöcken).
- * Nur für die Anzeige: verarbeitet nichts, die Gedächtnisverarbeitung
- * bekommt weiter den unveränderten Text.
+ * Geschützte Tags bleiben sichtbar. Nur für die Anzeige: verarbeitet nichts;
+ * das Merk-Tor liest dieselben wirksamen Tags aus dem Originaltext.
  */
 export function stripControlTags(text: string): string {
-  let clean = readableQuestions(text.replaceAll(REMOVED, ""));
-  for (const re of CONTROL_TAGS) clean = clean.replace(re, REMOVED);
-  return cleanupLines(clean);
+  return cleanupLines(replaceTags(text.replaceAll(REMOVED, "")));
 }
 
 /** Antwort als sicheres HTML: erst Steuer-Tags entfernen, dann Markdown (GFM) rendern. */

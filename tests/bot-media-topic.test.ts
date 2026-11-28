@@ -332,10 +332,12 @@ function harness(
     },
     agentFor: (_chat, topic) => (topic === 42 ? "research" : "general"),
     turnHint: async () => "faden-hinweis",
-    runTurn: async (_ctx, prompt, chat, _agent, topic, turn, hint, onQuestion) => {
+    runTurn: async (_ctx, prompt, chat, _agent, topic, turn, hint, onQuestion, _foreignInput, currentMessageId) => {
       h.log.push("turn");
       h.prompts.push(prompt);
       expect(hint).toBe("faden-hinweis");
+      expect(currentMessageId).toBeString();
+      expect(currentMessageId).toBe(h.saved[0]?.metadata.msgId as string);
       if (opts.turnFails) throw new Error("Turn kaputt");
       if (opts.abort === "error") throw Object.assign(new Error("abgebrochen"), { name: "AbortError" });
       if (opts.abort === "reply") return ABORT_REPLY;
@@ -422,7 +424,7 @@ describe("handleTelegramMedia: je Art wie die bisherigen Handler", () => {
       chat_id: "-100123",
       role: "user",
       content: "[Voice message] hallo aus der Sprachnachricht",
-      metadata: { topicId: 42, type: "voice", originalFile: localPath },
+      metadata: { msgId: expect.any(String), topicId: 42, type: "voice", originalFile: localPath },
     } as never);
     expect(h.prompts).toEqual(["[Voice message transcription]: hallo aus der Sprachnachricht"]);
     expect(h.saved[1]).toEqual({
@@ -502,7 +504,7 @@ describe("handleTelegramMedia: je Art wie die bisherigen Handler", () => {
       chat_id: "-100123",
       role: "user",
       content: "[Video: clip.mov] Was passiert hier?",
-      metadata: { topicId: 42, type: "video", filePath: localPath, fileName: "clip.mov" },
+      metadata: { msgId: expect.any(String), topicId: 42, type: "video", filePath: localPath, fileName: "clip.mov" },
     } as never);
     expect(h.prompts[0]).toBe(
       `[User sent a video saved at: ${localPath}, duration: 12s. Use the watch skill (local path) or ffmpeg frame extraction to analyze it.]\n\nWas passiert hier?`,
@@ -523,7 +525,7 @@ describe("handleTelegramMedia: je Art wie die bisherigen Handler", () => {
 
     const localPath = join(dir, `video_${NOW}_uuid-1.mp4`);
     expect(h.saved[0].content).toBe(`[Video: video_${NOW}.mp4] User sent a video. Analyze it and respond.`);
-    expect(h.saved[0].metadata).toEqual({ topicId: undefined, type: "video", filePath: localPath, fileName: `video_${NOW}.mp4` });
+    expect(h.saved[0].metadata).toEqual({ msgId: expect.any(String), topicId: undefined, type: "video", filePath: localPath, fileName: `video_${NOW}.mp4` });
     expect(h.prompts[0]).toContain(", duration: 7s.");
   });
 
@@ -559,10 +561,10 @@ describe("handleTelegramMedia: Grenzen und Fehler", () => {
   });
 
   for (const [message, text] of [
-    [{ voice: { file_id: "V" } }, "Could not download voice message."],
-    [{ photo: [{ file_id: "P" }] }, "Could not download photo."],
-    [{ document: { file_id: "D" } }, "Could not download document."],
-    [{ video_note: { file_id: "N" } }, "Could not download video."],
+    [{ voice: { file_id: "V" } }, "Die Sprachnachricht konnte nicht heruntergeladen werden. Schick sie noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status."],
+    [{ photo: [{ file_id: "P" }] }, "Das Foto konnte nicht heruntergeladen werden. Schick es noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status."],
+    [{ document: { file_id: "D" } }, "Die Datei konnte nicht heruntergeladen werden. Schick sie noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status."],
+    [{ video_note: { file_id: "N" } }, "Das Video konnte nicht heruntergeladen werden. Schick es noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status."],
   ] as const) {
     test(`ohne Dateipfad: "${text}"`, async () => {
       const h = harness(message, { download: { ok: false, reason: "no_path" } });
@@ -572,21 +574,21 @@ describe("handleTelegramMedia: Grenzen und Fehler", () => {
     });
   }
 
-  test("Fehler im Turn: Entschuldigung, Tippanzeige endet, Sprachdatei bleibt wie bisher liegen", async () => {
+  test("Fehler im Turn: deutscher Hinweis mit nächstem Schritt, Tippanzeige endet, Sprachdatei bleibt wie bisher liegen", async () => {
     const h = harness({ voice: { file_id: "V" } }, { turnFails: true });
     await handleTelegramMedia(h.ctx, h.deps);
-    expect(h.replies).toEqual(["Sorry, I couldn't process that voice message. Please try again."]);
+    expect(h.replies).toEqual(["Die Sprachnachricht konnte nicht verarbeitet werden. Schick sie noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status."]);
     expect(h.log).toEqual(["typing:start", "save:user", "turn", "typing:stop"]);
     expect(existsSync(join(dir, `voice_${NOW}_uuid-1.ogg`))).toBe(true);
   });
 
-  test("Downloadfehler: Entschuldigung je Art", async () => {
+  test("Downloadfehler: deutscher Hinweis mit nächstem Schritt", async () => {
     const h = harness({ photo: [{ file_id: "P" }] });
     h.deps.download = async () => {
       throw new TelegramDownloadError("Telegram-Download fehlgeschlagen: HTTP 500");
     };
     await handleTelegramMedia(h.ctx, h.deps);
-    expect(h.replies).toEqual(["Sorry, I couldn't process that image. Please try again."]);
+    expect(h.replies).toEqual(["Das Foto konnte nicht verarbeitet werden. Schick es noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status."]);
     expect(h.log).toEqual(["typing:start", "typing:stop"]);
   });
 
@@ -655,7 +657,7 @@ describe("handleTelegramMedia: Grenzen und Fehler", () => {
       h.deps.download = item =>
         downloadTelegramFile(failing.api, item.fileId, { token: TOKEN, declaredSize: item.size, fetch: failing.fetch });
       await handleTelegramMedia(h.ctx, h.deps);
-      expect(h.replies).toEqual(["Sorry, I couldn't process that image. Please try again."]);
+      expect(h.replies).toEqual(["Das Foto konnte nicht verarbeitet werden. Schick es noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status."]);
       expect(logged).toHaveLength(1);
       const err = logged[0] as Error & { error?: unknown };
       expect(err).toBeInstanceOf(TelegramDownloadError);
@@ -779,8 +781,8 @@ describe("handleTelegramMedia: gemeinsamer Abschluss für jede Art", () => {
   test("Rückfrage scheitert: Antwort bleibt, Fäden und Aufräumen laufen", async () => {
     const h = mediaHarness(KINDS[0][1], KINDS[0][2]);
     const run = h.deps.runTurn;
-    h.deps.runTurn = (ctx, prompt, chat, agent, topic, turn, hint, onQuestion) =>
-      run(ctx, prompt, chat, agent, topic, turn, hint, onQuestion).then(text => {
+    h.deps.runTurn = (ctx, prompt, chat, agent, topic, turn, hint, onQuestion, foreignInput, currentMessageId) =>
+      run(ctx, prompt, chat, agent, topic, turn, hint, onQuestion, foreignInput, currentMessageId).then(text => {
         onQuestion({
           offer: async () => {
             h.log.push("offer");

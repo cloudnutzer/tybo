@@ -46,6 +46,8 @@ import { loadWebConfig } from "./web/config";
 import type { JobStatus } from "./lib/jobs/store";
 import { UPDATE_STATE_FILE, type UpdateState } from "./software-update";
 import { formatBytes, loadMaintenanceState, type MaintenanceRun, type MaintenanceStateRead } from "./lib/maintenance/run";
+import { diskUsage, safeDir } from "./lib/maintenance/items";
+import { readRetentionPolicy } from "./lib/retention";
 import { checkConfiguredServices, serviceLine, type ServiceCheckRun, type ServiceDeps } from "./lib/maintenance/services";
 import { realServiceDeps } from "./lib/maintenance/service-deps";
 import { detectScheduledService, realDetectDeps, type ScheduledServiceState } from "./setup/services/detect";
@@ -835,7 +837,8 @@ export function evaluateMaintenance(read: MaintenanceStateRead, schedule: Schedu
   const parts: string[] = [];
   if (run) {
     const bytes = run.items.reduce((sum, item) => sum + item.bytes, 0);
-    parts.push(`letzter Lauf ${ago(age)}, ${bytes > 0 ? `${formatBytes(bytes)} abgeräumt` : "nichts abgeräumt"}`);
+    const count = run.items.reduce((sum, item) => sum + (item.count ?? 0), 0);
+    parts.push(`letzter Lauf ${ago(age)}, ${bytes > 0 ? `${formatBytes(bytes)} abgeräumt` : count > 0 ? `${count} ${count === 1 ? "Eintrag" : "Einträge"} gelöscht` : "nichts abgeräumt"}`);
   } else if (read.status === "ungueltig") {
     parts.push("data/wartung.json ungültig");
   }
@@ -859,9 +862,37 @@ export function evaluateMaintenance(read: MaintenanceStateRead, schedule: Schedu
   return { name, status: "ok", detail: text() };
 }
 
-async function checkMaintenance(now: number, deps: MaintenanceCheckDeps): Promise<CheckResult> {
-  const [read, schedule] = await Promise.all([loadMaintenanceState(deps.root), deps.schedule()]);
-  return evaluateMaintenance(read, schedule, now);
+export async function checkMaintenance(now: number, deps: Pick<MaintenanceCheckDeps, "root" | "schedule">): Promise<CheckResult> {
+  const [read, schedule, retention] = await Promise.all([loadMaintenanceState(deps.root), deps.schedule(), readRetentionPolicy(deps.root, now)]);
+  const result = evaluateMaintenance(read, schedule, now);
+  if (!retention.valid) return { ...result, status: "warn", detail: `${result.detail}; Aufbewahrung ungültig oder unlesbar: Verlauf und Uploads bleiben`, hint: "config/settings.json prüfen" };
+  if (retention.cutoff !== null && schedule !== "eingerichtet") return {
+    ...result, status: "warn", detail: `${result.detail}; Aufbewahrungsfrist gesetzt, Wartung nicht als aktiv bestätigt: Frist wird nicht automatisch angewendet`,
+    hint: `${BRAND.cli} dienste wartung aktiviert den freiwilligen Dienst; ${BRAND.cli} wartung --dry-run zeigt die geplante Bereinigung`,
+  };
+  return result;
+}
+
+/** Feste Warnschwelle für die Summe der drei lokalen Datenablagen (#579). */
+export const STORED_DATA_WARN_BYTES = 2 * 1024 ** 3;
+
+export async function checkStoredData(root: string, usage: typeof diskUsage = diskUsage): Promise<CheckResult> {
+  const parts: string[] = [];
+  let total = 0;
+  let incomplete = false;
+  for (const name of ["data", "logs", "uploads"]) {
+    const dir = await safeDir(root, name);
+    if (dir === "missing") { parts.push(`${name}/ 0 B`); continue; }
+    if (!("path" in dir)) { parts.push(`${name}/ nicht gemessen (${"refused" in dir ? dir.refused : dir.error})`); incomplete = true; continue; }
+    try {
+      const size = (await usage(dir.path)).bytes;
+      total += size; parts.push(`${name}/ ${formatBytes(size)}`);
+    } catch { parts.push(`${name}/ nicht lesbar`); incomplete = true; }
+  }
+  const warn = incomplete || total >= STORED_DATA_WARN_BYTES;
+  return { name: "Datenablagen", status: warn ? "warn" : "ok", detail: `${parts.join(", ")}; zusammen ${formatBytes(total)} (Warnung ab 2 GB)`,
+    ...(warn ? { hint: `${BRAND.cli} wartung --dry-run; Aufbewahrung unter Einstellungen → Routinen, Übersicht in docs/aufbewahrung.md` } : {}),
+  };
 }
 
 function pidAlive(pid: number | undefined): boolean {
@@ -1088,6 +1119,7 @@ export function plannedChecks(options: {
     { name: "Cloudflare-Tunnel", fn: checkTunnel },
     { name: "Weitere Dienste", fn: checkOtherServices },
     { name: "Plattenplatz", fn: checkDisk },
+    { name: "Datenablagen", fn: () => checkStoredData(maintenance.root), timeoutMs: 60_000 },
     { name: "Wartung", fn: () => checkMaintenance(now, maintenance) },
     { name: "Software-Updates", fn: () => checkSoftwareUpdate(now) },
     { name: "Dienst-Versionen", fn: () => checkServiceVersions(maintenance), timeoutMs: 60_000 },

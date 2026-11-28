@@ -106,6 +106,18 @@ function createSetupView(deps) {
 
   function fieldInput(field) {
     const id = "field-" + field.name;
+    if (field.kind === "confirm") {
+      const label = el("label", "setup-check");
+      const input = el("input");
+      input.type = "checkbox";
+      input.id = id;
+      input.checked = false;
+      input.setAttribute("autocomplete", "off");
+      input.addEventListener("change", fieldChanged);
+      label.appendChild(input);
+      label.appendChild(el("span", null, field.label));
+      return { node: label, input };
+    }
     const keep = field.set ? "Gesetzt. Leer lassen, um den Wert zu behalten." : "";
     if (field.kind === "choice" || field.kind === "yesno") {
       const wrap = el("span", "settings-select");
@@ -162,7 +174,7 @@ function createSetupView(deps) {
     // Eingaben gehen dafür nur als „eingegeben“ an view, nie als Wert
     input.addEventListener("change", () => {
       if (field.kind === "text" && !field.transient) refreshVisibility();
-      else if (step.canRun) refreshVisibility();
+      else if (step.canRun || field.kind === "secret") refreshVisibility();
     });
     return { node: input, input };
   }
@@ -175,7 +187,7 @@ function createSetupView(deps) {
     const head = el("div", "setup-field-head");
     head.appendChild(label);
     head.appendChild(el("span", "setup-field-state", field.set ? "gesetzt" : "nicht gesetzt"));
-    wrap.appendChild(head);
+    if (field.kind !== "confirm") wrap.appendChild(head);
     const { node, input, extra } = fieldInput(field);
     wrap.appendChild(node);
     if (extra) wrap.appendChild(extra);
@@ -226,6 +238,7 @@ function createSetupView(deps) {
     let after = false;
     for (const [n, entry] of inputs) {
       if (after && entry.field.loadChoices) resetChoices(entry);
+      if (after && entry.field.kind === "confirm") entry.input.checked = false;
       if (n === name) after = true;
     }
   }
@@ -285,7 +298,7 @@ function createSetupView(deps) {
     const values = {};
     for (const [name, entry] of inputs) {
       if (entry.wrap.hidden) continue;
-      const v = entry.input.value;
+      const v = entry.field.kind === "confirm" ? String(entry.input.checked) : entry.input.value;
       if (typeof v === "string" && v.trim() !== "") values[name] = v;
     }
     return values;
@@ -293,9 +306,9 @@ function createSetupView(deps) {
 
   /**
    * Sichtbarkeit (und bei Schritten mit Ablauf: Modus und Plan) neu vom
-   * Server. Geschickt werden Auswahl-Felder, bei Schritten mit Ablauf auch
-   * Text und in present die Namen geheimer und transienter Felder mit
-   * Eingabe; nie deren Werte. true, wenn die Antwort zum jüngsten Stand
+   * Server. Geschickt werden Auswahl-Felder und in present die Namen
+   * eingegebener geheimer Felder, nie deren Werte. Bei Schritten mit Ablauf
+   * zusätzlich Text und die Namen transienter Felder. true, wenn die Antwort zum jüngsten Stand
    * gehört und übernommen ist.
    */
   async function refreshVisibility() {
@@ -307,7 +320,7 @@ function createSetupView(deps) {
       if (!filled) continue;
       const hidden = kind === "secret" || !!entry.field.transient;
       if (hidden) {
-        if (step.canRun) present.push(name);
+        if (step.canRun || kind === "secret") present.push(name);
       } else if (kind === "choice" || kind === "yesno" || (step.canRun && kind === "text")) {
         values[name] = entry.input.value;
       }
@@ -320,7 +333,10 @@ function createSetupView(deps) {
       if (seq !== viewSeq || step !== forStep || !res.ok) return false;
       for (const f of res.data.fields) {
         const entry = inputs.get(f.name);
-        if (entry) entry.wrap.hidden = !f.visible;
+        if (entry) {
+          entry.wrap.hidden = !f.visible;
+          if (!f.visible && entry.field.kind === "confirm") entry.input.checked = false;
+        }
       }
       if (step.canRun && res.data.mode && (res.data.mode !== step.mode || res.data.plan)) {
         const changed = res.data.mode !== step.mode;
@@ -470,6 +486,7 @@ function createSetupView(deps) {
         if (s.canApply) save();
       });
       if (s.fields.length) nodes.push(form);
+      if (s.confirmation) nodes.push(el("p", "setup-note", s.confirmation.question));
       if (s.applyAtFinish) {
         nodes.push(el("p", "setup-note", "Den Autostart richtet " + brandName() + " erst bei „Fertig“ ein. Sonst würde der Bot schon starten, während die Einrichtung noch offen ist."));
       }
@@ -493,7 +510,7 @@ function createSetupView(deps) {
     if (s.canRun && s.mode === "ablauf") {
       actionButtons.push(actionButton("Einrichten", "primary-button settings-save", "run", () => confirmRun()));
     } else {
-      if (s.canApply) actionButtons.push(actionButton("Speichern", "primary-button settings-save", "apply", () => save()));
+      if (s.canApply) actionButtons.push(actionButton(s.confirmation ? s.confirmation.acceptLabel : "Speichern", "primary-button settings-save", "apply", () => save(!!s.confirmation)));
       if (s.canTest) actionButtons.push(actionButton("Testen", "quiet-button", "test", () => test()));
     }
     const next = nextStepId();
@@ -667,7 +684,11 @@ function createSetupView(deps) {
     try {
       const res = await call("POST", "/api/setup/steps/" + current + "/test", { values: collect() });
       if (!res.ok) showResult(box, false, (res.data && res.data.error) || "Test fehlgeschlagen (Fehler " + res.status + ").");
-      else showResult(box, res.data.ok, res.data.message, res.data.items);
+      else {
+        // Nach einer nachgeholten Installation die bedingte Zustimmung neu anbieten.
+        if ("confirmation" in step) await reload(current);
+        showResult(step.resultBox, res.data.ok, res.data.message, res.data.items);
+      }
     } catch (e) {
       if (e.message !== "abgemeldet") showResult(box, false, brandName() + " ist nicht erreichbar.");
     } finally {
@@ -675,12 +696,13 @@ function createSetupView(deps) {
     }
   }
 
-  async function save() {
+  async function save(confirmed = false) {
     if (busy) return;
     setBusy(true);
     const box = step.resultBox;
     try {
-      const res = await call("POST", "/api/setup/steps/" + current + "/apply", { values: collect() });
+      const values = confirmed && step.confirmation ? { [step.confirmation.input]: "true" } : collect();
+      const res = await call("POST", "/api/setup/steps/" + current + "/apply", { values });
       const data = res.data || {};
       if (res.status === 200 && data.ok) {
         await reload(current);

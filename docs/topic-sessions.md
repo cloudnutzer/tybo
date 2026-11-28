@@ -1,11 +1,34 @@
 # Sessions pro Topic
 
-Beschreibt, wie tybo Gespräche pro Telegram-Topic (und pro Direktchat oder
-Web-Gespräch) als fortlaufende Claude-CLI-Session führt. Der Code verweist
-auf die Abschnitte `F-1` bis `F-6`.
+Mit `SESSION_MODE=resume` führt tybo Gespräche pro Telegram-Topic,
+Direktchat oder Web-Gespräch als fortlaufende Session des gewählten Motors:
+Claude Code, Codex, OpenCode oder API. Der Code verweist auf die Abschnitte
+`F-1` bis `F-6`; die CLI-Beispiele unten zeigen den Weg über Claude Code.
 
-Einschalten: `SESSION_MODE=resume` in `.env`. Ohne diese Einstellung baut
-tybo den Kontext bei jeder Nachricht neu auf (klassischer Pfad, siehe F-6).
+Einschalten: `tybo setup modelle` fragt „Fortlaufende Gespräche je Topic?“
+mit Vorschlag Ja und schreibt nach Bestätigung `SESSION_MODE=resume` in
+die `.env`. Nein schreibt `SESSION_MODE=off`. Bei einer frischen Einrichtung
+den optionalen Schritt bei „Jetzt einrichten? [J/n]“ mit Enter annehmen;
+wer ihn überspringt, bleibt ohne Wert bei aus. Bestehende Installationen
+ohne Wert ändern sich durch Status, Gesamtprüfung oder `tybo pruefen` nicht.
+Beim erneuten Durchlauf ohne bisherigen Wert gilt ebenfalls Vorschlag Ja;
+erst das bestätigte Speichern schaltet ein. Vorhandene Werte bleiben bei
+leerer Eingabe erhalten.
+
+Ohne Wert und mit `off` baut tybo den Kontext bei jeder Nachricht neu auf
+(klassischer Pfad, siehe F-6). Andere Werte zählen ebenfalls als aus und
+erzeugen einmal je Bot-Prozess eine Warnung ohne den Wert im Log. Leer und
+`off` warnen nicht. Leerraum am Rand und Groß-/Kleinschreibung werden
+ignoriert. `tybo pruefen` nutzt dieselbe Auswertung, liest dafür die
+Projekt-`.env` und zeigt an (bestanden), aus (übersprungen) oder bei einem
+unbekannten Wert eine Warnung. Die Zeile nennt ausdrücklich den Stand aus
+der Datei: Änderungen gelten erst nach einem Neustart des Bots. Weder der
+Modellschritt noch der Prüfbericht starten den Bot neu.
+
+Session-Rückblicke und `/routine` brauchen den eingeschalteten Session-Modus.
+Das Merk-Tor für fremde Inhalte gilt dagegen mit und ohne diesen Modus
+(R1-01): Ein Folge-Turn bleibt nach fremden Inhalten beim Vorschlag, auch
+nach Motorwechsel. Die Inaktivitätsgrenze ist standardmäßig 18 Stunden.
 
 ---
 
@@ -24,8 +47,14 @@ Mit Sessions gilt:
   ohne Session-Modus bei jeder Nachricht ([Kontext und Abschalten](erweiterungen.md#was-codex-an-kontext-bekommt)).
 - **Folgenachrichten:** `claude -p --resume <sessionId>` mit einem schlanken
   Prompt: aktuelle Zeit, neue Suchtreffer, Memory-Änderungen seit
-  Session-Start und die Nachricht (`buildResumePrompt()` in
-  `src/lib/prompt-builder.ts`).
+  Session-Start, passende Fakten und Wissenseinträge sowie die Nachricht (`buildResumePrompt()` in
+  `src/lib/prompt-builder.ts`). Die Suche schließt die Zeilen-IDs der letzten
+  zehn Nachrichten des eigenen Topics einschließlich der gerade gespeicherten
+  Frage aus. Das gilt auch ohne Abschnitt „RECENT CONVERSATION“; ältere
+  Beiträge derselben Session können weiterhin als Treffer erscheinen.
+  Gesucht wird nur mit dem Nutzertext ohne Medien-Vorspann (F-3); ohne
+  Nutzertext entfallen die Suchtreffer, passenden Fakten und Wissenseinträge. Die
+  Memory-Änderungen seit Session-Start bleiben erhalten.
 - **Kern:** steht nur im vollen Prompt. Eine Änderung mit `/kern` greift ab
   der nächsten frischen Session ohne Neustart, `/new` erzwingt das sofort. Die
   laufende Session behält ihren Stand.
@@ -37,6 +66,20 @@ Mit Sessions gilt:
   `shownFactIds`: der erste Prompt, die Merk-Einträge und die Fakten der
   Folgenachrichten, verbucht erst nach einem gelungenen Lauf. Eine neue Session
   (`/new`, verlorene Session, anderer Motor oder anderes Modell) beginnt neu.
+- **Wissen bei Folgenachrichten:** höchstens zwei nach Bedeutung passende
+  Einträge, die die Session noch nicht kennt, unter `RELEVANT KNOWLEDGE`.
+  Dafür gilt eine eigene Schwelle von 0,5, ohne Vorrang-Kategorien und ohne
+  Textrückfall ([Entscheidung 0031](webui/decisions/0031-wissensbasis-bei-folgenachrichten.md)).
+  Ein zusätzlicher Embedding-Aufruf und eine Wissens-RPC je nichtleerer
+  Folgenachricht laufen parallel zur Nachrichten- und Faktensuche. Ohne
+  Suchvektor, Treffer oder bei einer Störung fehlt nur der Abschnitt.
+  `shownKnowledgeIds` in `data/sessions.json` enthält auch die IDs aus dem
+  ersten Prompt; gespeichert wird nach erfolgreichem Lauf. Bei Abbruch oder
+  Zeitlimit kommen keine neuen IDs dazu. Ohne Angabe, etwa bei Rückfragen
+  oder Routinen, bleibt der Stand derselben Session erhalten. Alte Sessions
+  ohne Liste können einen Eintrag einmal doppelt sehen. Ein in der Session
+  per `[KNOWLEDGE:]` angelegter Eintrag wird erst beim späteren Abruf gemerkt;
+  Änderungen mit derselben ID erscheinen nicht erneut.
 - **Verdichtung:** übernimmt die CLI selbst (Auto-Compact). Prompt Caching
   greift über die ganze Session.
 
@@ -81,17 +124,19 @@ einschließlich unmittelbar aufeinanderfolgender Nutzerbeiträge vor der ersten
 Antwort. Fünf Sekunden Toleranz gleichen kleine Unterschiede zwischen der
 Rechner- und Datenbankuhr aus. Eine kurze Session verkleinert den üblichen
 Verlauf nicht: mindestens die letzten zehn Nachrichten werden berücksichtigt,
-vor dem Sessionbeginn mit den bisherigen Kürzungsgrenzen.
+auch vor dem Sessionbeginn. Die aktuelle Eingabe wird erst nach der Suche nach
+dem Sessionbeginn über ihre Kennung herausgenommen (F-2).
 
-Die Obergrenzen bleiben 30 Nachrichten und 24.000 Zeichen. Das Zeichenbudget
-zählt auch Zeitangaben, Sprecher und Zeilenumbrüche; passen nicht alle hinein,
-fallen die ältesten Nachrichten zuerst weg. Die jüngsten vier Beiträge ab
-Sessionbeginn dürfen je 6.000 Zeichen einschließlich Auslassungspunkten haben.
-Ältere Antworten bleiben auf 800, ältere Nutzerbeiträge auf 20.000 Zeichen
-zuzüglich Auslassungspunkten begrenzt. Die Übergabezeile vor dem Verlauf nennt
-die vorherige Stufe und den Grund. Gibt es keinen passenden Verlauf im
-Nachrichtenspeicher, entfällt auch diese Zeile. Der Fallback-Kontext bleibt bei
-den üblichen zehn Nachrichten; fortgesetzte Sessions bleiben unverändert.
+Die Obergrenzen bleiben 30 gelesene Nachrichten und 24.000 Zeichen für den
+formatierten Verlauf. Es gelten dieselben Kürzungsregeln wie im normalen
+Verlauf (F-6), ohne die frühere Sondergrenze für die jüngsten vier Beiträge.
+Die Übergabe zeigt mindestens den Text, den der normale Verlauf zeigt. Würde
+eine zusätzliche ältere Antwort neuere Beiträge verdrängen, bleibt deshalb
+der normale Verlauf. Die Übergabezeile vor dem Verlauf nennt die vorherige
+Stufe und den Grund und liegt außerhalb des Zeichenbudgets. Gibt es keinen
+passenden Verlauf im Nachrichtenspeicher, entfällt auch diese Zeile. Der
+Fallback-Kontext bleibt bei den üblichen zehn gelesenen Nachrichten mit
+demselben Zeichenbudget; fortgesetzte Sessions bleiben unverändert.
 
 `data/session-handover.json` hält je Gespräch und Agent nur Herkunft, Beginn,
 Grund und Zeitpunkt fest, niemals eine Session-ID. Bei manuellen Wechseln
@@ -133,34 +178,134 @@ die Spalten aus `metadata.topicId` ab. Für ältere Nachrichten gibt es eine
 Backfill-Migration (`db/migrations/`).
 
 Isoliert ist nur der Gesprächskontext: Der Verlauf im Prompt enthält nur
-Nachrichten desselben Topics. Die Suche über alle Nachrichten bleibt
-topic-übergreifend, Wissen aus anderen Topics geht also nicht verloren.
+Nachrichten desselben Topics. Die Suche über alle Nachrichten bleibt mit
+`MEMORY_SEARCH_SCOPE=chat` und ohne Wert topic-übergreifend innerhalb desselben
+Chats. Mit `own` durchsucht sie die eigene Menge aus Direktchat, Gruppen aus
+`config/topics.json` und Web-Gesprächen; ein aktueller Chat außerhalb dieser
+Menge bleibt bei sich. Ausgeschlossen sind die IDs aller für den Prompt gelesenen
+Verlaufszeilen: üblicherweise zehn, bei einer Übergabe bis zu 30. Textgleichheit
+ist kein Ausschlussgrund; eine ältere wortgleiche Frage außerhalb dieses
+Verlaufs darf als Fundstelle bleiben.
+
+Nur mit `own` nennt `SEMANTIC SEARCH RESULTS` im frischen Prompt, im Resume
+und im Ersatz-Kontext die Herkunft anderer Chats oder Topics: Direktchat,
+Web-Gespräch, Gruppe mit Topic-Name (sonst Nummer) oder General. Bei mehreren
+Gruppen gilt immer die Nummer, weil `data/topic-names.json` nur nach
+Topic-Nummer unterscheidet. Der jüngste Verlauf bleibt im eigenen Gespräch.
+Schwellen 0,5 für Nachrichten und 0,35 für Abschnitte sowie höchstens fünf
+Treffer bleiben erhalten. Rund 60 % der zusätzlichen Treffer waren in der
+Messung unpassend. Ein Bedeutungstreffer aus einem anderen Chat verhindert
+den Stichwort-Rückfall. In Gruppen mit anderen Mitgliedern können Antworten
+Inhalte aus dem Direktchat aufgreifen. Darum ist die Erweiterung standardmäßig
+aus ([Einrichtung und Rückfall](einrichtung.md#frühere-nachrichten-in-eigenen-chats)).
+
+Die aktuelle gespeicherte Eingabe fehlt nur im formatierten Verlauf. Dazu
+vergibt der Eingang `metadata.msgId` und reicht sie als `currentMessageId`
+über `TurnOptions` bis zum Prompt-Bau weiter. Verglichen werden Kennung und
+Rolle `user`, nie Text oder Position. Das funktioniert auch mit Zitat,
+Agentenerwähnung, Medien-Prompt und mehreren schon gespeicherten Fragen in
+der Warteschlange. Ohne Kennung wird nichts entfernt. Gespiegelte Browser-
+Nachrichten in Topics und Direktchat werden erst nach dem Turn gespeichert
+und geben deshalb keine Ausschlusskennung mit; reine Web-Gespräche speichern
+vorher. Job-Berichte, die vorher gespeichert werden, geben ihre feste
+Berichtskennung mit. Konsultationen und Task-Fortsetzungen ohne vorherige
+Speicherung entfernen keine Zeile.
+
+Der Suchausschluss nutzt weiterhin die Datenbank-IDs aller gelesenen Zeilen,
+auch der ausgeblendeten Frage. Sonst könnte sie als Suchtreffer zurückkommen.
+„Aktuelle Nachricht genau einmal“ gilt für eine einfache Nachricht ohne Zitat
+oder Anhang, ohne wortgleiche ältere Nachricht und ohne Suchtreffer. Mit einer
+wortgleichen älteren Verlaufszeile steht ihr Text zweimal im Prompt: einmal
+im Verlauf und einmal unter USER MESSAGE. Eine ältere wortgleiche Suchstelle
+außerhalb des gelesenen Verlaufs bleibt ebenfalls erlaubt.
 
 ## F-3: Schlanker Start-Prompt
 
-Der volle Prompt entsteht nur beim Session-Start (`src/lib/prompt-builder.ts`,
-von beiden Claude-Aufrufen in `src/bot.ts` genutzt):
+Mit Session-Modus entsteht der volle Prompt beim Session-Start oder
+Neuaufbau, ohne ihn bei jeder Nachricht (`src/lib/prompt-builder.ts`,
+aufgerufen vom Chat-Kern in `src/lib/chat-turn.ts`):
+
+Fakten, Nachrichtensuche und Wissensbasis nutzen denselben Suchtext aus
+`searchTextForPrompt` (`src/lib/prompt-search-text.ts`): den geschriebenen
+oder transkribierten Nutzertext. Erzeugte Bild-, Dokument- und Video-Vorspänne
+mit Pfad, Asset-Kennungen, Hinweise für mehrere Bilder sowie die Etiketten
+`User says:` und `[Voice message transcription]:` fallen für Suche und
+Erkennung widerlegter Hilfewege (F-4) weg. Ein Transkript bleibt erhalten, eine zusätzliche Web-Bildunterschrift
+kommt dazu. Normale Textnachrichten und Etiketten innerhalb des Nutzertextes
+bleiben unverändert. `USER MESSAGE` enthält in vollem Prompt, API-Nachricht
+und fortgesetztem Prompt weiterhin den vollständigen Vorspann mit Pfad.
+
+Anhänge ohne Nutzertext liefern leeren Suchtext; die festen Aufträge wie
+„User sent a photo. Describe and respond to it.“ zählen nicht als Nutzertext.
+Dann werden Nachrichtensuche, Fakten- und Wissenssuche für Folgenachrichten gar nicht
+aufgerufen. Im frischen Prompt bleiben Fakten und Ziele ohne Such-Rangfolge
+(`MEMORY`) sowie die Vorrang-Kategorien der Wissensbasis. Dasselbe gilt beim
+Neuaufbau und für den Fallback-Kontext. Diese Bereinigung braucht kein Update
+der Edge Function und ändert weder Schwellen noch Trefferzahlen oder Budgets.
 
 1. **Memory nach Relevanz.** Ziele immer, Fakten nach Relevanz zur Nachricht
    sortiert und auf ein Zeichenbudget begrenzt (`MEMORY_CONTEXT_CHARS`).
-   Auf Supabase ist das Ranking lexikalisch (Wortüberlappung plus Aktualität).
+   Mit semantischer Suche rechnet Supabase die Ähnlichkeit jedes Fakts zur
+   Nachricht (`embedding_fact_similarities`), der Bot bekommt nur Kennung und
+   Zahl. Ohne semantische Suche und ohne Datenbank ist das Ranking lexikalisch
+   (Wortüberlappung, bei Gleichstand neuere zuerst).
    Jeder Fakt trägt sein Anlagedatum, das Budget zählt es mit; ein Vorbehalt
    im Prompt sagt, dass ältere Stände überholt sein können.
-2. **Knowledge Base.** Passende Einträge kommen in den Kontext.
-3. **Semantische Suche bei jeder Nachricht**, ohne Filter für kurze
-   Nachrichten.
+2. **Knowledge Base beim Start und Neuaufbau.** Vorrang-Kategorien und passende
+   Einträge kommen wie bisher in den Kontext, mit Bedeutungsschwelle 0,7 und
+   Textrückfall. `buildPromptContext` gibt zusätzlich die IDs der gezeigten
+   Einträge für die Session-Merkliste zurück; auch `rebuildFullPrompt` übernimmt
+   sie. Das Nachschlagen behält ebenfalls seine Schwelle 0,7.
+3. **Suche bei jeder Nachricht mit Nutzertext**, zuerst nach Bedeutung, ohne verbleibenden
+   Treffer nach Stichwörtern. Der Prompt zeigt höchstens fünf Treffer außerhalb
+   des jüngsten Verlaufs. Die Abfrage holt dafür mehr Kandidaten, höchstens 200;
+   die Edge Function filtert ausgeschlossene IDs schon vor der Entscheidung
+   über den Text-Rückfall, der Bot zusätzlich für ältere Functions.
+   Ohne Vektor werden bis zu zwölf Wörter ab vier Zeichen ohne Füllwörter
+   gesucht. Bei mehreren Wörtern braucht ein Prompt-Treffer mindestens zwei;
+   zuerst zählen die gemeinsamen Wörter, dann das jüngere Datum. Fehlen solche
+   Wörter, etwa bei `PIN` oder `VPN?`, bleibt die wörtliche Textsuche erhalten.
 4. **Feste Anweisungen** (Merk-Tags, Bildkatalog) gehören in den
    System-Prompt, einmal pro Session.
 
-Folgenachrichten bekommen nur, was sich geändert hat: Zeit, neue Suchtreffer,
-Memory-Änderungen seit Session-Start.
+Folgenachrichten bekommen Zeit, Kanal, neue Suchtreffer, Memory-Änderungen
+seit Session-Start sowie noch nicht gezeigte passende Fakten und Wissen.
+Für Wissen fordert `getFollowUpKnowledge` fünf Kandidaten über
+`knowledge_context` an: `p_per_category: 0`, keine Suchwörter,
+`p_per_term: 0`, `match_threshold: 0.5` (Konstante
+`FOLLOW_UP_KNOWLEDGE_THRESHOLD`). Nach dem Ausschluss bekannter IDs bleiben
+höchstens zwei Einträge. So können zwei bereits gezeigte Treffer einen dritten
+nicht blockieren. `knowledgeLine` zeigt weiter höchstens 200 Inhaltszeichen
+je Eintrag. Ohne neue Treffer bleibt der Prompt wortgleich ohne diesen
+Abschnitt. `databaseContext` und `orEmpty` begrenzen Störungen und Wartezeit;
+es braucht weder eine Migration noch eine neue Edge Function.
+
+Die neue Stichwortsuche muss auch als `search-memory` ausgeliefert werden.
+Ein Bot-Update allein ersetzt keine Edge Function. Der Weg für bestehende
+Installationen steht unter [Gedächtnis und Suche](architecture.md#gedächtnis-und-suche).
 
 ## F-4: Ablauf nach Inaktivität
 
 - Eine Session gilt nach `SESSION_IDLE_HOURS` Stunden ohne Nachricht als
-  abgelaufen. Geprüft wird beim nächsten Eingang, ohne zeitgesteuerten Dienst.
-- Wer abends aufhört und morgens weiterschreibt, beginnt frisch; ein
-  Gespräch mitten in der Nacht wird nicht abgeschnitten.
+  abgelaufen. Geprüft wird beim nächsten Eingang und durch einen stündlichen
+  Lauf im Bot (`src/lib/session-idle-distill.ts`), ohne zusätzlichen Dienst.
+  `SESSION_IDLE_DISTILL=false` schaltet nur diesen Lauf ab. Ohne Wert oder
+  mit `true` ist er bei `SESSION_MODE=resume` an; unbekannte Werte schalten
+  ihn vorsichtshalber aus. Änderungen in der `.env` gelten nach dem Neustart.
+- Der Lauf beginnt beim Bot-Start und danach höchstens einmal je Stunde,
+  nur von 08:00 bis vor 22:00 in `USER_TIMEZONE` (fehlend oder ungültig: UTC).
+  Höchstens drei Destillate nacheinander, keine überlappenden Läufe. Die
+  Session muss länger als `SESSION_IDLE_HOURS` und höchstens sieben Tage
+  still sein. Ab 168 Leerlaufstunden ist das Fenster leer. Ältere Sessions
+  bleiben unverändert; der bisherige Rückblick beim nächsten Eingang bleibt.
+  Zu kurze Sessions bleiben mit `idleDistillChecked` gespeichert, zählen
+  nicht gegen die drei und werden erst nach einem weiteren Turn neu geprüft.
+- Laufende oder wartende Turns desselben Gesprächs verhindern die Entnahme,
+  unabhängig vom Agenten. Ein gesperrter Motor verschiebt den Rückblick auf
+  einen späteren Lauf. Gelöschte oder nicht sicher prüfbare Gespräche,
+  unauflösbare Ziele und ein fehlender Zustellweg werden übersprungen.
+- Eine weitere Nachricht innerhalb der Leerlaufgrenze setzt die Session fort.
+  Ein laufendes Gespräch wird vom stündlichen Lauf nicht abgeschnitten.
 - `/new` setzt die Session des aktuellen Topics sofort zurück, für alle
   Agenten des Topics. Ein Turn, der dabei noch läuft, antwortet zu Ende,
   speichert seine Session aber nicht mehr (Epoche je Session-Schlüssel,
@@ -171,9 +316,31 @@ Memory-Änderungen seit Session-Start.
   normaler Turn, und landen im Topic der Rückfrage (`src/lib/task-resume.ts`).
 - **Session-Review:** Endet eine Session mit genug Inhalt
   (`SESSION_DISTILL_MIN_TURNS`, Standard 6), setzt tybo sie ein letztes Mal
-  auf dem Nebenmodell fort und fragt nach Merk-Einträgen und erkannten
-  Routinen (`src/lib/session-distill.ts`). Die Vorschläge kommen mit Knöpfen
-  zur Bestätigung; `DISTILL_AUTO_APPLY=true` schreibt sie direkt.
+  über ihren Motor fort (Claude mit Nebenmodell `distill`, sonst mit dem
+  Session-Modell) und fragt nach Merk-Einträgen und erkannten Routinen.
+  Die Ausnahme: Hat ein eigener Nutzertext einen Hilfeweg widerlegt, reichen
+  zwei gespeicherte Turns. Einfache deutsche und englische Muster wie
+  „habe ich nicht“, „finde nichts“, „geht nicht“, „gibt es nicht“, „can't find“
+  und „doesn't exist“ setzen `refutedPathSeen` an der Session. Der Text selbst
+  wird dort nicht abgelegt. Medien-Vorspänne, Job-Berichte, Kanalspiegel,
+  Knopf-Antworten und Routine-Fortsetzungen setzen den Merker nicht. Alte
+  Sessions ohne Merker bleiben bei sechs. `messageCount` zählt gespeicherte
+  Turns, einschließlich Knopf-Antworten und Routine-Fortsetzungen.
+- Auch ungelöste Hilfe wird als `KNOWLEDGE` mit Kategorie `reference`
+  vorgeschlagen: Versuche, Ergebnisse, Gerät und Version, soweit bekannt.
+  Ein stabiler Titel aus Thema, Gerät und Version erlaubt späteres Ersetzen;
+  das Kernergebnis steht vorn, der Inhalt trägt das Datum. Bereits im
+  Gespräch festgehaltenes Wissen ohne neue Erkenntnis entfällt.
+  Vorschläge bleiben Knöpfe (`src/lib/session-distill.ts`, Entscheidung 0008).
+  `DISTILL_AUTO_APPLY=true` schreibt auch im stündlichen Lauf direkt mit
+  Quittung, aber nur ohne fremde Gesprächsinhalte; sonst bleibt es ein Vorschlag.
+- Vor dem Modellaufruf wird der Session-Zeiger dauerhaft entnommen.
+  `/routine` findet danach in diesem stillen Gespräch keine aktive Session
+  mehr, und die Statusseite zählt entsprechend weniger Sessions. Verlauf
+  und Motor-Mitschnitt bleiben erhalten. Knopf-Antworten bleiben über die
+  eigene `task.session_id` möglich. Ist die Session nicht fortsetzbar, endet
+  der Versuch mit einer Logzeile, ohne Wiederholung. Ein Neustart während
+  des Destillats verliert diesen Rückblick, wie beim bisherigen Nachrichtenweg.
 
 ## F-5: Topic-Zuordnung aus der Konfiguration
 
@@ -208,3 +375,35 @@ hängen, gibt aber für jede Nachricht dieselbe Stufe zurück.
 Für den Fallback-Pfad ohne `--resume` bleibt der klassische Kontext-Neubau,
 gespeist aus demselben `prompt-builder.ts`, mit Verlauf nur aus dem Topic
 (dank F-2).
+
+Der klassische Pfad liest zehn Nachrichten; ist die aktuelle Frage darunter,
+bleiben nach ihrem Entfernen höchstens neun Verlaufszeilen. Das Leselimit
+bleibt dasselbe wie beim Suchausschluss im Resume. Diese Regeln gelten auch
+für die erste Nachricht einer Session und den Neuaufbau nach gescheitertem
+Resume.
+
+`src/lib/conversation-context.ts` regelt die Länge für den normalen Verlauf,
+die Übergabe und den Verlauf im Ersatz-Kontext gemeinsam:
+
+- Die jüngste Zeile mit Rolle `assistant` im gelesenen Ausschnitt bleibt
+  vorrangig vollständig, auch wenn danach Nutzerzeilen oder ein Job-Bericht
+  stehen. Eine Antwort mit 5.000 Zeichen bleibt damit ganz verfügbar.
+- Ältere Antworten bekommen bis zu 6.000 Zeichen
+  (`CONTEXT_ASSISTANT_MAX_CHARS`), Nutzerbeiträge bis zu 20.000
+  (`CONTEXT_USER_MAX_CHARS`). Jeder gekürzte Inhalt endet mit
+  `[truncated, n chars omitted]`; `n` nennt die fehlenden Originalzeichen.
+  Der englische Vermerk passt zum übrigen englischen Verlaufsformat und zählt
+  in die Inhaltsgrenze.
+- Der formatierte Verlauf hat eine harte Grenze von 24.000 Zeichen
+  (`CONTEXT_MAX_CHARS`, zugleich `HANDOVER_MAX_CHARS`), einschließlich Zeiten,
+  Sprecher, Zeilenumbrüchen und Vermerken. Bei Überlänge entfallen ganze
+  Beiträge von alt nach neu, mit Ausnahme der geschützten jüngsten Antwort.
+  Sprengt sie allein das Budget, wird auch sie mit Vermerk gekürzt. Die
+  Obergrenze hat dann Vorrang, damit der Ersatz-Kontext nicht unbegrenzt wächst.
+  Profil, Kern, Gedächtnis, Suchtreffer und aktuelle Frage liegen außerhalb
+  dieses Verlaufsbudgets; es ist keine Zusage, in jedes Modellfenster zu passen.
+
+Der kleinere Auszug für `[INVOKE:]` behält sein eigenes Budget von 6.000
+Zeichen und den Vorrang des Endes der neuesten Nachricht. Ältere Antworten
+dürfen dort ebenfalls länger sein; dadurch passen bewusst weniger ältere
+Beiträge hinein. Die Vorschau für `/board` bleibt unverändert.

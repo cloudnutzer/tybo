@@ -7,6 +7,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { crc32, deflateSync, inflateSync } from "node:zlib";
 import { TYBO_BRAND } from "./brand-fixture";
+import { DOCUMENTS } from "./document-fixture";
 
 const publicDir = resolve(import.meta.dir, "..", "src", "web", "public");
 const source = await readFile(resolve(publicDir, "app.js"), "utf8");
@@ -80,6 +81,7 @@ interface Request {
 type Reply = { status: number; data: unknown };
 
 interface Options {
+  telegramConfigured?: boolean;
   stored?: string;
   history?: Record<string, any[]>;
   running?: boolean;
@@ -172,7 +174,7 @@ function setup(options: Options = {}) {
     const method = init?.method ?? "GET";
     server.requests.push({ method, path, headers: init?.headers ?? {}, body: init?.body });
     if (path === "/api/conversations" && method === "GET") {
-      return Response.json({ conversations: [{ id: WEB, agent: "general", title: "Betrieb" }], telegram: { dm: null, topics: TOPICS } });
+      return Response.json({ conversations: [{ id: WEB, agent: "general", title: "Betrieb" }], telegramConfigured: !!options.telegramConfigured, telegram: { dm: null, topics: TOPICS } });
     }
     if (path === "/api/me") return Response.json({ authenticated: true });
     if (path === "/api/commands") return Response.json({ commands: [{ name: "help", aliases: [], description: "Hilfe", args: "none" }] });
@@ -322,6 +324,55 @@ function bigFile(name: string, type: string, size: number) {
 }
 
 describe("Büroklammer (Issue #73, Schritt 1)", () => {
+  test("Office, CSV und TXT: bekannte, fehlende und abweichende MIME-Typen ergeben Dokumentchips", async () => {
+    for (const mime of ["passend", "", "application/octet-stream", "application/vnd.ms-excel"]) {
+      const app = setup();
+      await settle();
+      app.choose(...DOCUMENTS.map(doc => new File([doc.bytes], doc.name, { type: mime === "passend" ? doc.mime : mime })));
+      expect(app.chipNames()).toEqual(DOCUMENTS.map(doc => doc.name));
+      expect(app.note()).toBe("");
+      for (const chip of app.chips()) {
+        expect(find(chip, "attachment-symbol")).toBeDefined();
+        expect(find(chip, "attachment-thumb")?.tagName).toBe("span");
+      }
+      app.submit();
+      await settle();
+      expect(app.server.uploads().map(r => decodeURIComponent(r.headers["X-File-Name"]))).toEqual(DOCUMENTS.map(doc => doc.name));
+      expect(bodyOf(app.server.posts()[0]).attachments).toHaveLength(5);
+    }
+  });
+
+  test("Dokumente per Ziehen und Einfügen, ohne Dateinamen abgelehnt, Grenze 20 MB", async () => {
+    const app = setup();
+    await settle();
+    app.drag("drop", [new File([DOCUMENTS[0].bytes], "angebot.docx", { type: DOCUMENTS[0].mime })]);
+    app.paste({ files: [new File(["Artikel;Preis"], "preise.csv", { type: "application/vnd.ms-excel" })] });
+    expect(app.chipNames()).toEqual(["angebot.docx", "preise.csv"]);
+    app.choose(new File([DOCUMENTS[0].bytes], "", { type: DOCUMENTS[0].mime }));
+    expect(app.chips()).toHaveLength(2);
+    expect(app.note()).toContain("Als PDF speichern.");
+    app.choose(bigFile("gross.xlsx", DOCUMENTS[1].mime, 20 * MB + 1));
+    expect(app.note()).toBe("Dokument ist zu groß (höchstens 20 MB).");
+    app.choose(bigFile("grenze.txt", "text/plain", 20 * MB));
+    expect(app.chipNames()).toEqual(["angebot.docx", "preise.csv", "grenze.txt"]);
+  });
+
+  test("Ausweg bei Auswahl und HTTP 415: Telegram nur wenn eingerichtet, genauer Grund bleibt", async () => {
+    for (const telegramConfigured of [false, true]) {
+      const app = setup({ telegramConfigured });
+      await settle();
+      app.choose(new File(["MZ"], "programm.exe", { type: "application/octet-stream" }));
+      const help = telegramConfigured ? "Als PDF speichern oder über Telegram schicken." : "Als PDF speichern.";
+      expect(app.note()).toEndWith(help);
+      if (!telegramConfigured) expect(app.note()).not.toContain("Telegram");
+      app.choose(new File(["MZ"], "getarnt.docx", { type: DOCUMENTS[0].mime }));
+      app.server.uploadReplies = [{ status: 415, data: { error: "Dateiname und Inhalt passen nicht zusammen. Als PDF speichern." } }];
+      app.submit();
+      await settle();
+      expect(app.server.posts()).toEqual([]);
+      expect(find(app.chips()[0], "attachment-meta")!.textContent).toBe("Dateiname und Inhalt passen nicht zusammen. " + help);
+    }
+  });
   test("Knopf in Telegram- und (Issue #112) reinen Web-Gesprächen; öffnet die Dateiauswahl", async () => {
     const app = setup();
     await settle();
@@ -360,9 +411,9 @@ describe("Büroklammer (Issue #73, Schritt 1)", () => {
   test("falscher Typ, leere und zu große Dateien und mehr als fünf: klarer Hinweis, nichts angehängt", async () => {
     const app = setup();
     await settle();
-    app.choose(new File(["x"], "notiz.txt", { type: "text/plain" }));
+    app.choose(new File(["<html>"], "seite.html", { type: "text/html" }));
     expect(app.chips()).toEqual([]);
-    expect(app.note()).toBe("Nur Bilder (PNG, JPEG, WebP, GIF), PDFs, Sprachdateien und Videos (MP4, MOV, WebM, MKV).");
+    expect(app.note()).toBe("Nur Bilder (PNG, JPEG, WebP, GIF), Dokumente (PDF, DOCX, XLSX, PPTX, CSV, TXT), Sprachdateien und Videos (MP4, MOV, WebM, MKV). Als PDF speichern.");
     app.choose(new File([], "leer.png", { type: "image/png" }));
     expect(app.note()).toBe("Die Datei ist leer.");
     app.choose(bigFile("riesig.png", "image/png", 20 * MB + 1));
@@ -1021,7 +1072,7 @@ describe("Chips, Hochladen und Fehler (Issue #73, Schritt 4)", () => {
     expect(ok.attributes["data-status"]).toBe("done");
     expect(find(ok, "attachment-meta")!.textContent).toBe("40 Bytes · hochgeladen");
     expect(bad.attributes["data-status"]).toBe("error");
-    expect(find(bad, "attachment-meta")!.textContent).toBe("Dateityp nicht erlaubt.");
+    expect(find(bad, "attachment-meta")!.textContent).toBe("Dateityp nicht erlaubt. Als PDF speichern.");
     expect(app.note()).toBe("Nicht alle Anhänge sind hochgeladen. Senden versucht es noch einmal, oder den Anhang entfernen.");
     expect(app.input.value).toBe("Zwei Bilder");
     expect(find(bad, "attachment-remove")!.disabled).toBe(false);
@@ -1267,6 +1318,22 @@ describe("Chips, Hochladen und Fehler (Issue #73, Schritt 4)", () => {
 describe("Anhänge im Verlauf (Issue #73, Schritt 4)", () => {
   const cards = (message: Node) => all(message).filter(n => n.className === "file");
 
+  test("Office, CSV und TXT im Verlauf und live: Namen und Download, keine Vorschau oder Player", async () => {
+    const attachments = DOCUMENTS.map(doc => ({ id: uuid(), name: doc.name, size: doc.bytes.length, mime: doc.mime, kind: "document" }));
+    const withUrls = attachments.map(a => ({ ...a, url: `/api/conversations/topic-8/attachments/${a.id}` }));
+    const app = setup({ history: { "topic-8": [{ id: "docs", role: "user", text: "", createdAt: new Date().toISOString(), attachments: withUrls }] } });
+    await settle();
+    app.conversationSource().emit("message", { data: JSON.stringify({ id: "live-docs", role: "user", text: "", createdAt: new Date().toISOString(), attachments: withUrls }) });
+    for (const message of app.shown()) {
+      expect(cards(message).map(c => find(c, "file-name")?.textContent)).toEqual(DOCUMENTS.map(doc => doc.name));
+      cards(message).forEach((card, i) => {
+        expect(find(card, "file-download")?.attributes.href).toBe(withUrls[i].url);
+        expect(find(card, "file-preview")).toBeUndefined();
+        expect(find(card, "attachment-play")).toBeUndefined();
+      });
+    }
+  });
+
   test("POST-Antwort: eigene Nachricht zeigt Bildvorschau und Dateikarte über dem Text; ohne Text keine leere Blase", async () => {
     const app = setup();
     await settle();
@@ -1503,11 +1570,13 @@ describe("Leerzustand (Issue #73)", () => {
 });
 
 describe("Oberfläche statisch (Issue #73)", () => {
-  test("index.html: Büroklammer links in der Box, Dateiauswahl für Bilder, PDF, Audio und Video, Chips über der Eingabe", () => {
+  test("index.html: Büroklammer links in der Box, Dateiauswahl für Bilder, Dokumente, Audio und Video, Chips über der Eingabe", () => {
     const box = html.slice(html.indexOf('<div id="composer-box" class="composer-box">'));
     expect(box.indexOf('id="attach"')).toBeLessThan(box.indexOf("<textarea"));
     // video/* auch für Chrome auf Android, damit die Galerie Videos anbietet
-    expect(html).toContain('accept="image/png,image/jpeg,image/gif,image/webp,application/pdf,audio/*,video/*"');
+    const accept = /id="file-input"[^>]*accept="([^"]+)"/.exec(html)![1].split(",");
+    expect(accept).toEqual(expect.arrayContaining(["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "audio/*", "video/*"]));
+    for (const doc of DOCUMENTS) expect(accept).toEqual(expect.arrayContaining(["." + doc.ext, doc.mime]));
     expect(html.indexOf('id="attachments"')).toBeLessThan(html.indexOf('<div id="composer-box" class="composer-box">'));
     // Sprachaufnahme nur im sicheren Kontext (Nachtrag zu Entscheidung 0012, Issue #109): Knopf startet versteckt
     expect(html).toMatch(/<button[^>]*id="record"[^>]*hidden>/);

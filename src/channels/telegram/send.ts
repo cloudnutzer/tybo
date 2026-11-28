@@ -55,8 +55,8 @@ export type Delivery =
   | { outcome: "accepted"; messageId?: number }
   /** Telegram hat geantwortet: 4xx mit ok: false, das Stück kam sicher nicht an */
   | { outcome: "rejected"; status: number; detail?: string }
-  /** Ob etwas ankam, ist offen: Netzfehler, Zeitüberschreitung, 5xx, unlesbare Antwort */
-  | { outcome: "unclear"; status?: number; error?: unknown; detail?: string };
+  /** Ohne notSent ist offen, ob etwas ankam; notSent belegt einen fehlgeschlagenen Verbindungsaufbau */
+  | { outcome: "unclear"; status?: number; error?: unknown; detail?: string; notSent?: true };
 
 /** Schickt genau eine Nachricht; wirft eine Übertragung trotzdem, zählt das als unklar */
 export type Transmit = (message: OutgoingMessage) => Promise<Delivery>;
@@ -114,8 +114,17 @@ async function attempt(transmit: Transmit, message: OutgoingMessage): Promise<De
   try {
     return await transmit(message);
   } catch (error) {
-    return { outcome: "unclear", error };
+    return { outcome: "unclear", error, ...(connectionNotOpened(error) ? { notSent: true as const } : {}) };
   }
+}
+
+/** Nur diese Codes belegen, dass keine Anfrage hinausging. Abbruch und Zeitlimit tun das nicht. */
+const NOT_CONNECTED = new Set(["ECONNREFUSED", "ConnectionRefused", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "FailedToOpenSocket"]);
+
+function connectionNotOpened(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const { code, cause } = error as { code?: unknown; cause?: { code?: unknown } };
+  return [code, cause?.code].some(value => typeof value === "string" && NOT_CONNECTED.has(value));
 }
 
 /** Teilt, sendet Stück für Stück, fällt nach Regel auf Klartext zurück; wirft nicht */

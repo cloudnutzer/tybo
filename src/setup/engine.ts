@@ -50,10 +50,9 @@ export async function readSetupSettings(ctx: SetupContext): Promise<Settings | n
   }
 }
 
-/** Standard-Motor des Projekts, mit Herkunft */
-export async function setupEngine(ctx: SetupContext): Promise<{ engine: SelectableEngine; source: "settings" | "env" | "code" }> {
-  const settings = await readSetupSettings(ctx);
-  const fromSettings = settings?.engine?.default;
+/** Standard-Motor des Projekts, mit Herkunft; bereits gelesene Einstellungen können mitgegeben werden. */
+export async function setupEngine(ctx: SetupContext, settings?: Settings | null): Promise<{ engine: SelectableEngine; source: "settings" | "env" | "code" }> {
+  const fromSettings = (settings === undefined ? await readSetupSettings(ctx) : settings)?.engine?.default;
   if (fromSettings) return { engine: fromSettings, source: "settings" };
   const env = await readSetupEnv(ctx);
   const raw = presentValue(env, "TYBO_ENGINE")?.toLowerCase();

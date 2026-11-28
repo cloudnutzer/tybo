@@ -1,3 +1,4 @@
+// @ts-check
 /* Pipelines: lesender Status, eigenes Ablaufdatum und Abgleich ohne Neuladen. */
 (function () {
   "use strict";
@@ -8,8 +9,9 @@
     review: "Prüfer prüft", ux: "UX-Prüfung", "review-lock": "wartet auf Prüfsperre", network: "wartet auf Netz", prerequisite: "wartet auf Vorbedingung" };
   const EVENTS = { ...STEPS, issue: "Issue übernommen", "worker-done": "Worker fertig", "review-done": "Prüfergebnis liegt vor",
     resumed: "Warten beendet", halted: "Pipeline angehalten", waiting: "Wartet auf Abnahme oder neue Issues", merged: "Änderung übernommen" };
+  /** @param {string | null} since @param {number} now */
   function age(since, now) {
-    const ms = now - Date.parse(since);
+    const ms = now - Date.parse(since || "");
     if (!Number.isFinite(ms)) return "";
     const minutes = Math.max(0, Math.floor(ms / 60_000));
     if (!minutes) return "weniger als 1 Min";
@@ -17,34 +19,47 @@
     const hours = Math.floor(minutes / 60), days = Math.floor(hours / 24);
     return days ? days + (days === 1 ? " Tag " : " Tagen ") + hours % 24 + " Std" : hours + " Std " + minutes % 60 + " Min";
   }
+  /** @param {BrowserPipelinesDeps} deps */
   function create(deps) {
-    const byId = id => document.getElementById(id);
+    /** @param {string} id */
+    const byId = id => /** @type {HTMLElement} */ (document.getElementById(id));
     const el = { view: byId("pipelines-view"), body: byId("pipelines-body"), title: byId("pipelines-title"), entry: byId("open-pipelines"), count: byId("pipelines-count"), status: byId("pipelines-status") };
     if (!el.view || !el.entry) return null;
-    const state = { open: false, data: null, error: "", seq: 0, poll: null, clock: null, stopped: false, expanded: new Set(), signature: "", renderedStale: false };
+    /** @type {{open: boolean, data: BrowserPipelinesData | null, error: string, seq: number, poll: number, clock: number,
+     * stopped: boolean, expanded: Set<string>, signature: string, renderedStale: boolean}} */
+    const state = { open: false, data: null, error: "", seq: 0, poll: 0, clock: 0, stopped: false, expanded: new Set(), signature: "", renderedStale: false };
     const now = deps.now || Date.now;
+    /** @param {Promise<unknown>} promise */
+    function background(promise) { promise.catch(() => { console.error("Ansicht konnte nicht aktualisiert werden."); }); }
     const visible = () => document.visibilityState !== "hidden";
-    const stale = () => !!state.data && (state.data.stale || !!state.error || now() - Date.parse(state.data.generatedAt) > STALE_MS);
+    const stale = () => !!state.data && (state.data.stale || !!state.error || now() - Date.parse(state.data.generatedAt || "") > STALE_MS);
+    /** @template {keyof HTMLElementTagNameMap} T
+     * @param {T} tag @param {string} [cls] @param {string} [text]
+     * @returns {HTMLElementTagNameMap[T]} */
     function node(tag, cls, text) {
       const n = document.createElement(tag);
       if (cls) n.className = cls;
       if (text !== undefined) n.textContent = text;
       return n;
     }
+    /** @param {string} at */
     function date(at) {
       return new Date(at).toLocaleString("de-DE", { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
     }
+    /** @param {string} at */
     function time(at) {
       const n = node("time", "", date(at));
       n.setAttribute("datetime", at);
       return n;
     }
+    /** @param {string} text @param {string} key @param {() => void} click */
     function button(text, key, click) {
       const b = node("button", "quiet-button", text);
       b.type = "button"; b.setAttribute("data-pipeline-focus", key);
       b.addEventListener("click", click);
       return b;
     }
+    /** @param {string} key @param {string} label @param {string} cls */
     function disclosure(key, label, cls) {
       const details = node("details", cls);
       details.open = state.expanded.has(key);
@@ -78,7 +93,7 @@
       entry();
       if (state.open) {
         const questionExpired = [...el.body.querySelectorAll("[data-pipeline-question-at]")]
-          .some(n => now() - Date.parse(n.getAttribute("data-pipeline-question-at")) > QUESTION_MS);
+          .some(n => now() - Date.parse(n.getAttribute("data-pipeline-question-at") || "") > QUESTION_MS);
         if (stale() !== state.renderedStale || questionExpired) render();
         updateTimes();
       }
@@ -87,7 +102,7 @@
     }
     function schedule() {
       clearTimeout(state.poll);
-      if (!state.stopped && visible()) state.poll = setTimeout(() => void load(), state.open ? 10_000 : 30_000);
+      if (!state.stopped && visible()) state.poll = setTimeout(() => background(load()), state.open ? 10_000 : 30_000);
     }
     async function load() {
       state.stopped = false;
@@ -98,16 +113,17 @@
         if (seq !== state.seq) return;
         if (!res.ok || !res.data || !Array.isArray(res.data.pipelines)) throw new Error(res.data && res.data.error || "Pipeline-Status konnte nicht geladen werden.");
         const recovered = !!state.error;
-        state.data = res.data; state.error = "";
+        state.data = /** @type {BrowserPipelinesData} */ (res.data); state.error = "";
         entry();
         const signature = JSON.stringify(state.data);
         if (recovered || signature !== state.signature || stale() !== state.renderedStale) { state.signature = signature; render(); }
       } catch (e) {
         if (seq !== state.seq) return;
-        state.error = e.message || "Verbindung unterbrochen. Bitte erneut versuchen.";
+        state.error = (e instanceof Error ? e.message : "") || "Verbindung unterbrochen. Bitte erneut versuchen.";
         entry(); render();
       } finally { if (seq === state.seq) schedule(); }
     }
+    /** @param {BrowserPipeline} p */
     function row(p) {
       const li = node("li", "job-item pipeline-item");
       li.setAttribute("data-pipeline-id", p.id); li.setAttribute("data-state", p.state);
@@ -149,10 +165,11 @@
         q.appendChild(node("p", "actions-hint", "Antworte im Gespräch. Die Frage kann inzwischen beantwortet sein."));
         li.appendChild(q);
       }
-      if (p.conversation) {
+      const conversation = p.conversation;
+      if (conversation) {
         const actions = node("div", "settings-actions job-actions");
-        const b = button("Zum Gespräch", p.id + ":open", () => deps.openConversation(p.conversation.id));
-        b.setAttribute("aria-label", "Zum Gespräch: " + p.conversation.name);
+        const b = button("Zum Gespräch", p.id + ":open", () => deps.openConversation(conversation.id));
+        b.setAttribute("aria-label", "Zum Gespräch: " + conversation.name);
         actions.appendChild(b); li.appendChild(actions);
       }
       if (p.events.length) {
@@ -177,7 +194,7 @@
       if (state.error) {
         const error = node("p", "actions-error", state.error + (state.data ? " Der letzte bekannte Stand bleibt sichtbar." : ""));
         error.setAttribute("role", "alert"); el.body.appendChild(error);
-        el.body.appendChild(button("Erneut laden", "retry", () => void load()));
+        el.body.appendChild(button("Erneut laden", "retry", () => background(load())));
       }
       const data = state.data;
       if (data && data.generatedAt) {
@@ -202,17 +219,17 @@
       }
       updateTimes();
       if (focusKey) {
-        const target = [...el.body.querySelectorAll("[data-pipeline-focus]")].find(n => n.getAttribute("data-pipeline-focus") === focusKey);
+        const target = [.../** @type {NodeListOf<HTMLElement>} */ (el.body.querySelectorAll("[data-pipeline-focus]"))].find(n => n.getAttribute("data-pipeline-focus") === focusKey);
         (target || el.title).focus({ preventScroll: true });
       }
       if (scroll) scroll.scrollTop = top;
     }
     return {
       load, isOpen: () => state.open,
-      show() { state.open = true; el.view.hidden = false; el.entry.setAttribute("aria-current", "page"); render(); el.title.focus(); void load(); },
+      show() { state.open = true; el.view.hidden = false; el.entry.setAttribute("aria-current", "page"); render(); el.title.focus(); background(load()); },
       hide() { state.open = false; el.view.hidden = true; el.entry.removeAttribute("aria-current"); schedule(); },
       stop() { state.stopped = true; state.seq++; clearTimeout(state.poll); clearTimeout(state.clock); },
-      visibility() { if (visible()) void load(); else { clearTimeout(state.poll); clearTimeout(state.clock); } },
+      visibility() { if (visible()) background(load()); else { clearTimeout(state.poll); clearTimeout(state.clock); } },
     };
   }
   window.TyboPipelines = { create, age };

@@ -60,11 +60,11 @@ describe.skipIf(!available.ok)("Migration 20261017 gegen echtes PostgreSQL", () 
     return String(inserted.id);
   }
 
-  type Ctx = { terms?: string[]; provider?: string | null; model?: string | null; embedding?: string | null; perCategory?: number };
+  type Ctx = { terms?: string[]; provider?: string | null; model?: string | null; embedding?: string | null; perCategory?: number; perTerm?: number; threshold?: number };
   async function context(c: Ctx = {}) {
     const rows = await svc.unsafe(
-      `SELECT * FROM public.knowledge_context($1::text[], $2, $3, $4::vector, $5, 3, 5, 0.7)`,
-      [textArray(c.terms ?? []), c.provider ?? null, c.model ?? null, c.embedding ?? null, c.perCategory ?? 3],
+      `SELECT * FROM public.knowledge_context($1::text[], $2, $3, $4::vector, $5, $6, 5, $7)`,
+      [textArray(c.terms ?? []), c.provider ?? null, c.model ?? null, c.embedding ?? null, c.perCategory ?? 3, c.perTerm ?? 3, c.threshold ?? 0.7],
     );
     return [...rows].map(r => ({ title: r.title as string, reason: r.reason as string }));
   }
@@ -106,6 +106,27 @@ describe.skipIf(!available.ok)("Migration 20261017 gegen echtes PostgreSQL", () 
     await seed({ title: "Rahmen", content: "Größe", embedding: axis(1) });
     const hits = await context({ terms: ["Größe"], provider: "openai", model: "text-embedding-3-small", embedding: axis(0) });
     expect(hits).toEqual([{ title: "Kaffee", reason: "semantic" }]);
+  });
+
+  test("Folgenachricht: knapp über 0,5 ja, darunter nein; weder Vorrang noch Text", async () => {
+    const near = (similarity: number) => vec([similarity, Math.sqrt(1 - similarity ** 2)]);
+    await seed({ title: "Knapp darüber", content: "Größe", embedding: near(0.5001) });
+    await seed({ title: "Knapp darunter", content: "Größe", embedding: near(0.4999) });
+    await seed({ title: "Passende Entscheidung", category: "decision", content: "Größe", embedding: near(0.51) });
+    for (const category of ["project", "decision", "preference"]) {
+      await seed({ title: `Vorrang ${category}`, category, content: "Größe" });
+    }
+    await seed({ title: "Nur Text", content: "Größe" });
+    const query = { terms: [], perCategory: 0, perTerm: 0, threshold: 0.5,
+      provider: "openai", model: "text-embedding-3-small", embedding: axis(0) };
+    expect(await context(query)).toEqual([
+      { title: "Passende Entscheidung", reason: "semantic" },
+      { title: "Knapp darüber", reason: "semantic" },
+    ]);
+    expect(await context({ ...query, threshold: 0.7 })).toEqual([]);
+    expect(await context({ ...query, embedding: axis(2) })).toEqual([]);
+    expect(await context({ ...query, embedding: null })).toEqual([]);
+    expect(await context({ ...query, embedding: axis(2), terms: ["Größe"] })).toEqual([]);
   });
 
   test("Anbieterwechsel, fremdes embedding_model oder fehlende Vektoren: Textrückfall", async () => {

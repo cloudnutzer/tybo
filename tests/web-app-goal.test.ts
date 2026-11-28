@@ -205,15 +205,15 @@ describe("Status-Karte beim Öffnen", () => {
     expect(app.buttons().map(b => [b.textContent, b.type])).toEqual([["Pause", "button"], ["Stopp", "button"]]);
   });
 
-  test("Topic ohne Ziel und ältere Web-Gespräche: keine Karte; Web-Gespräche fragen gar nicht", async () => {
+  test("Topic ohne Ziel ohne Karte; Web-Gespräch lädt seine Karte", async () => {
     const app = setup({ stored: "topic-443" });
     await settle();
     expect(app.box().hidden).toBe(true);
     expect(app.box().children).toEqual([]);
-    const web = setup({ stored: "c1" });
+    const web = setup({ stored: "c1", goals: { c1: card() } });
     await settle();
-    expect(web.goalGets()).toEqual([]);
-    expect(web.box().hidden).toBe(true);
+    expect(web.goalGets()).toEqual(["GET /api/conversations/c1/goal"]);
+    expect(web.box().hidden).toBe(false);
   });
 
   test("feindlicher Zieltext bleibt Text; unvollständige Karte wird nicht gezeigt, fremde Knöpfe fallen weg", async () => {

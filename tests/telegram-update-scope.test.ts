@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { createUpdateScope, runsImmediately, type ScopedUpdate } from "../src/channels/telegram/update-scope";
 import { sessionKeyFor } from "../src/lib/store/message-rules";
+import { telegramCommandText } from "../src/channels/telegram/command-address";
 
 class RestartPending extends Error {}
 class Aborted extends Error {}
@@ -49,6 +50,21 @@ describe("runsImmediately", () => {
 });
 
 describe("createUpdateScope", () => {
+  test("eigene Botnamen werden vor dem Bereich entfernt, auch /goal pause und stop laufen sofort", async () => {
+    const s = setup();
+    const texts = ["/stop@tybo_bot", "/goal@tybo_bot pause", "/GOAL@RESEARCH_BOT stop"];
+    const ran: string[] = [];
+    for (const text of texts) {
+      const normalized = telegramCommandText(text, ["tybo_bot", "research_bot"]);
+      expect(normalized).not.toBeNull();
+      const ctx = ctxFor(text, 77);
+      await s.scope(ctx, async () => void ran.push(text), normalized!);
+      expect(ctx.replies).toEqual([]);
+    }
+    expect(ran).toEqual(texts);
+    expect(s.keys).toEqual([]);
+  });
+
   test("normale Nachricht läuft unter dem Session-Schlüssel des Topics, wie Web-Turns", async () => {
     const s = setup();
     const ctx = ctxFor("hallo", 77);

@@ -13,7 +13,9 @@ import { commandRegistry } from "../src/lib/commands/builtin";
 import { MEMORY_COMMAND_TEXT as T } from "../src/lib/commands/memory";
 import { runTelegramCommand } from "../src/lib/commands/telegram";
 import type { CommandServices, MemoryCommandServices } from "../src/lib/commands/types";
-import { addFact, addGoal, cancelGoal, completeGoal, deleteFact } from "../src/lib/memory";
+import { addFact, addGoal, resolveSearch } from "../src/lib/memory";
+import { decideChoice, listChoices } from "../src/lib/choices";
+import { memoryCommandChoices } from "./memory-command-choices-fixture";
 import { getStore, resetStore } from "../src/lib/store";
 import type { Message } from "../src/lib/store/types";
 import { markdownToTelegramHTML } from "../src/lib/telegram";
@@ -41,10 +43,8 @@ const searches: { chatId: string; query: string }[] = [];
 let hits: Message[] = [];
 const memory: MemoryCommandServices = {
   addFact,
-  deleteFact,
+  resolveSearch,
   addGoal,
-  completeGoal,
-  cancelGoal,
   facts: () => getStore().memory.facts(),
   searchMessages: async (chatId, query) => (searches.push({ chatId, query }), hits),
 };
@@ -58,14 +58,14 @@ interface Sent {
 }
 
 /** Wie handleTextMessage in src/bot.ts: Register fragen, sonst ginge die Nachricht an Claude */
-async function run(text: string, opts: { typing?: string[] } = {}): Promise<Sent[] | "claude"> {
+async function run(text: string, opts: { typing?: string[]; chatId?: string; topicId?: number | null } = {}): Promise<Sent[] | "claude"> {
   const match = commandRegistry.match(text, "telegram");
   if (!match) return "claude";
   const sent: Sent[] = [];
   await runTelegramCommand({
     chat: { reply: async (t, other) => void sent.push({ text: t, html: other?.parse_mode === "HTML" }) },
-    chatId: GROUP,
-    topicId: 12,
+    chatId: opts.chatId ?? GROUP,
+    topicId: opts.topicId === null ? undefined : opts.topicId ?? 12,
     sessionKey: `topic:${GROUP}:12`,
     agent: "general",
     text,
@@ -84,12 +84,61 @@ async function run(text: string, opts: { typing?: string[] } = {}): Promise<Sent
 
 const plain = (text: string): Sent => ({ text, html: false });
 
+describe("Telegram: sichere Suche für Befehle und frühere Schreibweisen (#578)", () => {
+  let choices: ReturnType<typeof memoryCommandChoices>;
+  beforeEach(() => {
+    choices = memoryCommandChoices();
+    restores.push(() => choices.restore());
+  });
+
+  for (const action of ["forget", "done", "cancel"] as const) {
+    const add = action === "forget" ? addFact : addGoal;
+    const contents = action === "forget" ? facts : goals;
+    for (const prefix of [`/${action} `, `${action}: `]) {
+      test(`${prefix} mit kurzem Suchtext: Text-Rückfrage, keine Knöpfe und keine Änderung`, async () => {
+        await add("Auto behalten");
+        expect(await run(`${prefix}Au`)).toEqual([plain(T.tooShort)]);
+        expect(await contents()).toEqual(["Auto behalten"]);
+        expect(await listChoices()).toEqual([]);
+      });
+
+      test(`${prefix} mit mehreren Treffern: Auswahl im Topic, geändert wird erst beim Klick`, async () => {
+        await add("Auto A");
+        await add("Auto B");
+        expect(await run(`${prefix}Auto`)).toEqual([plain(T.asked)]);
+        expect(await contents()).toEqual(["Auto A", "Auto B"]);
+        const [choice] = await listChoices();
+        expect(choice.conversation).toEqual({ type: "telegram", chatId: GROUP, topicId: 12 });
+        expect((await decideChoice(choice.id, "e1", "telegram")).status).toBe("decided");
+        expect(await contents()).toEqual(["Auto A"]);
+        expect(choices.notes[0].text).toContain("Auto B");
+      });
+    }
+  }
+
+  test("Direktchat: Rückfrage ohne Topic", async () => {
+    await addFact("Auto A");
+    await addFact("Auto B");
+    expect(await run("/forget Auto", { chatId: "4711", topicId: null })).toEqual([plain(T.asked)]);
+    expect((await listChoices())[0].conversation).toEqual({ type: "telegram", chatId: "4711" });
+  });
+
+  test.each(["forget", "done", "cancel"])("/%s ohne zuordenbares Gespräch: ehrlicher Hinweis, keine Änderung", async action => {
+    await addFact("Auto behalten");
+    await addGoal("Auto behalten");
+    expect(await run(`/${action} Auto`, { chatId: "unbekannt" })).toEqual([plain(T.noConversation)]);
+    expect(await facts()).toEqual(["Auto behalten"]);
+    expect(await goals()).toEqual(["Auto behalten"]);
+    expect(await listChoices()).toEqual([]);
+  });
+});
+
 describe("Telegram: frühere Schreibweisen als Alias", () => {
   test("remember: und forget: (Groß- und Kleinschreibung egal)", async () => {
     expect(await run("remember: Alex trinkt Tee")).toEqual([plain(T.remembered)]);
     expect(await run("  Remember:Mia spielt Cello  ")).toEqual([plain(T.remembered)]);
     expect(await facts()).toEqual(["Alex trinkt Tee", "Mia spielt Cello"]);
-    expect(await run("FORGET: cello")).toEqual([plain(T.forgotten)]);
+    expect(await run("FORGET: cello")).toEqual([plain(T.forgotten("Mia spielt Cello"))]);
     expect(await run("forget: gibt es nicht")).toEqual([plain(T.noFact("gibt es nicht"))]);
     expect(await facts()).toEqual(["Alex trinkt Tee"]);
   });
@@ -102,8 +151,8 @@ describe("Telegram: frühere Schreibweisen als Alias", () => {
       ["Buch fertig", null],
       ["Steuer", "2026-12-01"],
     ]);
-    expect(await run("done: buch")).toEqual([plain(T.completed)]);
-    expect(await run("cancel: Steuer")).toEqual([plain(T.cancelled)]);
+    expect(await run("done: buch")).toEqual([plain(T.completed("Buch fertig"))]);
+    expect(await run("cancel: Steuer")).toEqual([plain(T.cancelled("Steuer"))]);
     expect(await run("done: Urlaub")).toEqual([plain(T.noGoal("Urlaub"))]);
     expect(await goals()).toEqual([]);
   });

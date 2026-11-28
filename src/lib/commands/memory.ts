@@ -5,10 +5,9 @@
  * Terminal gleich; Telegram versteht zusätzlich die früheren Schreibweisen
  * ohne Schrägstrich („remember: …", „recall …", „memory").
  *
- * Gespeichert wird über CommandServices.memory (in src/bot.ts der
- * Gedächtnis-Dienst aus src/lib/memory/service.ts). Suchtexte treffen per
- * Teiltext den ersten passenden Eintrag; die Rückfrage bei mehreren Treffern
- * gibt es nur für Merk-Tags aus Antworten, nicht für diese Befehle.
+ * Gespeichert wird über CommandServices.memory (src/app/command-services.ts).
+ * Suchbefehle nutzen resolveSearch wie Merk-Tags: ein Treffer wird per ID
+ * geändert, mehrere ergeben eine Rückfrage im Gespräch des Befehls.
  *
  * Browser und Terminal: Ein Stopp vor dem Schreiben verhindert die Änderung
  * (beginWrite wirft), danach gilt der Befehl als ausgeführt und seine
@@ -22,20 +21,28 @@
 
 import { BRAND } from "../../brand";
 import { containsSecret, maskSecrets, secretRefusedText } from "../memory/secrets";
+import { memoryChangeText, memoryQuote } from "../memory/format";
+import type { SearchAction } from "../memory/service";
 import type { Message } from "../store/types";
 import { chunkForTelegram, sanitizeModelOutput } from "../telegram";
+import { threadConversation } from "../threads/detect";
 import { ALL_CHANNELS, type CommandContext, type CommandDefinition, type MemoryCommandServices } from "./types";
 
 export const MEMORY_COMMAND_TEXT = {
   unavailable: "Das Gedächtnis ist hier nicht eingerichtet.",
   failed: "Das hat nicht geklappt, gespeichert ist nichts. Bitte später nochmal versuchen.",
   remembered: "Gemerkt.",
-  forgotten: "Erledigt, das habe ich vergessen.",
-  noFact: (query: string) => `Kein gespeicherter Fakt passt zu „${query}".`,
+  forgotten: (content: string) => memoryChangeText("forget", content),
+  noFact: (query: string) => `Kein gespeicherter Fakt passt zu „${memoryQuote(query)}".`,
   tracked: (goal: string, deadline?: string) => `Ziel notiert: „${goal}"${deadline ? ` (Frist: ${deadline})` : ""}.`,
-  completed: "Ziel erledigt. Gut gemacht!",
-  cancelled: "Ziel gestrichen.",
-  noGoal: (query: string) => `Kein offenes Ziel passt zu „${query}".`,
+  completed: (content: string) => memoryChangeText("done", content),
+  cancelled: (content: string) => memoryChangeText("cancel", content),
+  tooShort: "Suchtext zu kurz. Bitte nenne mindestens drei Zeichen, damit ich den Eintrag finden kann. Nichts geändert.",
+  asked: "Mehrere Treffer, bitte wähle einen Eintrag in der Auswahl.",
+  choiceUnavailable: "Mehrere Treffer, aber die Auswahl konnte hier nicht zugestellt werden. Bitte nenne einen genaueren Suchtext. Nichts geändert.",
+  noConversation: "Dieses Gespräch kann ich keiner Rückfrage zuordnen. Nichts geändert.",
+  gone: "Den Eintrag gibt es nicht mehr in diesem Stand, nichts geändert.",
+  noGoal: (query: string) => `Kein offenes Ziel passt zu „${memoryQuote(query)}".`,
   goalsUnreadable: "Die Ziele konnten gerade nicht gelesen werden. Bitte später nochmal versuchen.",
   factsTitle: "Gespeicherte Fakten:",
   noFacts: "Noch keine Fakten gespeichert. Merken: /remember <fakt>",
@@ -56,6 +63,8 @@ export const MEMORY_COMMAND_TEXT = {
 
 /** So viele Treffer zeigt /recall, Ausschnitt je Treffer in Zeichen */
 export const RECALL_LIMIT = 5;
+/** Bewusst kürzer als bei Ziel-Tags: auch „Auto“, „Zaun“ und „Tee“ sind Suchtexte. */
+export const MIN_COMMAND_QUERY_LENGTH = 3;
 const SNIPPET_CHARS = 200;
 
 const TEXT = MEMORY_COMMAND_TEXT;
@@ -113,7 +122,25 @@ async function runRemember(ctx: CommandContext): Promise<void> {
 }
 
 async function runForget(ctx: CommandContext): Promise<void> {
-  await write(ctx, TEXT.usage.forget, async (memory, query) => ((await memory.deleteFact(query)) ? TEXT.forgotten : TEXT.noFact(query)));
+  await runSearch(ctx, "forget");
+}
+
+/** Gemeinsame Suche, getrennte Antworten für fehlende Treffer und nicht zustellbare Auswahl. */
+async function runSearch(ctx: CommandContext, action: SearchAction): Promise<void> {
+  await write(ctx, TEXT.usage[action], async (memory, query) => {
+    if (Array.from(query).length < MIN_COMMAND_QUERY_LENGTH) return TEXT.tooShort;
+    const conversation = threadConversation(ctx.chatId, ctx.topicId);
+    if (!conversation) return TEXT.noConversation;
+    const outcome = await memory.resolveSearch({ type: action, query }, { conversation });
+    switch (outcome.status) {
+      case "changed": return memoryChangeText(action, outcome.entry.content);
+      case "none": return action === "forget" ? TEXT.noFact(query) : TEXT.noGoal(query);
+      case "asked": return TEXT.asked;
+      case "unavailable": return TEXT.choiceUnavailable;
+      case "gone": return TEXT.gone;
+      case "failed": return TEXT.failed;
+    }
+  });
 }
 
 async function runTrack(ctx: CommandContext): Promise<void> {
@@ -125,11 +152,11 @@ async function runTrack(ctx: CommandContext): Promise<void> {
 }
 
 async function runDone(ctx: CommandContext): Promise<void> {
-  await write(ctx, TEXT.usage.done, async (memory, query) => ((await memory.completeGoal(query)) ? TEXT.completed : TEXT.noGoal(query)));
+  await runSearch(ctx, "done");
 }
 
 async function runCancel(ctx: CommandContext): Promise<void> {
-  await write(ctx, TEXT.usage.cancel, async (memory, query) => ((await memory.cancelGoal(query)) ? TEXT.cancelled : TEXT.noGoal(query)));
+  await runSearch(ctx, "cancel");
 }
 
 /** Markdown-Antwort; Telegram nimmt höchstens 4096 Zeichen je Nachricht, geteilt an Zeilengrenzen */

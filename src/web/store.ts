@@ -33,6 +33,8 @@ export interface Conversation {
   agent: string;
   createdAt: string;
   updatedAt: string;
+  /** Letzte Antwort oder Meldung für Neu-Punkte; eigene Nachrichten zählen nicht. */
+  lastActivity?: string;
   /** Von Hand umbenannt: die erste Nachricht setzt den Titel dann nicht mehr */
   customTitle?: boolean;
 }
@@ -356,9 +358,13 @@ export class ConversationStore {
       conversation.title = title;
       // Nachträglich abgelegte Äußerungen (Issue #260) schieben die letzte Aktivität nicht zurück
       if (stored.createdAt > conversation.updatedAt) conversation.updatedAt = stored.createdAt;
+      if (msg.role === "assistant" && (!conversation.lastActivity || stored.createdAt > conversation.lastActivity)) {
+        conversation.lastActivity = stored.createdAt;
+      }
       try {
         await this.writeList();
       } catch (e) {
+        delete conversation.lastActivity;
         Object.assign(conversation, previous);
         throw e;
       }

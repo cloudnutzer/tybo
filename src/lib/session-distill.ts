@@ -1,3 +1,4 @@
+import { conversationHasForeign } from "./conversation-origin";
 import { atomicWriteFile } from "./atomic-file";
 /**
  * Session Distillate + Auto-Review (docs/topic-sessions.md F-4).
@@ -32,7 +33,8 @@ import { engineBackups, getSettings } from "./settings";
 import { stageBlock } from "./engine-switch";
 import { readSwitchState } from "./engine-switch-state";
 import { engineLabel } from "./engine-choice";
-import { processIntents, reportMemoryFailures, type IntentConversation } from "./memory";
+import { processIntents, reportMemoryNotice, type IntentConversation } from "./memory";
+import { memoryReceiptText } from "./memory/receipt";
 import { maskSecrets } from "./memory/secrets";
 import { storeOr } from "./store";
 import type { LogLevel } from "./store/types";
@@ -76,12 +78,23 @@ nur mit Datum. Recherche-Ergebnisse nie als REMEMBER, sondern als KNOWLEDGE. Kei
 eckigen Klammern innerhalb eines Tags. Keine Smalltalk-Details,
 nichts was bereits als Fakt/Goal gespeichert wurde (siehe MEMORY im Kontext).
 
+Hilfe-Gespraeche ohne Loesung sind ebenfalls merkenswert: Halte fest, was
+versucht wurde, was dabei herauskam und welche Wege der Nutzer widerlegt hat,
+mit Geraet, App und Version, soweit genannt. Verwende dafuer das KNOWLEDGE-Tag
+oben mit Kategorie reference. Der gleichbleibende Titel besteht aus Thema,
+Geraet und Version (nur bekannte Angaben), ohne Datum oder Ergebnis im Titel,
+damit ein spaeteres Ergebnis denselben Eintrag ersetzen kann. Das Kernergebnis
+steht vorn im Inhalt, Versuche und Ergebnisse tragen ihr Datum. Keine Loesung
+erfinden. Wurde das Thema im Gespraech schon mit einem Wissenseintrag
+festgehalten und kam nichts Neues hinzu, lasse es weg. Bei neuen Ergebnissen
+verwende denselben Titel und fuehre die bisherigen Ergebnisse weiter.
+
 2. Pruefe, ob in dieser Session ein WIEDERHOLBARER ABLAUF vorgemacht oder
 erarbeitet wurde (ein mehrstufiger Workflow mit konkreten Quellen, Formaten
 oder Korrekturen des Users, den man erneut ausfuehren koennte). Wenn ja, gib
 zusaetzlich genau einen Tag aus:
 [ROUTINE: kurze Beschreibung des Ablaufs in einem Satz]
-Ein normales Frage-Antwort-Gespraech ist KEINE Routine — im Zweifel weglassen.
+Ein normales Frage-Antwort-Gespraech ist KEINE Routine; im Zweifel weglassen.
 
 Gib NUR Tags aus, keine weiteren Erklaerungen.
 Wenn nichts Merkenswertes dabei ist, antworte exakt mit: NONE`;
@@ -233,6 +246,11 @@ export function setReviewNotifier(fn: ReviewNotifier | null): void {
   notifier = fn;
 }
 
+/** Der stille Rückblick darf ohne Zustellweg keine Session entnehmen. */
+export function hasReviewNotifier(): boolean {
+  return notifier !== null;
+}
+
 /** Zustellen; ein Fehler bleibt im Log, der Vorschlag liegt weiter in der Ablage */
 async function notify(proposal: ReviewProposal): Promise<void> {
   if (!notifier) {
@@ -336,7 +354,8 @@ export async function stageRoutineReview(opts: StageRoutineReviewOptions): Promi
 
 /** A session is worth distilling when it had a real conversation. */
 export function shouldDistill(session: BotSession): boolean {
-  return !!session.engineSessionId && session.messageCount >= DISTILL_MIN_TURNS;
+  return !!session.engineSessionId && session.messageCount >= 2
+    && (session.messageCount >= DISTILL_MIN_TURNS || session.refutedPathSeen === true);
 }
 
 /**
@@ -409,6 +428,15 @@ export interface DistillDeps {
 
 const DISTILL_TIMEOUT_MS = 300_000;
 
+/** Dieselbe synchrone Motorsperre vor Entnahme und Modellaufruf. */
+export function distillBlock(session: BotSession, deps: Partial<DistillDeps> = {}) {
+  if (!engineBackups((deps.getSettings ?? getSettings)()).length) return null;
+  const model = session.engine === "claude"
+    ? (deps.resolveAuxTarget ?? resolveAuxTarget)("distill", true).model : session.model;
+  return stageBlock({ engine: session.engine }, model,
+    (deps.readSwitchState ?? readSwitchState)(), (deps.now ?? Date.now)());
+}
+
 /**
  * Die beendete Session einmal fortsetzen, über ihren eigenen Motor. Claude
  * wie bisher über callAux (Aux-Modell "distill" samt Effort-Regeln und
@@ -443,24 +471,23 @@ async function resumeForDistill(session: BotSession, deps: DistillDeps): Promise
  */
 export async function distillSession(
   session: BotSession,
-  deps: DistillDeps = { callAux, processIntents }
+  deps: DistillDeps = { callAux, processIntents },
+  options: { requireNotifier?: boolean } = {}
 ): Promise<void> {
   try {
-    if (engineBackups((deps.getSettings ?? getSettings)()).length) {
-      const model = session.engine === "claude"
-        ? (deps.resolveAuxTarget ?? resolveAuxTarget)("distill", true).model : session.model;
-      const blocked = stageBlock({ engine: session.engine }, model,
-        (deps.readSwitchState ?? readSwitchState)(), (deps.now ?? Date.now)());
-      if (blocked) {
-        console.log(`[Distill] ${session.key}: entfällt, ${engineLabel(session.engine)} gesperrt bis ${blocked.until}`);
-        return;
-      }
+    if (options.requireNotifier && (!notifier || !parseStorageKey(session.key))) return;
+    const blocked = distillBlock(session, deps);
+    if (blocked) {
+      console.log(`[Distill] ${session.key}: entfällt, ${engineLabel(session.engine)} gesperrt bis ${blocked.until}`);
+      return;
     }
     const result = await resumeForDistill(session, deps);
 
-    if (result.isError || !result.text || /^\s*NONE\s*$/.test(result.text)) {
+    if (result.isError) {
+      console.log(`[Distill] ${session.key}: Session nicht fortsetzbar, kein weiterer Versuch`);
       return;
     }
+    if (!result.text || /^\s*NONE\s*$/.test(result.text)) return;
 
     // Split routine tag from memory tags
     const routineMatch = result.text.match(/\[ROUTINE:\s*([^\]]+?)\s*\]/i);
@@ -469,13 +496,17 @@ export async function distillSession(
 
     const target = parseStorageKey(session.key);
 
-    // Legacy path or no way to ask → apply directly (fail-open)
-    if (AUTO_APPLY() || !notifier || !target) {
+    // Automatische Übernahme nur für eigene Gespräche, einschließlich Quittung.
+    const foreignSeen = session.foreignSeen ?? await conversationHasForeign(session.key.slice(0, -(session.agentName.length + 1)));
+    // Ein während des Modellaufrufs verlorener Zustellweg gibt kein stilles Schreiben frei.
+    if (options.requireNotifier && (!notifier || !target)) return;
+    if (!foreignSeen && (AUTO_APPLY() || !notifier || !target)) {
       if (hasMemoryTags) {
         // Mehrdeutige DONE/CANCEL/FORGET fragen im Gespraech der Session nach (Issue #316)
         const conversation = target ? sessionConversation(target) : undefined;
         const processed = await deps.processIntents(memoryTags, conversation);
-        await reportMemoryFailures(processed, conversation);
+        const notice = memoryReceiptText(processed);
+        if (notice) await reportMemoryNotice(notice, conversation);
         const added = processed.factsAdded.length + processed.goalsAdded.length;
         if (added > 0) {
           console.log(
@@ -485,6 +516,8 @@ export async function distillSession(
       }
       return;
     }
+
+    if (!target) return;
 
     // Staged: memory proposals with confirm buttons
     if (hasMemoryTags) {

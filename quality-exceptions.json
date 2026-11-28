@@ -1,0 +1,1693 @@
+{
+  "version": 1,
+  "initial": {
+    "types": 630,
+    "lint": 217,
+    "directives": 2,
+    "browser": 20
+  },
+  "files": {
+    "deploy/sip-vermittlung/pruefen.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 2
+      }
+    },
+    "scripts/job-question-proof.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "scripts/job-resume-proof.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "scripts/systemd-job-proof-bot.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 3
+      }
+    },
+    "scripts/web-browser-check.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 5,
+        "@typescript-eslint/no-unused-vars": 1
+      }
+    },
+    "scripts/web-handy-check.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "scripts/web-sprachagent-wizard-check.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "scripts/web-telefonhoerer-safari-check.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/app/bot-restart.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/app/bot-start.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 3
+      }
+    },
+    "src/app/bot-telegram-channel.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/app/bot-web.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/app/command-services.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/app/lifecycle.ts": {
+      "lint": {
+        "no-empty": 1
+      }
+    },
+    "src/bot.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 3
+      }
+    },
+    "src/lib/aux-model.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/bot-notices.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/chat-turn.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 4,
+        "no-empty": 3
+      }
+    },
+    "src/lib/choices.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 2
+      }
+    },
+    "src/lib/claude/process.ts": {
+      "lint": {
+        "no-empty": 1
+      }
+    },
+    "src/lib/engine-switch-notify.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 2,
+        "@typescript-eslint/no-floating-promises": 9
+      }
+    },
+    "src/lib/engine-switch-state.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1,
+        "@typescript-eslint/no-unused-vars": 3
+      }
+    },
+    "src/lib/engines/api-legacy.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/engines/api.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/engines/claude-usage.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 3
+      }
+    },
+    "src/lib/engines/claude.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/engines/lifecycle.ts": {
+      "lint": {
+        "no-empty": 1,
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/lib/engines/opencode.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/engines/platform.ts": {
+      "lint": {
+        "no-empty": 3
+      }
+    },
+    "src/lib/engines/usage.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 1
+      }
+    },
+    "src/lib/execution-context.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 3
+      }
+    },
+    "src/lib/fallback/chain.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/goal-actions.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 1
+      }
+    },
+    "src/lib/goal-choices.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/lib/goal-engine.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 1,
+        "@typescript-eslint/no-floating-promises": 4,
+        "no-empty": 1
+      }
+    },
+    "src/lib/jobs/codex-tools.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/lib/jobs/control.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/jobs/default-deps.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/lib/jobs/return.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/learn.ts": {
+      "lint": {
+        "no-empty": 1
+      }
+    },
+    "src/lib/maintenance/service-deps.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/lib/phone/service.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 4
+      }
+    },
+    "src/lib/proactive/state.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 1
+      }
+    },
+    "src/lib/routine-choices.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/routines/alerts.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 1
+      }
+    },
+    "src/lib/session-distill.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/session-routine.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/speech/parakeet-warm.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/speech/parakeet_worker.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/store/message-recovery.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/lib/store/supabase/assets.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 1
+      }
+    },
+    "src/lib/store/supabase/knowledge.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 1
+      }
+    },
+    "src/lib/store/supabase/memory.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/task-reminders.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 1
+      }
+    },
+    "src/lib/task-resume.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/telegram-progress.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/telegram-runtime.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 3
+      }
+    },
+    "src/lib/telegram.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 1
+      }
+    },
+    "src/lib/threads/detect.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/lib/tool-approval.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/lib/topic-choices.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/lib/voice-agents/aftercall.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/lib/voice-agents/drafts.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 2
+      }
+    },
+    "src/lib/voice-agents/wizard-store.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 2
+      }
+    },
+    "src/lib/voice-brain/backends/claude-cli.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 7
+      }
+    },
+    "src/lib/voice-bridge/bridge.ts": {
+      "lint": {
+        "no-empty": 1
+      }
+    },
+    "src/setup/google-oauth.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/setup/local-supabase.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1,
+        "no-empty": 3
+      }
+    },
+    "src/setup/public/setup.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/setup/search-record.ts": {
+      "lint": {
+        "no-empty": 2
+      }
+    },
+    "src/setup/semantic-search.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 2
+      }
+    },
+    "src/setup/speech-call.ts": {
+      "lint": {
+        "no-empty": 3,
+        "@typescript-eslint/no-unused-vars": 3
+      }
+    },
+    "src/setup/web-server.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/terminal/app.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 13
+      }
+    },
+    "src/web/bot-call.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/web/bot-engines.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/web/bot-telegram.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 4
+      }
+    },
+    "src/web/bot-voice-clone.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 2
+      }
+    },
+    "src/web/call-history.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/web/call-session.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 9
+      }
+    },
+    "src/web/chat.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 8,
+        "@typescript-eslint/no-floating-promises": 5
+      }
+    },
+    "src/web/choices.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 1,
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/web/demo.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/web/public/app.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/public/call-player-worklet.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/public/call.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/public/push.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/public/settings.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/public/speech-worklet.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/public/speech.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/public/sprachagent-wizard-state.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/public/sprachagent-wizard.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/public/sprachagent.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/public/sprachagenten.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/public/sw.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/public/voice-clone.js": {
+      "browser": {
+        "excluded": 1
+      }
+    },
+    "src/web/topics.ts": {
+      "lint": {
+        "@typescript-eslint/no-unused-vars": 2,
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "src/web/uploads.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 1
+      }
+    },
+    "src/web/web-notices.ts": {
+      "lint": {
+        "@typescript-eslint/no-floating-promises": 2
+      }
+    },
+    "tests/agent-alias-users.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/agent-catalog-wiring.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS7006": 3
+      }
+    },
+    "tests/agent-catalog.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/agent-consult.test.ts": {
+      "types": {
+        "TS2353": 4
+      }
+    },
+    "tests/agent-settings.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS2554": 3,
+        "TS2345": 2
+      }
+    },
+    "tests/app-bot-background.test.ts": {
+      "types": {
+        "TS7006": 3
+      }
+    },
+    "tests/app-bot-choices.test.ts": {
+      "types": {
+        "TS2322": 3
+      }
+    },
+    "tests/app-bot-telegram-channel.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/app-bot-web.test.ts": {
+      "types": {
+        "TS2739": 1,
+        "TS2769": 2
+      }
+    },
+    "tests/ask-choices.test.ts": {
+      "types": {
+        "TS2353": 1
+      }
+    },
+    "tests/attachments-fixture.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/autostart-systemd.test.ts": {
+      "types": {
+        "TS2345": 1,
+        "TS2322": 1
+      }
+    },
+    "tests/aux-limit.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/bash-network-nesting.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/bash-network-proof.test.ts": {
+      "types": {
+        "TS2769": 1,
+        "TS2345": 1
+      }
+    },
+    "tests/bash-network.test.ts": {
+      "types": {
+        "TS2769": 2,
+        "TS2345": 3
+      }
+    },
+    "tests/chat-turn-api.test.ts": {
+      "types": {
+        "TS2322": 2
+      }
+    },
+    "tests/chat-turn-call-recap.test.ts": {
+      "types": {
+        "TS2741": 1
+      }
+    },
+    "tests/chat-turn-engine.test.ts": {
+      "types": {
+        "TS1016": 1,
+        "TS2353": 1,
+        "TS2322": 1,
+        "TS7006": 4,
+        "TS2741": 1,
+        "TS2352": 1
+      }
+    },
+    "tests/chat-turn-hint.test.ts": {
+      "types": {
+        "TS2741": 1
+      }
+    },
+    "tests/chat-turn-question.test.ts": {
+      "types": {
+        "TS2741": 1,
+        "TS2873": 1
+      }
+    },
+    "tests/chat-turn-speech-model.test.ts": {
+      "types": {
+        "TS2741": 1
+      }
+    },
+    "tests/chat-turn.test.ts": {
+      "types": {
+        "TS2322": 2,
+        "TS2554": 2,
+        "TS2353": 1
+      }
+    },
+    "tests/choices-decide.test.ts": {
+      "types": {
+        "TS7034": 1,
+        "TS7005": 2
+      }
+    },
+    "tests/choices-handlers.test.ts": {
+      "types": {
+        "TS7006": 1
+      }
+    },
+    "tests/choices-store.test.ts": {
+      "types": {
+        "TS7006": 1
+      }
+    },
+    "tests/claude-auth-result.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/claude-auth.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/claude-limit.test.ts": {
+      "types": {
+        "TS7006": 2
+      }
+    },
+    "tests/claude-missing.test.ts": {
+      "types": {
+        "TS2532": 4,
+        "TS2322": 1
+      }
+    },
+    "tests/claude-rate-limit.test.ts": {
+      "types": {
+        "TS7006": 2,
+        "TS2769": 2
+      }
+    },
+    "tests/claude-usage-measure.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/codex-engine.test.ts": {
+      "types": {
+        "TS7006": 1
+      }
+    },
+    "tests/codex-mcp.test.ts": {
+      "types": {
+        "TS2769": 3,
+        "TS2353": 1
+      }
+    },
+    "tests/codex-skills-engine.test.ts": {
+      "types": {
+        "TS7006": 1
+      }
+    },
+    "tests/codex-skills.test.ts": {
+      "types": {
+        "TS7006": 2,
+        "TS2769": 2
+      }
+    },
+    "tests/codex-usage-engine.test.ts": {
+      "types": {
+        "TS7006": 1
+      }
+    },
+    "tests/commands-goal.test.ts": {
+      "types": {
+        "TS7006": 1,
+        "TS2322": 3
+      }
+    },
+    "tests/commands-motor.test.ts": {
+      "types": {
+        "TS2322": 5,
+        "TS2339": 8,
+        "TS7006": 2,
+        "TS2540": 1
+      }
+    },
+    "tests/commands-registry.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/commands-telegram.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/conversation-origin.test.ts": {
+      "types": {
+        "TS2741": 2
+      }
+    },
+    "tests/core-command.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/database-backup-files.test.ts": {
+      "types": {
+        "TS2550": 1,
+        "TS7006": 1
+      }
+    },
+    "tests/database-turn-deadline.test.ts": {
+      "types": {
+        "TS2322": 5
+      }
+    },
+    "tests/docker-login-hint.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/edge-auth.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/edge-functions.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/engine-api-ask.test.ts": {
+      "types": {
+        "TS2345": 2
+      }
+    },
+    "tests/engine-api-consult.test.ts": {
+      "types": {
+        "TS2345": 5,
+        "TS18047": 3
+      }
+    },
+    "tests/engine-check-now.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/engine-choice.test.ts": {
+      "types": {
+        "TS2769": 3,
+        "TS2339": 31,
+        "TS2345": 2,
+        "TS2322": 1
+      }
+    },
+    "tests/engine-preview.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS2345": 2,
+        "TS2339": 1
+      }
+    },
+    "tests/engine-stop-restart.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/engine-switch-notify.test.ts": {
+      "types": {
+        "TS2345": 1,
+        "TS2322": 1
+      }
+    },
+    "tests/engine-switch-run.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/engine-switch-state.test.ts": {
+      "types": {
+        "TS2769": 5
+      }
+    },
+    "tests/engine-switch.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/engine-usage-cli.test.ts": {
+      "types": {
+        "TS2769": 2,
+        "TS2322": 1
+      }
+    },
+    "tests/execution-abort.test.ts": {
+      "directives": {
+        "eslint-disable-next-line": 1
+      }
+    },
+    "tests/execution-queue-stop.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/fact-cleanup-pg.test.ts": {
+      "types": {
+        "TS18048": 1,
+        "TS2345": 1
+      }
+    },
+    "tests/fallback-chain.test.ts": {
+      "types": {
+        "TS7006": 1
+      }
+    },
+    "tests/fixtures/import-side-effects.ts": {
+      "types": {
+        "TS2352": 1,
+        "TS1375": 2
+      }
+    },
+    "tests/google-token.test.ts": {
+      "types": {
+        "TS2339": 13
+      }
+    },
+    "tests/handy-app-doc.test.ts": {
+      "types": {
+        "TS2339": 4,
+        "TS7006": 1
+      }
+    },
+    "tests/health-server.test.ts": {
+      "types": {
+        "TS2304": 1,
+        "TS2740": 1
+      }
+    },
+    "tests/install-sh.test.ts": {
+      "types": {
+        "TS2322": 2
+      }
+    },
+    "tests/intent-gate.test.ts": {
+      "types": {
+        "TS2769": 1,
+        "TS2345": 2
+      }
+    },
+    "tests/jobs-codex-tools.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/jobs-control.test.ts": {
+      "types": {
+        "TS2322": 2
+      }
+    },
+    "tests/jobs-questions.test.ts": {
+      "types": {
+        "TS18048": 2
+      }
+    },
+    "tests/jobs-report-turn.test.ts": {
+      "types": {
+        "TS2345": 2
+      }
+    },
+    "tests/jobs-resume.test.ts": {
+      "types": {
+        "TS2739": 1
+      }
+    },
+    "tests/jobs-return.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/jobs-start.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/jobs-watcher.test.ts": {
+      "types": {
+        "TS2339": 3
+      }
+    },
+    "tests/knowledge-command.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS2345": 1
+      }
+    },
+    "tests/legacy-task-buttons.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS7006": 4
+      }
+    },
+    "tests/maintenance-retention-pg.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS2769": 1
+      }
+    },
+    "tests/memory-ambiguity.test.ts": {
+      "types": {
+        "TS2353": 1
+      }
+    },
+    "tests/memory-commands.test.ts": {
+      "types": {
+        "TS2345": 1,
+        "TS2769": 6,
+        "TS18048": 1
+      }
+    },
+    "tests/memory-context-paths.test.ts": {
+      "types": {
+        "TS18046": 1
+      }
+    },
+    "tests/memory-contract.test.ts": {
+      "types": {
+        "TS2339": 8
+      }
+    },
+    "tests/memory-goals-pg.test.ts": {
+      "types": {
+        "TS7006": 1
+      }
+    },
+    "tests/memory-receipt.test.ts": {
+      "types": {
+        "TS2741": 1
+      }
+    },
+    "tests/memory-secrets-guard.test.ts": {
+      "types": {
+        "TS2769": 2,
+        "TS2345": 1
+      }
+    },
+    "tests/memory-secrets-output.test.ts": {
+      "types": {
+        "TS2345": 3,
+        "TS2769": 2,
+        "TS18046": 1
+      }
+    },
+    "tests/memory-secrets-pg.test.ts": {
+      "types": {
+        "TS2769": 3,
+        "TS2345": 1
+      }
+    },
+    "tests/memory-secrets.test.ts": {
+      "types": {
+        "TS2769": 2,
+        "TS2345": 2
+      }
+    },
+    "tests/message-chunks.test.ts": {
+      "types": {
+        "TS2339": 2,
+        "TS2322": 1
+      }
+    },
+    "tests/message-outage.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/message-queue.test.ts": {
+      "types": {
+        "TS2322": 2,
+        "TS2769": 1
+      }
+    },
+    "tests/message-search-pg.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/messages-read-contract.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/phone-command.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/phone.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/proactive-deliver.test.ts": {
+      "types": {
+        "TS2345": 4
+      }
+    },
+    "tests/proactive-rules.test.ts": {
+      "types": {
+        "TS7006": 2
+      }
+    },
+    "tests/proactive-state.test.ts": {
+      "types": {
+        "TS7006": 1
+      }
+    },
+    "tests/prompt-builder.test.ts": {
+      "types": {
+        "TS2322": 3,
+        "TS2345": 1
+      }
+    },
+    "tests/pruefen-motor.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS2352": 1
+      }
+    },
+    "tests/pruefen-webui-public.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/push-fixture.ts": {
+      "types": {
+        "TS2769": 1,
+        "TS2345": 1
+      }
+    },
+    "tests/queue-notice.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/reminders-command.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS2769": 1
+      }
+    },
+    "tests/reminders-import.test.ts": {
+      "types": {
+        "TS18047": 5,
+        "TS2531": 3
+      }
+    },
+    "tests/review-choices.test.ts": {
+      "types": {
+        "TS2561": 1
+      }
+    },
+    "tests/routine-actions.test.ts": {
+      "types": {
+        "TS2550": 1,
+        "TS7006": 1
+      }
+    },
+    "tests/routine-buttons.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS7006": 2
+      }
+    },
+    "tests/routine-watch.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/routines-command.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/routines-history.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/routines-wrap.test.ts": {
+      "types": {
+        "TS2339": 1
+      }
+    },
+    "tests/server-routes.test.ts": {
+      "types": {
+        "TS2345": 2
+      }
+    },
+    "tests/session-distill-block.test.ts": {
+      "types": {
+        "TS2345": 2
+      }
+    },
+    "tests/session-race-child.ts": {
+      "types": {
+        "TS2345": 9,
+        "TS2322": 4
+      }
+    },
+    "tests/settings.test.ts": {
+      "types": {
+        "TS2769": 3
+      }
+    },
+    "tests/setup-database-write-probe.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/setup-flow-web.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/setup-fresh.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/setup-prereq-autostart.test.ts": {
+      "types": {
+        "TS2345": 1,
+        "TS2769": 1
+      }
+    },
+    "tests/setup-search.test.ts": {
+      "types": {
+        "TS2339": 1
+      }
+    },
+    "tests/setup-speech-call.test.ts": {
+      "types": {
+        "TS2339": 1
+      }
+    },
+    "tests/setup-speech-clone.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/setup-speech-voice.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS2345": 2
+      }
+    },
+    "tests/setup-telegram-db.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/setup-webui-public-browser.test.ts": {
+      "types": {
+        "TS2550": 2,
+        "TS7006": 2
+      }
+    },
+    "tests/setup-webui-public.test.ts": {
+      "types": {
+        "TS2345": 2,
+        "TS2322": 2
+      }
+    },
+    "tests/sip-vermittlung.test.ts": {
+      "types": {
+        "TS2550": 1,
+        "TS7006": 1
+      }
+    },
+    "tests/sip-zustand.test.ts": {
+      "types": {
+        "TS2352": 1
+      }
+    },
+    "tests/speech-download.test.ts": {
+      "types": {
+        "TS2345": 2
+      }
+    },
+    "tests/speech-pocket.test.ts": {
+      "types": {
+        "TS2345": 2
+      }
+    },
+    "tests/speech-synthesize.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS2345": 1
+      }
+    },
+    "tests/spend-credit-report.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS7006": 1
+      }
+    },
+    "tests/store-deletion.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/subprocess-env-tybo-names.test.ts": {
+      "types": {
+        "TS2769": 2
+      }
+    },
+    "tests/supabase-management.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/task-resume.test.ts": {
+      "types": {
+        "TS2322": 4
+      }
+    },
+    "tests/task-session-id.test.ts": {
+      "types": {
+        "TS2741": 1,
+        "TS2322": 1
+      }
+    },
+    "tests/tasks-command.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/tasks-fixture.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/telegram-choices-callback.test.ts": {
+      "types": {
+        "TS2561": 1
+      }
+    },
+    "tests/telegram-identities.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/telegram-output-guard.test.ts": {
+      "types": {
+        "TS2769": 3,
+        "TS2352": 1
+      }
+    },
+    "tests/telegram-progress.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/telegram-send-paths.test.ts": {
+      "types": {
+        "TS2540": 1
+      }
+    },
+    "tests/telegram-send.test.ts": {
+      "types": {
+        "TS2769": 2,
+        "TS2322": 5
+      }
+    },
+    "tests/telegram-text-inbox.test.ts": {
+      "types": {
+        "TS2769": 2
+      }
+    },
+    "tests/terminal-session.test.ts": {
+      "types": {
+        "TS2322": 2
+      }
+    },
+    "tests/threads-command.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/threads-remind.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/threads-schedule.test.ts": {
+      "types": {
+        "TS7006": 4
+      }
+    },
+    "tests/threads-store.test.ts": {
+      "types": {
+        "TS2741": 1,
+        "TS7006": 1,
+        "TS2769": 1
+      }
+    },
+    "tests/threads-turn-hint.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/threads-web-turn.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/token-log-abschluss.test.ts": {
+      "types": {
+        "TS2322": 3
+      }
+    },
+    "tests/tool-approval.test.ts": {
+      "types": {
+        "TS2532": 1
+      }
+    },
+    "tests/tool-parity.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/topic-state.test.ts": {
+      "types": {
+        "TS2769": 2
+      }
+    },
+    "tests/turn-tools-cli.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/tybo-deinstallieren.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS2531": 2
+      }
+    },
+    "tests/tybo-dienste.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/upload-names-topics-asked.test.ts": {
+      "types": {
+        "TS2769": 5
+      }
+    },
+    "tests/user-notify.test.ts": {
+      "types": {
+        "TS2322": 3
+      }
+    },
+    "tests/user-text-language.test.ts": {
+      "types": {
+        "TS2339": 1,
+        "TS2345": 1
+      }
+    },
+    "tests/voice-agent-page-call.test.ts": {
+      "types": {
+        "TS2352": 1
+      }
+    },
+    "tests/voice-agent-wizard-build.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/voice-agents-command.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/voice-agents-drafts-approve.test.ts": {
+      "types": {
+        "TS2769": 1,
+        "TS2322": 4
+      }
+    },
+    "tests/voice-agents-drafts-job.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/voice-brain-claude-cli.test.ts": {
+      "types": {
+        "TS2339": 1,
+        "TS2769": 1
+      }
+    },
+    "tests/web-agents-wiring.test.ts": {
+      "types": {
+        "TS2741": 1
+      }
+    },
+    "tests/web-app-attachments.test.ts": {
+      "types": {
+        "TS2305": 1,
+        "TS2322": 5,
+        "TS2769": 2
+      }
+    },
+    "tests/web-app-live.test.ts": {
+      "types": {
+        "TS18048": 1
+      }
+    },
+    "tests/web-app-manage.test.ts": {
+      "types": {
+        "TS18048": 3,
+        "TS2353": 2
+      }
+    },
+    "tests/web-app-recording.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/web-app-settings.test.ts": {
+      "types": {
+        "TS18046": 2,
+        "TS18048": 6,
+        "TS2769": 1,
+        "TS2532": 12,
+        "TS2339": 1,
+        "TS2304": 1
+      }
+    },
+    "tests/web-app-share.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/web-app-telegram.test.ts": {
+      "types": {
+        "TS2322": 1,
+        "TS2532": 3
+      }
+    },
+    "tests/web-attachments-upload.test.ts": {
+      "types": {
+        "TS2769": 7
+      },
+      "directives": {
+        "@ts-expect-error": 1
+      }
+    },
+    "tests/web-attachments-webconv.test.ts": {
+      "types": {
+        "TS2769": 3
+      }
+    },
+    "tests/web-attachments-webturn.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/web-board.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/web-bot-call.test.ts": {
+      "types": {
+        "TS2345": 2,
+        "TS2721": 2
+      }
+    },
+    "tests/web-bot-telegram.test.ts": {
+      "types": {
+        "TS7053": 1,
+        "TS2322": 3
+      }
+    },
+    "tests/web-bot-turn.test.ts": {
+      "types": {
+        "TS2769": 1,
+        "TS2739": 1
+      }
+    },
+    "tests/web-call-history.test.ts": {
+      "types": {
+        "TS2873": 3,
+        "TS2322": 2
+      }
+    },
+    "tests/web-call-mode.test.ts": {
+      "types": {
+        "TS2339": 8,
+        "TS7006": 9
+      }
+    },
+    "tests/web-call-no-telegram.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/web-call-tools.test.ts": {
+      "types": {
+        "TS2554": 3,
+        "TS2722": 3
+      }
+    },
+    "tests/web-cli-auth.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/web-commands.test.ts": {
+      "types": {
+        "TS2769": 1,
+        "TS18048": 5
+      }
+    },
+    "tests/web-dev-speech.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/web-document-media.test.ts": {
+      "types": {
+        "TS2769": 3
+      }
+    },
+    "tests/web-engines-api.test.ts": {
+      "types": {
+        "TS2339": 1
+      }
+    },
+    "tests/web-goal-web.test.ts": {
+      "types": {
+        "TS2345": 1,
+        "TS2352": 1
+      }
+    },
+    "tests/web-goal.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/web-keys-api.test.ts": {
+      "types": {
+        "TS2339": 1
+      }
+    },
+    "tests/web-media-collision.test.ts": {
+      "types": {
+        "TS2769": 8
+      }
+    },
+    "tests/web-notice-api.test.ts": {
+      "types": {
+        "TS2353": 1
+      }
+    },
+    "tests/web-ohne-telegram.test.ts": {
+      "types": {
+        "TS7006": 1,
+        "TS2769": 1
+      }
+    },
+    "tests/web-openrouter-key.test.ts": {
+      "types": {
+        "TS2769": 12
+      }
+    },
+    "tests/web-push-triggers.test.ts": {
+      "types": {
+        "TS2345": 1
+      }
+    },
+    "tests/web-push.test.ts": {
+      "types": {
+        "TS2769": 1,
+        "TS2345": 1
+      }
+    },
+    "tests/web-recording-media.test.ts": {
+      "types": {
+        "TS2769": 4,
+        "TS2550": 1,
+        "TS7006": 2
+      }
+    },
+    "tests/web-reminders-api.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/web-reply-info.test.ts": {
+      "types": {
+        "TS2345": 2
+      }
+    },
+    "tests/web-routine-actions-api.test.ts": {
+      "types": {
+        "TS2554": 3
+      }
+    },
+    "tests/web-settings-api.test.ts": {
+      "types": {
+        "TS2571": 3
+      }
+    },
+    "tests/web-share-target.test.ts": {
+      "types": {
+        "TS2322": 2,
+        "TS2769": 1
+      }
+    },
+    "tests/web-speech-busy.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/web-speech-tts.test.ts": {
+      "types": {
+        "TS2769": 1
+      }
+    },
+    "tests/web-topic-changes.test.ts": {
+      "types": {
+        "TS2322": 1
+      }
+    },
+    "tests/web-tunnel-server.test.ts": {
+      "types": {
+        "TS2769": 1,
+        "TS2345": 1
+      }
+    }
+  }
+}

@@ -177,6 +177,7 @@ if (process.env.WEB_DEV_DEMO === "1") {
     dataDir: join(dataRoot, "web"),
     chat: createFakeChat(),
     telegram,
+    telegramConfigured: true,
     telegramLive: {
       subscribe(listener) {
         listeners.add(listener);

@@ -53,15 +53,15 @@ export const CALL_WAY_CHOICES: readonly CallWayChoice[] = ["auto", "api", "cli",
 export const CALL_WAY_LABELS: Record<CallWayChoice, string> = {
   auto: "Automatisch: der erste bereite Weg (API-Schlüssel, dann Claude-Abo, dann OpenRouter)",
   api: "Claude Sonnet 5.5 über VOICE_ANTHROPIC_API_KEY: gleichmäßig, kostet pro Turn",
-  cli: "Claude Sonnet 5.5 über dein Claude-Abo (Claude Code): keine Zusatzkosten außer Guthaben, einzelne Antworten langsamer",
+  cli: "Claude Sonnet 5.5 über dein Claude-Abo (Claude Code): zählt gegen die Limits des Abos, einzelne Antworten langsamer",
   openrouter: "OpenRouter: kostet pro Turn, nur mit wenig Vordenken flüssig",
   ollama: "Ollama auf diesem Rechner: kostenlos, aber zäh",
 };
 
 /** Erklärung je Weg für Plan und Ergebnis (aus der Messung vom 30.09.2026) */
 export const CALL_WAY_NOTES: Record<CallWayId, string> = {
-  api: "API-Schlüssel (VOICE_ANTHROPIC_API_KEY): am gleichmäßigsten, rund 1,5 s bis zum ersten Satz, kostet pro Turn (gemessen rund 0,02 $ ohne Zwischenspeicher).",
-  cli: "Claude-Abo über Claude Code: keine Zusatzkosten außer dem Agent-SDK-Guthaben des Abos, meist rund 1,5 s, bei Überlegfragen 3 bis 5 s.",
+  api: "API-Schlüssel (VOICE_ANTHROPIC_API_KEY): am gleichmäßigsten, rund 1,5 s bis zum ersten Satz, kostet pro Turn.",
+  cli: "Claude-Abo über Claude Code: zählt gegen die Limits des Abos, meist rund 1,5 s, bei Überlegfragen 3 bis 5 s.",
   openrouter: "OpenRouter: kostet pro Turn, mit wenig Vordenken rund 1,6 s, ohne deutlich langsamer.",
   ollama: "Ollama: läuft auf diesem Rechner und kostet nichts, ist aber zäh (rund 3 s, mit Denkphase unbrauchbar).",
 };
@@ -472,7 +472,7 @@ export function callPlan(values: SetupValues): string[] {
     return out;
   }
   const chain = `${inv.stt === "parakeet" ? "Parakeet" : "whisper.cpp"}, das Modell${inv.pocket ? " und Pocket TTS" : ""}`;
-  out.push(`Gemessen wird ${way.label}: die Probe-Aufnahme geht durch ${chain} (Zeit je Stufe), dann drei Testfragen ans Modell${way.billing === "anthropic-api" || way.billing === "openrouter" ? " (kostet ein paar Cent)" : way.billing === "subscription" ? " (zählt gegen das Guthaben des Abos)" : ""}, danach wird der Weg gespeichert.`);
+  out.push(`Gemessen wird ${way.label}: die Probe-Aufnahme geht durch ${chain} (Zeit je Stufe), dann drei Testfragen ans Modell${way.billing === "anthropic-api" || way.billing === "openrouter" ? " (wird nach Verbrauch abgerechnet)" : way.billing === "subscription" ? " (zählt gegen die Limits des Abos)" : ""}, danach wird der Weg gespeichert.`);
   out.push(CALL_HTTPS_HINT);
   return out;
 }
@@ -576,6 +576,6 @@ export async function runCallSetup(values: SetupValues, ctx: SetupContext, repor
       return { ok: false, message: `${lines.join(" ")} ${why}; der Weg ist nicht gespeichert.`, changed };
     }
   }
-  const billing = way.billing === "subscription" ? " Zählt gegen das Agent-SDK-Guthaben deines Abos." : way.billing === "anthropic-api" || way.billing === "openrouter" ? " Kostet pro Turn." : "";
+  const billing = way.billing === "subscription" ? " Zählt gegen die Limits deines Abos." : way.billing === "anthropic-api" || way.billing === "openrouter" ? " Kostet pro Turn." : "";
   return { ok: true, message: [...lines, `${saved}${billing}`, CALL_HTTPS_HINT].join(" "), changed };
 }

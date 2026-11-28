@@ -6,6 +6,7 @@
  * (Unterhaltung bekannt) und fallbackReplyForTask (Rückfrage-Task).
  */
 import { buildPromptContext, type PromptContextOptions, type PromptContext } from "../prompt-builder";
+import type { PromptChannel } from "../../agents/prompt-parts";
 import { taskTarget, type ResumableTask } from "../task-resume";
 import { fallbackReplyText, runFallbackChain, type FallbackRequest, type FallbackResult } from "./chain";
 
@@ -15,6 +16,8 @@ export interface FallbackConversation {
   topicId?: number;
   /** Agent der Unterhaltung, Standard general */
   agent?: string;
+  /** Ohne Angabe gelten wie bisher die Telegram-Regeln. */
+  channel?: PromptChannel;
   message: string;
 }
 
@@ -34,6 +37,7 @@ export async function fallbackContextFor(
     chatId: conversation.chatId,
     agentName: conversation.agent ?? "general",
     topicId: conversation.topicId,
+    ...(conversation.channel ? { channel: conversation.channel } : {}),
   });
   return fallbackContext;
 }
@@ -57,7 +61,9 @@ export function setFallbackHelperForTests(overrides?: Partial<FallbackHelperDeps
 /** Fallback-Antwort für eine Unterhaltung, als Text für den Nutzer */
 export async function fallbackReplyFor(conversation: FallbackConversation): Promise<string> {
   const context = await helper.loadContext(conversation);
-  return fallbackReplyText(await helper.runChain({ question: conversation.message, context }));
+  return fallbackReplyText(await helper.runChain({
+    question: conversation.message, context, agentName: conversation.agent ?? "general", channel: conversation.channel,
+  }), conversation.message);
 }
 
 /**

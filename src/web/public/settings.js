@@ -28,6 +28,7 @@ const SETTINGS_TABS = [
   { id: "erinnerungen", label: "Erinnerungen", ready: true },
   // Web Push (Issue #225): nur mit push.js (vor settings.js geladen)
   ...(typeof createPushSettings === "function" ? [{ id: "benachrichtigungen", label: "Benachrichtigungen", ready: true }] : []),
+  { id: "geraet", label: "Gerät", ready: true },
 ];
 /** Auswahlwerte, die kein Modellname sein können (Modellnamen haben keine Leerzeichen am Rand) */
 const MODEL_DEFAULT = " standard";
@@ -81,6 +82,46 @@ const THREADS_SETTINGS_TEXT = {
 /** Ruhezeit ohne eigenen Wert bzw. mit eigenen Zeiten */
 const QUIET_DEFAULT = " standard";
 const QUIET_OWN = "own";
+/** Briefing und Check-in (Issue #597): flache Formularfelder, verschachtelte Datei. */
+const PROACTIVE_FIELDS = [
+  { key: "briefingEnabled", path: "briefing.enabled", kind: "offline", label: "Morgenbriefing senden" },
+  { key: "briefingWindow", path: "briefing.window", kind: "clock", label: "Briefing-Zeitfenster" },
+  { key: "checkinEnabled", path: "checkin.enabled", kind: "offline", label: "Check-ins senden" },
+  { key: "checkinWindow", path: "checkin.window", kind: "clock", label: "Check-in-Zeitfenster" },
+  { key: "quietHours", path: "quietHours", kind: "clock", label: "Ruhezeit für beide" },
+];
+const PROACTIVE_LEGACY_HINT = "Alte Installationen: Startzeiten in config/schedule.json haben bei der Einrichtung Vorrang. Die Datei vorher prüfen, benötigte Zeiten übernehmen und außerhalb dieses Pfads sichern, sonst kann die alte Startzeit bleiben.";
+
+function proactiveFlat(value) {
+  const out = {};
+  for (const spec of PROACTIVE_FIELDS) out[spec.key] = spec.path.split(".").reduce((v, key) => v && v[key], value || {});
+  return out;
+}
+
+function proactivePatch(flat) {
+  const out = {};
+  for (const spec of PROACTIVE_FIELDS) {
+    if (!(spec.key in flat)) continue;
+    const [parent, child] = spec.path.split(".");
+    if (child) (out[parent] || (out[parent] = {}))[child] = flat[spec.key];
+    else out[parent] = flat[spec.key];
+  }
+  return out;
+}
+
+function proactiveFieldIssues(issues) {
+  const out = {};
+  for (const issue of issues || []) {
+    const spec = PROACTIVE_FIELDS.find(f => issue.path === "proactive." + f.path || issue.path.startsWith("proactive." + f.path + "."));
+    if (spec) out[spec.key] = { message: issue.message, edge: issue.path.slice(("proactive." + spec.path + ".").length) };
+  }
+  return out;
+}
+
+function proactiveWithin(time, span) {
+  if (!span || !time || span.from === span.to) return false;
+  return span.from < span.to ? time >= span.from && time < span.to : time >= span.from || time < span.to;
+}
 const PROVIDERS = [
   { id: "claude", label: "Claude" },
   { id: "openrouter", label: "OpenRouter" },
@@ -96,9 +137,12 @@ const FILTER_MIN = 12;
 const FILTER_SHOW_MAX = 200;
 /** Felder je Abschnitt; gespeichert wird pro Abschnitt */
 const GLOBAL_SECTIONS = {
+  proactive: PROACTIVE_FIELDS,
+  retention: [{ key: "history", kind: "retention" }],
   defaults: [{ key: "model", kind: "model", list: "claude" }, { key: "effort", kind: "effort" }],
   aux: AUX_PURPOSES.map(key => ({ key, kind: "aux" })),
   fallback: [
+    { key: "k3", kind: "offline" },
     { key: "openrouterModel", kind: "model", list: "openrouter" },
     { key: "ollamaModel", kind: "model", list: "ollama" },
     { key: "offlineOnly", kind: "offline" },
@@ -233,7 +277,7 @@ const CALL_SETTINGS_TEXT = {
   customHint: "Format: claude:<modell>, openrouter:<modell> oder ollama:<modell>.",
   customInvalid: "Bitte im Format claude:<modell>, openrouter:<modell> oder ollama:<modell> eingeben.",
   notReady: " (nicht bereit)",
-  subscription: "Zählt gegen das Agent-SDK-Guthaben deines Abos.",
+  subscription: "Zählt gegen die Limits deines Abos.",
   apiKeyCli: "Claude Code läuft hier mit eigenem API-Schlüssel (CLAUDE_AUTH=apiKey bzw. gesetzter ANTHROPIC_API_KEY): das kostet nach Verbrauch, nicht über das Abo.",
   costs: "Kostet nach Verbrauch.",
   probe: "Probe",
@@ -327,6 +371,8 @@ const ROUTINES_TEXT = {
 const REMINDERS_TEXT = {
   intro: "Offene Erinnerungen aller Gespräche, nach Fälligkeit. Dieselbe Liste zeigt /erinnerungen in Telegram, im Browser und im Terminal.",
   none: "Keine offenen Erinnerungen.",
+  unconfirmed: "Unbestätigte Zustellungen",
+  unconfirmedHint: "Höchstens 5 Einträge mit neuem Stand in den letzten 7 Tagen. Eine Nachmeldung bestätigt nicht die ursprüngliche Zustellung.",
   failed: "Erinnerungen konnten nicht geladen werden.",
   cancel: "Absagen",
   confirmQuestion: text => "„" + text + "“ wirklich absagen?",
@@ -611,6 +657,8 @@ function filterEntries(entries, filter) {
  * Liste die IDs. Werte, die nicht in der Liste stehen, werden „Eigenes".
  */
 function globalFieldState(spec, saved, lists) {
+  if (spec.kind === "clock") return saved ? { mode: QUIET_OWN, from: saved.from, to: saved.to } : { mode: QUIET_DEFAULT, from: "", to: "" };
+  if (spec.kind === "retention") return { choice: typeof saved === "string" ? saved : "unlimited" };
   if (spec.kind === "auto-enabled") return { choice: saved === false ? "false" : "true" };
   if (spec.kind === "auto-threshold") return { text: String(saved ?? 95) };
   if (spec.kind === "auto-return") return { text: saved == null ? "" : String(saved) };
@@ -643,6 +691,14 @@ function globalFieldState(spec, saved, lists) {
  * entfernt den eigenen Wert) oder { error }.
  */
 function globalFieldValue(spec, f) {
+  if (spec.kind === "clock") {
+    if (f.mode !== QUIET_OWN) return { value: null };
+    for (const edge of ["from", "to"]) {
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(f[edge])) return { error: "Uhrzeit als HH:MM (00:00 bis 23:59)", edge };
+    }
+    return f.from === f.to ? { error: "Beginn und Ende müssen verschieden sein" } : { value: { from: f.from, to: f.to } };
+  }
+  if (spec.kind === "retention") return ["unlimited", "365d", "90d"].includes(f.choice) ? { value: f.choice } : { error: "Bitte eine Aufbewahrungsfrist wählen." };
   if (spec.kind === "auto-enabled") return { value: f.choice === "true" };
   if (spec.kind === "auto-threshold") return { value: Number(f.text) };
   if (spec.kind === "auto-return") return { value: String(f.text).trim() ? Number(f.text) : null };
@@ -696,6 +752,7 @@ function globalFieldValue(spec, f) {
  */
 /** Gespeicherter Wert zum Vergleich: fehlt er, null; „Voller Zugriff" ist wie kein eigener Wert */
 function savedFieldValue(spec, saved) {
+  if (spec.kind === "retention") return saved ?? "unlimited";
   if (spec.kind === "auto-enabled") return saved ?? true;
   if (spec.kind === "auto-threshold") return saved ?? 95;
   if (saved === undefined || (spec.kind === "backups" && !saved?.length)) return null;
@@ -713,7 +770,7 @@ function globalSectionPatch(section, fields, saved) {
   const patch = {};
   for (const spec of GLOBAL_SECTIONS[section] || []) {
     const result = globalFieldValue(spec, fields[spec.key]);
-    if (result.error) return { error: result.error };
+    if (result.error) return { error: spec.label ? spec.label + ": " + result.error : result.error, fieldIssues: { [spec.key]: { message: result.error, edge: result.edge } } };
     const before = savedFieldValue(spec, own[spec.key]);
     if (!sameFieldValue(before, result.value)) patch[spec.key] = result.value;
   }
@@ -1010,10 +1067,85 @@ function formatSessions(sessions) {
   return stored + " gespeichert, " + (Number(sessions.resumable) || 0) + " fortsetzbar";
 }
 
+function focusedKey() {
+  const active = document.activeElement;
+  return active && typeof active.getAttribute === "function" ? active.getAttribute("data-focus-key") || null : null;
+}
+
+function focusKey(key) {
+  if (!key || typeof document.querySelector !== "function") return;
+  const target = document.querySelector('[data-focus-key="' + key.replace(/["\\]/g, "") + '"]');
+  if (target && typeof target.focus === "function") target.focus();
+}
+
+/** Nur lokale Bedienung; bleibt auch ohne Antwort von /api/settings erreichbar. */
+function devicePanel({ h, sectionNode, quietButton, focusKey, render, logout }) {
+  const theme = window.WebTheme;
+  const group = h("div", { id: "theme-switch", className: "theme-switch settings-device-theme", role: "radiogroup", "aria-label": "Darstellung" });
+  const choices = [
+    { id: "system", label: "System", shapes: [["rect", { x: "3", y: "4", width: "18", height: "12", rx: "2" }], ["path", { d: "M8 20h8M12 16v4" }]] },
+    { id: "light", label: "Hell", shapes: [["circle", { cx: "12", cy: "12", r: "4" }], ["path", { d: "M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" }]] },
+    { id: "dark", label: "Dunkel", shapes: [["path", { d: "M20.5 14.1A8.5 8.5 0 019.9 3.5a8.5 8.5 0 1010.6 10.6z" }]] },
+  ];
+  function select(index, focus) {
+    theme.choose(choices[index].id);
+    render();
+    if (focus) focusKey("theme-" + choices[index].id);
+  }
+  if (theme) choices.forEach((choice, index) => {
+    const checked = theme.current() === choice.id;
+    const button = h("button", {
+      type: "button", id: "theme-" + choice.id, className: "theme-option", role: "radio",
+      "aria-checked": String(checked), tabindex: checked ? "0" : "-1", "data-focus-key": "theme-" + choice.id,
+    });
+    if (typeof document.createElementNS === "function") {
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      for (const [tag, attrs] of choice.shapes) {
+        const shape = document.createElementNS(ns, tag);
+        for (const [name, value] of Object.entries(attrs)) shape.setAttribute(name, value);
+        svg.appendChild(shape);
+      }
+      button.appendChild(svg);
+    }
+    button.appendChild(h("span", { text: choice.label }));
+    button.addEventListener("click", () => select(index, false));
+    button.addEventListener("keydown", event => {
+      const steps = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+      let next = null;
+      if (event.key in steps) next = (index + steps[event.key] + choices.length) % choices.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = choices.length - 1;
+      else if (event.key === " " || event.key === "Spacebar") next = index;
+      if (next === null) return;
+      event.preventDefault();
+      select(next, true);
+    });
+    group.appendChild(button);
+  });
+  const logoutButton = quietButton("device-logout", "Abmelden", () => void logout());
+  logoutButton.id = "logout";
+  return [
+    sectionNode("display", "Darstellung", ["Gilt nur für diesen Browser. System folgt der Geräteeinstellung."], [
+      theme ? group : h("p", { className: "actions-hint", text: "Darstellung konnte nicht geladen werden. Bitte lade die Seite neu." }),
+    ]),
+    sectionNode("device-logout", "Abmelden", ["Meldet nur diesen Browser ab. Danach erscheint die Anmeldung."], [
+      h("div", { className: "settings-actions" }, [logoutButton]),
+      h("p", { className: "actions-hint" }, [
+        h("span", { text: "Andere Geräte abmelden, auf Wunsch auch dieses: " }),
+        h("a", { href: settingsHash("status"), text: "Status → Alle Geräte abmelden" }),
+        h("span", { text: "." }),
+      ]),
+    ]),
+  ];
+}
+
 /**
  * Baut die Einstellungsansicht in die vorhandenen Elemente aus index.html.
  * deps: { api(method, path, body), agentLabel(name), setTimeout, clearTimeout,
- * onTab(tab), now(), onAgentsChanged(data, { topicsChanged }), topicTitle(chatId, topicId) }.
+ * onTab(tab), logout(), now(), onAgentsChanged(data, { topicsChanged }), topicTitle(chatId, topicId) }.
  * onTab setzt beim Wechsel des Reiters die Adresse und ruft show(tab); ohne
  * onTab ruft der Reiter show(tab) direkt. onAgentsChanged bekommt jeden
  * übernommenen Stand von /api/agents (data null: nur Topics neu holen),
@@ -1104,6 +1236,7 @@ function createSettingsView(deps) {
      * gestartet". lost: eine Abfrage ist seitdem gescheitert.
      */
     restartFlow: { step: "idle", message: null, startedAt: null, lost: false, since: 0, timer: null },
+    logoutFlow: { step: "idle", keepCurrent: true, message: null },
     /**
      * Agenten-Katalog aus GET /api/agents (Issue #51). Übernommen wird ein
      * Stand nur, wenn er nicht älter ist (isNotOlder mit revision), gleich ob
@@ -1233,17 +1366,6 @@ function createSettingsView(deps) {
     path.setAttribute("d", "M6 9l6 6 6-6");
     svg.appendChild(path);
     return svg;
-  }
-
-  function focusedKey() {
-    const active = document.activeElement;
-    return active && typeof active.getAttribute === "function" ? active.getAttribute("data-focus-key") || null : null;
-  }
-
-  function focusKey(key) {
-    if (!key || typeof document.querySelector !== "function") return;
-    const target = document.querySelector('[data-focus-key="' + key.replace(/["\\]/g, "") + '"]');
-    if (target && typeof target.focus === "function") target.focus();
   }
 
   function errorText(data, fallback) {
@@ -1452,11 +1574,13 @@ function createSettingsView(deps) {
   function savedGlobal(section) {
     const s = state.data && state.data.settings && state.data.settings[section];
     if (section === "engine") return engineFlat(s);
+    if (section === "proactive") return proactiveFlat(s);
     return s && typeof s === "object" ? s : {};
   }
 
   function inheritedGlobal(section) {
     const inh = state.data && state.data.inheritedModels && state.data.inheritedModels[section];
+    if (section === "proactive") return proactiveFlat(inh);
     return inh && typeof inh === "object" ? inh : {};
   }
 
@@ -1476,6 +1600,8 @@ function createSettingsView(deps) {
       saved: previous.saved || false,
       savedTimer: previous.savedTimer || null,
       restart: previous.restart || null,
+      fieldIssues: {},
+      setupNotice: null,
     });
   }
 
@@ -1497,16 +1623,18 @@ function createSettingsView(deps) {
     const result = globalSectionPatch(section, g.fields, savedGlobal(section));
     if (result.error) {
       g.error = result.error;
+      g.fieldIssues = result.fieldIssues || {};
       render();
       return;
     }
     if (!result.patch) return;
     g.saving = true;
     g.error = null;
+    g.fieldIssues = {};
     clearSaved(g);
     render();
     const body = {};
-    body[section] = section === "engine" ? enginePatch(result.patch) : result.patch;
+    body[section] = section === "engine" ? enginePatch(result.patch) : section === "proactive" ? proactivePatch(result.patch) : result.patch;
     let engineSaveNotice = null;
     if (section === "engine" && "default" in result.patch) {
       const standard = selectedEngine();
@@ -1526,6 +1654,12 @@ function createSettingsView(deps) {
         resetGlobal(section);
         const next = globalForm(section);
         next.saved = true;
+        if (section === "proactive") {
+          const commands = (data.proactiveSetup || []).filter(name => name === "morning-briefing" || name === "smart-checkin");
+          next.setupNotice = commands.length
+            ? "Zeiten gespeichert. Damit die neuen Startzeiten gelten: " + commands.map(name => window.TYBO_BRAND.cli + " dienste " + name).join(" und ") + " im Terminal ausführen. Danach den Zeitplan unten in den Routinen prüfen. " + PROACTIVE_LEGACY_HINT
+            : "Zeiten gespeichert. Die Änderungen gelten ab dem nächsten Lauf.";
+        }
         if (section === "engine") state.engineSaveNotice = engineSaveNotice;
         next.savedTimer = later(() => {
           next.saved = false;
@@ -1543,6 +1677,7 @@ function createSettingsView(deps) {
         return;
       }
       error = errorText(data, "Speichern fehlgeschlagen (Fehler " + status + ").");
+      if (section === "proactive") g.fieldIssues = proactiveFieldIssues(data && data.issues);
       if (status === 409 && state.data) state.data = Object.assign({}, state.data, { fileInvalid: true });
     } catch {
       error = SETTINGS_TEXT.offline;
@@ -4069,11 +4204,11 @@ function createSettingsView(deps) {
     ], AUX_PURPOSES.map(auxField).concat(globalSaveNodes("aux")));
   }
 
-  /** „Nur offline (Ollama)" als Segment-Steuerung: Standard, An, Aus */
-  function offlineField() {
+  /** Fallback-Schalter als Segment-Steuerung: Standard, An, Aus */
+  function fallbackSwitch(key, id, label, hint) {
     const g = globalForm("fallback");
-    const f = g.fields.offlineOnly;
-    const inherited = inheritedGlobal("fallback").offlineOnly;
+    const f = g.fields[key];
+    const inherited = inheritedGlobal("fallback")[key];
     const choices = [
       { value: OFFLINE_DEFAULT, label: "Standard" },
       { value: "true", label: "An" },
@@ -4084,9 +4219,9 @@ function createSettingsView(deps) {
       g.error = null;
       clearSaved(g);
       render();
-      focusKey("g-offline:" + value);
+      focusKey("g-" + id + ":" + value);
     };
-    const group = h("div", { className: "theme-switch settings-switch", role: "radiogroup", "aria-labelledby": "settings-g-offline-label" });
+    const group = h("div", { className: "theme-switch settings-switch", role: "radiogroup", "aria-labelledby": "settings-g-" + id + "-label" });
     choices.forEach((c, index) => {
       const checked = f.choice === c.value;
       const button = h("button", {
@@ -4095,7 +4230,7 @@ function createSettingsView(deps) {
         role: "radio",
         "aria-checked": checked ? "true" : "false",
         tabindex: checked ? "0" : "-1",
-        "data-focus-key": "g-offline:" + c.value,
+        "data-focus-key": "g-" + id + ":" + c.value,
         disabled: g.saving,
         text: c.label,
       });
@@ -4117,20 +4252,25 @@ function createSettingsView(deps) {
       ? "Standard ist zurzeit " + (inherited.value ? "an" : "aus") + (SOURCE_LABELS[inherited.source] ? " (" + SOURCE_LABELS[inherited.source] + ")" : "") + "."
       : null;
     return h("div", { className: "settings-field" }, [
-      h("p", { className: "settings-label", id: "settings-g-offline-label", text: "Nur offline (Ollama)" }),
+      h("p", { className: "settings-label", id: "settings-g-" + id + "-label", text: label }),
       group,
-      h("p", { className: "actions-hint", text: "An: Der Fallback überspringt OpenRouter und nutzt nur das lokale Ollama. Claude und die Nebenmodelle bleiben davon unberührt." + (standard ? " " + standard : "") }),
+      h("p", { className: "actions-hint", text: hint + (standard ? " " + standard : "") }),
     ]);
   }
 
   function fallbackSection() {
     const inh = inheritedGlobal("fallback");
+    const eff = state.data?.effective?.fallback;
+    const k3Details = eff?.k3Model && eff?.k3Provider
+      ? "Modell: " + eff.k3Model.value + ". Bevorzugter Unteranbieter: " + eff.k3Provider.value + ". OpenRouter darf davon abweichen. "
+      : "Modell und bevorzugter Unteranbieter sind noch nicht verfügbar. ";
     return sectionNode("fallback", "Fallback", [
-      "Springt ein, wenn Claude nicht antwortet.",
+      "Springt ein, wenn der Hauptmotor und seine Ersatzmotoren ausfallen. Reihenfolge: Kimi K3, Claude-CLI, OpenRouter-Modell, Ollama. Nicht verfügbare oder ausgeschaltete Stufen werden übersprungen.",
     ], [
+      fallbackSwitch("k3", "k3", "Kimi K3 als erste Ersatzstufe", k3Details + "An: nur mit OpenRouter-Schlüssel und ohne „Nur offline“. Nachricht, Gedächtnis und Verlauf gehen dann über OpenRouter an diese Stufe."),
       globalModelField({ section: "fallback", key: "openrouterModel", label: "OpenRouter-Modell", entries: state.lists.openrouter, defaultLabel: inheritedLabel(inh.openrouterModel), listName: "openrouter" }),
       globalModelField({ section: "fallback", key: "ollamaModel", label: "Ollama-Modell", entries: state.lists.ollama, defaultLabel: inheritedLabel(inh.ollamaModel), listName: "ollama" }),
-      offlineField(),
+      fallbackSwitch("offlineOnly", "offline", "Nur offline (Ollama)", "An: Der Fallback überspringt Kimi K3, Claude-CLI und das OpenRouter-Modell und nutzt nur das lokale Ollama. Hauptmotor und Nebenmodelle bleiben davon unberührt."),
     ].concat(globalSaveNodes("fallback")));
   }
 
@@ -4286,6 +4426,87 @@ function createSettingsView(deps) {
       threadsDaysField(),
       threadsQuietField(),
     ].concat(globalSaveNodes("threads")));
+  }
+
+  function proactiveChanged(g) {
+    g.error = null;
+    g.fieldIssues = {};
+    g.setupNotice = null;
+    clearSaved(g);
+    render();
+  }
+
+  function proactiveField(spec) {
+    const g = globalForm("proactive");
+    const f = g.fields[spec.key];
+    const inherited = inheritedGlobal("proactive")[spec.key];
+    const id = "settings-proactive-" + spec.key;
+    const disabled = g.saving || !!state.data.fileInvalid;
+    const issue = g.fieldIssues[spec.key];
+    const select = h("select", { id, className: "settings-input", "data-focus-key": id, disabled });
+    const standard = spec.kind === "clock" ? inherited.from + " bis " + inherited.to : inherited ? "An" : "Aus";
+    select.appendChild(h("option", { value: QUIET_DEFAULT, text: "Standard (" + standard + ")" }));
+    const choices = spec.kind === "clock" ? [{ value: QUIET_OWN, text: "Eigene Zeiten" }] : [{ value: "true", text: "An" }, { value: "false", text: "Aus" }];
+    for (const choice of choices) select.appendChild(h("option", choice));
+    select.value = spec.kind === "clock" ? f.mode : f.choice;
+    select.addEventListener("change", () => {
+      if (spec.kind === "clock") {
+        f.mode = select.value;
+        if (f.mode === QUIET_OWN && !f.from && !f.to) Object.assign(f, inherited);
+      } else f.choice = select.value;
+      proactiveChanged(g);
+    });
+    const field = h("div", { className: "settings-field" }, [
+      h("label", { className: "settings-label", for: id, text: spec.label }),
+      h("span", { className: "settings-select" }, [select]),
+    ]);
+    if (spec.kind === "clock" && f.mode === QUIET_OWN) {
+      const inputs = ["from", "to"].map(edge => {
+        const inputId = id + "-" + edge;
+        const invalid = issue && (!issue.edge || issue.edge === edge);
+        const input = h("input", { id: inputId, className: "settings-input", type: "time", step: "60", required: true,
+          "aria-label": spec.label + ": " + (edge === "from" ? "Von" : "Bis"),
+          "data-focus-key": inputId, "aria-invalid": invalid ? "true" : "false", "aria-describedby": id + "-hint" + (issue ? " " + id + "-error" : ""), disabled });
+        input.value = f[edge];
+        input.addEventListener("input", () => { f[edge] = input.value; g.error = null; clearSaved(g); updateGlobalSave("proactive"); });
+        input.addEventListener("change", () => { f[edge] = input.value; proactiveChanged(g); });
+        return h("div", { className: "settings-field" }, [h("label", { className: "settings-sublabel", for: inputId, text: edge === "from" ? "Von" : "Bis" }), input]);
+      });
+      field.appendChild(h("div", { className: "settings-quiet" }, inputs));
+    }
+    field.appendChild(h("p", { className: "actions-hint", id: id + "-hint", text: spec.kind === "clock"
+      ? "HH:MM, Beginn einschließlich, Ende ausschließlich. Über Mitternacht erlaubt."
+      : "Aus unterdrückt Nachrichten. Ein eingerichteter Dienst bleibt bestehen." }));
+    if (issue) field.appendChild(h("p", { className: "actions-error", id: id + "-error", text: spec.label + ": " + issue.message }));
+    return field;
+  }
+
+  function proactiveSection() {
+    const g = globalForm("proactive");
+    const effective = state.data.effective.proactive;
+    const inherited = inheritedGlobal("proactive");
+    const draft = {};
+    for (const spec of PROACTIVE_FIELDS) {
+      const result = globalFieldValue(spec, g.fields[spec.key]);
+      draft[spec.key] = result.error ? undefined : result.value === null ? inherited[spec.key] : result.value;
+    }
+    const warnings = [];
+    if (draft.briefingEnabled && draft.briefingWindow && proactiveWithin(draft.briefingWindow.from, draft.quietHours)) {
+      warnings.push("Kein Morgenbriefing: Der Briefing-Beginn liegt in der Ruhezeit. Der Dienst startet nur einmal am Fensterbeginn. Bitte Ruhezeit oder Beginn anpassen.");
+    }
+    if (draft.checkinEnabled && draft.checkinWindow && draft.quietHours && !effective.checkin.times.some(time => proactiveWithin(time, draft.checkinWindow) && !proactiveWithin(time, draft.quietHours))) {
+      warnings.push("Keine wirksame Check-in-Startzeit: Keine der festen Startzeiten liegt im gewählten Fenster außerhalb der Ruhezeit. So kommt kein Check-in.");
+    }
+    const nodes = PROACTIVE_FIELDS.map(proactiveField);
+    nodes.push(h("p", { className: "actions-hint", text: "Feste Check-in-Startzeiten aus den Einstellungen: " + (effective.checkin.times.join(", ") || "keine") + ". Mindestabstand: " + effective.checkin.minGapMinutes + " Minuten. Das Zeitfenster filtert diese Termine, verschiebt sie aber nicht. Den eingerichteten Zeitplan zeigt die Routinenliste unten." }));
+    for (const text of warnings) nodes.push(h("p", { className: "actions-error proactive-warning", role: "alert", text }));
+    nodes.push(...globalSaveNodes("proactive"));
+    if (g.setupNotice) nodes.push(h("p", { className: "actions-hint", id: "settings-proactive-saved", role: "status", text: g.setupNotice }));
+    return sectionNode("proactive", "Briefing und Check-in", [
+      "Zeitzone für Ruhezeit und Zeitfenster: " + effective.timeZone + ". Systemzeitzone: " + effective.systemTimeZone + ". Auf dem Mac startet launchd nach Systemzeit; beide Zeitzonen sollten übereinstimmen.",
+      "Das Morgenbriefing startet einmal am Fensterbeginn. An/Aus, Ruhezeit und Fensterende gelten ab dem nächsten Lauf. Eine neue Startzeit braucht danach die gezielte Einrichtung im Terminal.",
+      PROACTIVE_LEGACY_HINT,
+    ], nodes);
   }
 
   // --- Anzeige „Motor" (Issue #126) --------------------------------------------
@@ -5727,6 +5948,81 @@ function createSettingsView(deps) {
     return sectionNode("restart", "Neustart", [], nodes);
   }
 
+  async function confirmLogoutAll() {
+    const flow = state.logoutFlow;
+    if (flow.step !== "confirm") return;
+    flow.step = "busy";
+    render();
+    try {
+      const { status, data } = await deps.api("POST", "/api/logout-all", { keepCurrent: flow.keepCurrent });
+      if (status === 200 && data && data.ok) {
+        if (data.loggedOut) { deps.goToLogin(); return; }
+        flow.step = "done";
+        flow.message = "Die anderen Geräte sind abgemeldet. Dieses Gerät bleibt angemeldet.";
+      } else {
+        flow.step = "failed";
+        flow.message = errorText(data, "Die Geräte konnten nicht abgemeldet werden.");
+      }
+    } catch {
+      flow.step = "failed";
+      flow.message = "Server nicht erreichbar. Bitte die Abmeldung erneut versuchen.";
+    }
+    render();
+    focusKey("status-logout-all");
+  }
+
+  function logoutSection() {
+    const flow = state.logoutFlow;
+    const busy = flow.step === "busy";
+    const nodes = [];
+    if (flow.step === "confirm" || busy) {
+      const select = h("select", { id: "logout-current", className: "settings-input", "data-focus-key": "status-logout-current", disabled: busy }, [
+        h("option", { value: "keep", text: "Angemeldet bleiben" }),
+        h("option", { value: "logout", text: "Auch dieses Gerät abmelden" }),
+      ]);
+      select.value = flow.keepCurrent ? "keep" : "logout";
+      select.addEventListener("change", () => { flow.keepCurrent = select.value === "keep"; });
+      nodes.push(
+        h("p", { className: "actions-question", text: "Alle Geräte abmelden?" }),
+        h("p", { className: "actions-hint", text: "Die anderen Geräte verlieren sofort den Zugang. Ihre offenen Telefonhörer-Gespräche enden." }),
+        h("div", { className: "settings-field" }, [
+          h("label", { className: "settings-label", for: "logout-current", text: "Dieses Gerät" }),
+          h("span", { className: "settings-select" }, [select]),
+        ]),
+        h("div", { className: "settings-actions" }, [
+          quietButton("status-logout-yes", busy ? "Wird abgemeldet …" : "Abmelden bestätigen", () => void confirmLogoutAll(), { strong: true, disabled: busy }),
+          quietButton("status-logout-no", "Abbrechen", () => {
+            if (busy) return;
+            flow.step = "idle";
+            render();
+            focusKey("status-logout-all");
+          }, { disabled: busy }),
+        ]),
+      );
+    } else {
+      if (flow.message) nodes.push(h("p", {
+        className: flow.step === "failed" ? "actions-error" : "settings-status",
+        role: flow.step === "failed" ? "alert" : "status", text: flow.message,
+      }));
+      nodes.push(h("div", { className: "settings-actions" }, [
+        quietButton("status-logout-all", "Alle Geräte abmelden", () => {
+          flow.step = "confirm";
+          flow.keepCurrent = true;
+          flow.message = null;
+          render();
+          focusKey("status-logout-no");
+        }),
+      ]));
+    }
+    nodes.push(h("p", { className: "actions-hint", text: "Ein verlorenes Gerät zusätzlich unter Benachrichtigungen → Andere Geräte entfernen, damit es keine Benachrichtigungen mehr erhält." }));
+    nodes.push(h("p", { className: "actions-hint" }, [
+      h("span", { text: "Nur diesen Browser abmelden: " }),
+      h("a", { href: settingsHash("geraet"), text: "Gerät → Abmelden" }),
+      h("span", { text: "." }),
+    ]));
+    return sectionNode("sessions", "Angemeldete Geräte", [], nodes);
+  }
+
   /** Letzter Exit-Code: 0 ok, sonst Fehler, null unbekannt */
   function routineExitText(code) {
     if (typeof code !== "number" || !isFinite(code)) return "unbekannt";
@@ -5919,6 +6215,18 @@ function createSettingsView(deps) {
       for (const x of items) ul.appendChild(reminderRow(x));
       nodes.push(ul);
     }
+    const recent = Array.isArray(r.data.unconfirmed) ? r.data.unconfirmed : [];
+    if (recent.length) {
+      const ul = h("ul", { className: "settings-devices settings-reminders-unconfirmed", "aria-label": REMINDERS_TEXT.unconfirmed });
+      for (const x of recent) {
+        ul.appendChild(h("li", {}, [h("span", { className: "settings-device-name" }, [
+          h("span", { className: "settings-reminder-text", text: String(x.text || "") }),
+          h("span", { className: "settings-device-meta", text: String(x.place || "") + " · Stand " + String(x.reportedText || "") }),
+          h("span", { className: "settings-device-meta", text: String(x.stateText || "") }),
+        ])]));
+      }
+      nodes.push(sectionNode("reminders-unconfirmed", REMINDERS_TEXT.unconfirmed, [REMINDERS_TEXT.unconfirmedHint], [ul]));
+    }
     return nodes;
   }
 
@@ -5983,6 +6291,43 @@ function createSettingsView(deps) {
     return nodes;
   }
 
+  /** Die vorhandene Routinen-Abfrage bestätigt den Dienst. Ein fehlender oder
+   * veralteter Stand darf keine wirksame Löschfrist versprechen. */
+  function retentionSection() {
+    const g = globalForm("retention");
+    const id = "settings-retention-history";
+    const select = h("select", { id, className: "settings-input", "data-focus-key": "retention-history", disabled: g.saving || state.data.fileInvalid });
+    for (const [value, text] of [["unlimited", "Unbegrenzt (Standard)"], ["365d", "12 Monate (365 Tage)"], ["90d", "90 Tage"]]) {
+      select.appendChild(h("option", { value, text }));
+    }
+    select.value = g.fields.history.choice;
+    select.addEventListener("change", () => { g.fields.history.choice = select.value; g.error = null; clearSaved(g); render(); });
+    const finite = g.fields.history.choice !== "unlimited";
+    const r = state.routines;
+    const brand = window.TYBO_BRAND.name;
+    const maintenance = r.data && Array.isArray(r.data.routines) && r.data.routines.find(x =>
+      [`ai.${brand}.wartung`, `${brand}-wartung`, `${brand}-wartung.service`, `${brand}-wartung.timer`].includes(x.id));
+    const active = !r.loading && !r.error && maintenance && maintenance.kind === "scheduled" && maintenance.state === "active";
+    const status = state.data.fileInvalid
+      ? "Einstellungen ungültig: Verlauf und Uploads werden nicht gelöscht."
+      : finite && !active
+        ? "Wartung nicht als aktiv bestätigt. Die gewählte Frist wird ohne Wartung nicht angewendet. Aktiviere den freiwilligen Dienst mit „" + window.TYBO_BRAND.cli + " dienste wartung“; bei pausierter Wartung wähle unten „Fortsetzen“."
+        : "Aufräumen beim nächsten Wartungslauf, planmäßig sonntags um 03:15 Uhr. Die Wartung ist ein freiwilliger Dienst.";
+    return sectionNode("retention", "Aufbewahrung", [
+      "Eine begrenzte Frist löscht ältere Nachrichten im Datenbankspeicher, erledigte einmalige Aufgaben und Uploads endgültig. Fakten und Ziele bleiben erhalten.",
+    ], [
+      h("div", { className: "settings-field" }, [
+        h("label", { className: "settings-label", for: id, text: "Verlauf behalten" }),
+        h("span", { className: "settings-select" }, [select]),
+      ]),
+      h("p", { className: finite && !active || state.data.fileInvalid ? "actions-error" : "actions-hint", role: "status", "data-retention-status": "", text: status }),
+      h("p", { className: "actions-hint", text: "Lokale Web-Gespräche und Sitzungen der Kommandozeilenprogramme bleiben. Topics ohne jüngere Nachrichten zeigen einen leeren Verlauf und keine letzte Aktivität; die Sitzung kann den Inhalt weiter kennen." }),
+      h("p", { className: "actions-hint", text: "Outbox-Dateien und vollständig beendete Jobs werden nach 90 Tagen entfernt, auch bei „Unbegrenzt“ und schon beim ersten Wartungslauf. Vorschau: „" + window.TYBO_BRAND.cli + " wartung --dry-run“." }),
+      h("p", { className: "actions-hint" }, [h("a", { href: "https://github.com/" + window.TYBO_BRAND.repo + "/blob/master/docs/aufbewahrung.md", target: "_blank", rel: "noopener noreferrer", text: "Was liegt wo, wie lange" })]),
+      ...globalSaveNodes("retention"),
+    ]);
+  }
+
   function statusPanel() {
     const st = state.status;
     const refresh = h("button", {
@@ -5994,8 +6339,8 @@ function createSettingsView(deps) {
     });
     refresh.addEventListener("click", () => void loadStatus());
     if (!st.data) {
-      if (st.phase === "failed") return [h("p", { className: "actions-error", role: "alert", text: st.error || SETTINGS_TEXT.statusFailed }), refresh];
-      return [h("p", { className: "settings-empty", text: "Lädt …" })];
+      if (st.phase === "failed") return [h("p", { className: "actions-error", role: "alert", text: st.error || SETTINGS_TEXT.statusFailed }), refresh, logoutSection()];
+      return [h("p", { className: "settings-empty", text: "Lädt …" }), logoutSection()];
     }
     const nodes = [];
     // Letzte Abfrage gescheitert: angezeigt ist der vorige Stand (auch während des Neustarts)
@@ -6012,7 +6357,8 @@ function createSettingsView(deps) {
       statusFacts(st.data),
       engineStatusSection(st.data.engines),
       keysSection(st.data.keys),
-      restartSection()
+      restartSection(),
+      logoutSection()
     );
     return nodes;
   }
@@ -6020,6 +6366,10 @@ function createSettingsView(deps) {
   function renderPanel() {
     el.notice.hidden = true;
     el.notice.textContent = "";
+    if (state.tab === "geraet") {
+      el.panel.replaceChildren(...devicePanel({ h, sectionNode, quietButton, focusKey, render, logout: deps.logout }));
+      return;
+    }
     if (state.tab === "benachrichtigungen" && pushSettings) {
       el.panel.replaceChildren(...pushSettings.nodes());
       return;
@@ -6029,7 +6379,10 @@ function createSettingsView(deps) {
       return;
     }
     if (state.tab === "routinen") {
-      el.panel.replaceChildren(...routinesPanel());
+      const sections = state.data ? [retentionSection()] : [];
+      if (state.data && state.data.effective && state.data.effective.proactive && state.data.inheritedModels && state.data.inheritedModels.proactive) sections.unshift(proactiveSection());
+      if (state.data && state.data.fileInvalid) { el.notice.textContent = SETTINGS_TEXT.fileInvalid; el.notice.hidden = false; }
+      el.panel.replaceChildren(...(isStale() ? syncFailedNodes() : []), ...sections, ...routinesPanel());
       return;
     }
     if (state.tab === "erinnerungen") {
@@ -6174,6 +6527,7 @@ function createSettingsView(deps) {
     if (voiceClone) voiceClone.close();
     stopStatusPoll();
     if (state.restartFlow.step === "confirm") state.restartFlow.step = "idle";
+    if (state.logoutFlow.step === "confirm") state.logoutFlow.step = "idle";
     closeAllKeyEditors();
     el.view.hidden = true;
   }

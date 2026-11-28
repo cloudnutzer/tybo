@@ -347,7 +347,8 @@ describe("Äußerung in einem Web-Gespräch", () => {
     await waitUntil(async () => (await (await ctx.api(`/api/conversations/${ctx.webId}`)).json()).running === false);
     expect((await ctx.api(`/api/conversations/${ctx.webId}/messages`, "POST", { text: "Und übermorgen?" })).status).toBe(202);
     await waitUntil(() => ctx.web.saved.length === 4);
-    expect(ctx.web.saved[2].metadata).toEqual({ channel: "web" });
+    expect(ctx.web.saved[2].metadata).toEqual({ channel: "web", msgId: expect.any(String) });
+    expect(ctx.web.saved[2].metadata?.msgId).toBe(ctx.web.turns[1].currentMessageId);
     expect(ctx.web.turns[1].turnHint).toBeUndefined();
     expect(ctx.web.saved[3].metadata?.speech).toBeUndefined();
     await waitUntil(async () => (await messages(ctx, ctx.webId)).length === 4);

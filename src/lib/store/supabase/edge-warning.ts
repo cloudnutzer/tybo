@@ -13,6 +13,7 @@
  */
 
 import { EDGE_FALLBACK_PREFIX } from "../../log-lines";
+import { supabaseUnavailable } from "../../supabase-request";
 
 export const EDGE_FALLBACK_WARN_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -47,6 +48,7 @@ function firstTime(reason: string): boolean {
 }
 
 function warnUser(reason: string, now: number): void {
+  if (supabaseUnavailable()) return;
   state.problemsSinceWarn++;
   const blocked = state.lastWarnAt !== 0 && now - state.lastWarnAt < EDGE_FALLBACK_WARN_INTERVAL_MS;
   if (blocked) return;

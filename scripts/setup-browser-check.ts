@@ -57,14 +57,18 @@ import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BRAND } from "../src/brand";
+import { readEnvFile } from "../src/lib/env-file";
 import { createSetupContext, type CommandRunner } from "../src/setup/context";
 import type { CallSetupDeps } from "../src/setup/speech-call";
 import type { CallWay } from "../src/lib/voice-brain/call-model";
 import { probeResult } from "../src/web/call-probe";
 import type { Providers } from "../src/setup/providers";
+import { SCHEMA_FILES } from "../src/setup/supabase-schema";
+import type { SchemaProbeResult } from "../src/lib/schema-probe";
 import { createSetupServer, formatSetupCode, generateSetupCode } from "../src/setup/web-server";
 import type { SetupServer } from "../src/setup/web-server";
 import { checkStep, SETUP_STEPS } from "../src/setup/steps";
+import { prerequisitesStep } from "../src/setup/steps/prerequisites";
 import { writeEnv } from "../src/setup/steps/common";
 import { ABORTED_MESSAGE, FLOW, FLOW_ID, makeFlowStep } from "../tests/setup-flow-fixture";
 import { fakeSupabaseApi, SB } from "../tests/supabase-api-fixture";
@@ -72,7 +76,7 @@ import { EDGE_FUNCTIONS, functionsEnvPath } from "../src/setup/semantic-search";
 import { GEMINI, localRuntime, OPENAI, searchFake, type FakeProjectState, type SearchFake } from "../tests/search-fixture";
 import { REINDEX_FIELD, REINDEX_NO, REINDEX_NONE, REINDEX_YES } from "../src/setup/semantic-search";
 import { fakeLocal, LOCAL, SAFE_CONTAINERS } from "../tests/local-supabase-fixture";
-import { cleanup as cleanupFixture, FULL_ENV } from "../tests/setup-fixture";
+import { cleanup as cleanupFixture, FAKE, FULL_ENV } from "../tests/setup-fixture";
 import { PROFILE } from "../tests/setup-web-fixture";
 import { linuxCtx, started, type World } from "../tests/systemd-fixture";
 import { parakeetPaths, selectPlatform, speechDir } from "../src/lib/speech/parakeet";
@@ -100,12 +104,22 @@ const run: CommandRunner = async cmd => {
   return { code: -1, stdout: "", stderr: "Befehl nicht gefunden" };
 };
 const ok = (message: string) => async () => ({ ok: true, message });
+let manualSchema: SchemaProbeResult = { state: "ok" };
+let databaseWrites = 0;
 const providers: Providers = {
   telegramGetMe: async () => ({ ok: true, message: "Verbunden mit @beispiel_bot", username: "beispiel_bot" }),
   telegramSendTest: ok("Testnachricht verschickt. Sie sollte jetzt in Telegram zu sehen sein."),
   telegramCheckGroup: ok("Forum-Gruppe gefunden, der Bot ist Admin."),
   supabaseQuery: ok("Supabase erreichbar, Tabelle messages lesbar."),
-  supabaseWriteProbe: ok("Schreibprobe bestanden: Testzeile in memory angelegt und wieder gelöscht."),
+  supabaseWriteProbe: async () => {
+    databaseWrites++;
+    return { ok: true, message: "Schreibprobe bestanden: Testzeile in memory angelegt und wieder gelöscht." };
+  },
+  supabaseSchemaProbe: async () => manualSchema,
+  supabaseMessageWriteProbe: async () => {
+    databaseWrites++;
+    return { ok: true, message: "Nachrichten-Schreibprobe bestanden." };
+  },
   claudeVersion: ok("Claude CLI 2.1.300"),
   claudeProbe: async () => {
     throw new Error("Im Einrichtungsmodus darf kein Modell aufgerufen werden");
@@ -137,6 +151,7 @@ const server = await createSetupServer({
 const base = server.url;
 let flowServer: SetupServer | null = null;
 let noTelegramServer: SetupServer | null = null;
+let claudeServer: SetupServer | null = null;
 const searchServers: SetupServer[] = [];
 const linuxServers: SetupServer[] = [];
 
@@ -533,6 +548,29 @@ try {
   check("selbst eintragen: Supabase-Felder sichtbar, Token-Feld verborgen", await waitFor(`!document.querySelector('[data-field="SUPABASE_URL"]').hidden && document.querySelector('[data-field="SUPABASE_SETUP_TOKEN"]').hidden`));
   await typeInto("field-SUPABASE_URL", "https://beispielprojekt.example");
   await typeInto("field-SUPABASE_SERVICE_ROLE_KEY", PLATZHALTER_SCHLUESSEL);
+  // Grundschema ohne Migrationen: Dateiname und Reparatur müssen sichtbar
+  // bleiben, auch bei 390 px. Keine Schreibprobe vor einem vollständigen Schema.
+  const writesBeforeSchemaTest = databaseWrites;
+  manualSchema = {
+    state: "missing",
+    missing: SCHEMA_FILES.filter(f => f !== "db/schema.sql" && !f.endsWith("20261021_base_grants.sql")),
+    unchecked: [],
+  };
+  await click('button[data-action="test"]');
+  check("Grundschema: erste fehlende Datei und SQL-Editor sichtbar", await waitFor(
+    `document.querySelector('.setup-result')?.textContent.includes('db/migrations/2026-07-02-fable-topics-memory.sql') && document.querySelector('.setup-result')?.textContent.includes('SQL-Editor')`,
+  ));
+  check("Grundschema: beide Schreibproben bleiben aus", databaseWrites === writesBeforeSchemaTest);
+  await viewport(390);
+  await showResult();
+  check("Grundschema: 390 px ohne waagrechtes Scrollen", await noHorizontalScroll(390));
+  check("Grundschema: Reparatur nennt alle späteren Dateien", (await js<string>(`document.querySelector('.setup-result').textContent`)).includes("ab dieser Datei alle späteren"));
+  await shootAll("einrichtung-datenbank-schema-fehlt");
+  await viewport(1280);
+  manualSchema = { state: "ok" };
+  await click('button[data-action="test"]');
+  check("vollständiges Schema: Nachrichten-Schreibprobe sichtbar", await waitFor(`document.querySelector('.setup-result-ok')?.textContent.includes('Nachrichten-Schreibprobe bestanden')`));
+  check("vollständiges Schema: beide Schreibproben gelaufen", databaseWrites === writesBeforeSchemaTest + 2);
   await shootAll("einrichtung-datenbank");
   await click('button[data-action="apply"]');
   check("Datenbank gespeichert", await waitFor(`document.querySelector('.setup-step[data-step="datenbank"]').dataset.state === "erledigt"`));
@@ -543,6 +581,41 @@ try {
   await typeInto("field-USER_TIMEZONE", "Europe/Berlin");
   await click('button[data-action="apply"]');
   check("Profil gespeichert", await waitFor(`document.querySelector('.setup-step[data-step="profil"]').dataset.state === "erledigt"`));
+
+  // --- Session-Modus: Vorschlag, Speichern und Ausschalten -----------------------
+  await openStep("modelle");
+  check("Session-Frage sichtbar, Vorschlag Ja", await waitFor(`document.getElementById("field-SESSION_MODE")?.value === "true" && document.getElementById("setup-panel").textContent.includes("Fortlaufende Gespräche je Topic?")`));
+  check("bloßes Öffnen setzt keinen Session-Modus", (await readEnvFile(join(dir, ".env"))).SESSION_MODE === undefined);
+  await shootAll("einrichtung-session-modus", async () => {
+    await js(`document.querySelector('[data-field="SESSION_MODE"]').scrollIntoView({ block: "center" })`);
+    check("Session-Frage ohne waagrechtes Scrollen", await noHorizontalScroll(await js<number>("innerWidth")));
+  });
+  await click('button[data-action="apply"]');
+  check("Session-Modus gespeichert", await waitFor(`document.querySelector('.setup-step[data-step="modelle"]').dataset.state === "erledigt" && document.getElementById("field-SESSION_MODE").value === ""`));
+  check("Vorschlag Ja schreibt resume in die Test-.env", (await readEnvFile(join(dir, ".env"))).SESSION_MODE === "resume");
+  await choose("field-SESSION_MODE", "false");
+  await click('button[data-action="apply"]');
+  check("Session-Modus Nein gespeichert", await waitFor(`document.getElementById("field-SESSION_MODE").value === ""`));
+  check("Nein schreibt off in die Test-.env", (await readEnvFile(join(dir, ".env"))).SESSION_MODE === "off");
+
+  // --- Kimi K3 erscheint beim Eintragen eines OpenRouter-Schlüssels --------------
+  check("OpenRouter-Hilfe nennt Kimi K3 und den bevorzugten Unteranbieter", await js<boolean>(`(() => {
+    const help = document.querySelector('[data-field="OPENROUTER_API_KEY"]').textContent;
+    return help.includes("Erste Stufe ist standardmäßig Kimi K3") && help.includes("Fireworks") && help.includes("darf vom Unteranbieter abweichen");
+  })()`));
+  check("ohne Schlüssel noch keine K3-Frage", await js<boolean>(`document.querySelector('[data-field="FALLBACK_K3"]').hidden`));
+  await typeInto("field-OPENROUTER_API_KEY", FAKE.openrouterKey);
+  await js(`document.getElementById("field-OPENROUTER_API_KEY").dispatchEvent(new Event("change"))`);
+  check("mit Schlüssel K3-Frage und Vorschlag Ja", await waitFor(`!document.querySelector('[data-field="FALLBACK_K3"]').hidden && document.getElementById("field-FALLBACK_K3")?.value === "true"`));
+  await choose("field-FALLBACK_K3", "false");
+  await shootAll("einrichtung-kimi-k3", async () => {
+    await js(`document.querySelector('[data-field="FALLBACK_K3"]').scrollIntoView({ block: "center" })`);
+    check("K3-Frage ohne waagrechtes Scrollen", await noHorizontalScroll(await js<number>("innerWidth")));
+  });
+  await click('button[data-action="apply"]');
+  check("K3 Nein gespeichert", await waitFor(`document.getElementById("field-FALLBACK_K3")?.value === ""`));
+  check("K3 liegt als false in settings.json", (await Bun.file(join(dir, "config/settings.json")).json()).fallback.k3 === false);
+  check("K3-Schalter nicht in .env geschrieben", (await readEnvFile(join(dir, ".env"))).FALLBACK_K3 === undefined);
 
   // --- Handy: keine waagrechte Scrollleiste -------------------------------------
   await viewport(390);
@@ -1000,6 +1073,50 @@ try {
   check("Sprache, 390 px: kein waagrechtes Scrollen", await noHorizontalScroll(390));
   await viewport(1280);
 
+  // Issue #589: Claude fehlt im PATH, die lokale Datei wird erst nachträglich gefunden.
+  const claudeRoot = join(dir, "claude-pfad");
+  const claudeHome = join(claudeRoot, "home");
+  const claudeLocal = join(claudeHome, ".local", "bin", "claude");
+  await mkdir(join(claudeHome, ".local", "bin"), { recursive: true });
+  await writeFile(join(claudeRoot, ".env"), "# bleibt\n");
+  const claudeAsked: string[] = [];
+  const claudeCtx = createSetupContext({
+    root: claudeRoot, home: claudeHome, platform: "darwin", shell: "/bin/zsh", run,
+    fetch: fakeSupabaseApi().fetch,
+    providers: {
+      ...providers,
+      claudeVersion: async path => {
+        claudeAsked.push(path);
+        return path === claudeLocal
+          ? { ok: true, message: "Claude CLI 2.1.300" }
+          : { ok: false, message: "Claude CLI nicht gefunden.", notFound: true };
+      },
+    },
+  });
+  const claudeCode = generateSetupCode();
+  claudeServer = await createSetupServer({ ctx: claudeCtx, code: claudeCode, port: 0, supervisor: async () => null, startCommand: "cd ~/tybo && bun run start", log: () => {}, steps: [prerequisitesStep, checkStep] });
+  await goto(claudeServer.url + "/code");
+  await typeInto("code", claudeCode);
+  await click("#code-button");
+  check("Claude-Pfad: ohne Datei nur Testen", await waitFor(`document.querySelector('[data-action="test"]') && !document.querySelector('[data-action="apply"]')`));
+  await writeFile(claudeLocal, "#!/bin/sh\n", { mode: 0o755 });
+  await click('[data-action="test"]');
+  check("Claude-Pfad: neuer Fund bietet Pfad verwenden an", await waitFor(`document.querySelector('[data-action="apply"]')?.textContent === "Pfad verwenden"`));
+  await shootAll("einrichtung-claude-pfad");
+  await viewport(390);
+  check("Claude-Pfad, 390 px: kein waagrechtes Scrollen", await noHorizontalScroll(390));
+  await viewport(1280);
+  await click('[data-action="next"]');
+  check("Claude-Pfad: Weiter ohne Zustimmung schreibt nichts", !(await readEnvFile(claudeCtx.envPath)).CLAUDE_PATH);
+  await openStep("voraussetzungen");
+  const injected = await js<number>(`(async () => (await fetch("/api/setup/steps/voraussetzungen/apply", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ values: { useLocalClaude: "true", CLAUDE_PATH: "/fremdes/programm" } }) })).status)()`);
+  check("Claude-Pfad: fremder Pfad abgelehnt, nie ausgeführt oder gespeichert", injected === 400 && !claudeAsked.includes("/fremdes/programm") && !(await readEnvFile(claudeCtx.envPath)).CLAUDE_PATH);
+  await click('[data-action="apply"]');
+  check("Claude-Pfad: nach Knopf erledigt, Angebot verschwunden", await waitFor(`document.querySelector('.setup-step[data-step="voraussetzungen"]')?.dataset.state === "erledigt" && !document.querySelector('[data-action="apply"]')`));
+  check("Claude-Pfad: absolut in .env gespeichert", (await readEnvFile(claudeCtx.envPath)).CLAUDE_PATH === claudeLocal);
+  check("Claude-Pfad: Anmeldung mit erreichbarem Befehl, kein privater Pfad im Dokument", await js<boolean>(`document.getElementById("setup-panel").textContent.includes("~/.local/bin/claude") && !document.documentElement.outerHTML.includes(${JSON.stringify(claudeHome)})`));
+  await shootAll("einrichtung-claude-pfad-uebernommen");
+
   const csp = problems.filter(p => /Content Security Policy|Refused/i.test(p));
   check("keine CSP-Verstöße", csp.length === 0, csp.join(" | "));
   const errors = problems.filter(p => !/Failed to load resource/.test(p));
@@ -1014,6 +1131,7 @@ try {
   await server.stop();
   await flowServer?.stop();
   await noTelegramServer?.stop();
+  await claudeServer?.stop();
   for (const s of searchServers) await s.stop();
   for (const s of linuxServers) await s.stop();
   await rm(dir, { recursive: true, force: true });

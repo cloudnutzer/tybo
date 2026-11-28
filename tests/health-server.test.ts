@@ -338,7 +338,7 @@ describe("Foto im /process-Auftrag: Telegram lehnt getFile ab", () => {
     await t.done;
     expect(asked).toEqual(["https://api.telegram.org/bot123:geheim/getFile"]);
     expect(t.sent).toEqual([PROCESS_TEXT.photoFailed]);
-    expect(t.sent).toEqual(["Could not download the photo from Telegram."]);
+    expect(t.sent).toEqual(["Das Foto konnte nicht von Telegram heruntergeladen werden. Schick es noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status."]);
     expect(t.claude).toEqual([]);
     expect(t.files).toEqual([]);
   });
@@ -349,6 +349,9 @@ describe("Foto im /process-Auftrag: Telegram lehnt getFile ab", () => {
     });
     await t.done;
     expect(t.sent).toEqual([PROCESS_TEXT.failed]);
+    expect(t.sent[0]).toContain("Deine Nachricht konnte auf diesem Rechner nicht verarbeitet werden.");
+    expect(t.sent[0]).toContain("tybo pruefen");
+    expect(t.sent[0]).toContain("Einstellungen, Status");
     expect(t.claude).toEqual([]);
     expect(t.files).toEqual([]);
   });

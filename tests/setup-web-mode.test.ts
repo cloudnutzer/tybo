@@ -223,6 +223,9 @@ describe("„Fertig“", () => {
     const { url } = await mode.ready;
     serverUrl = url;
     const cookie = await session(url);
+    const stepResponse = await fetch(`${url}/api/setup/steps/autostart`, { headers: { Cookie: cookie } });
+    expect(stepResponse.status).toBe(200);
+    expect((await stepResponse.json() as { description: string }).description).toBe("tybo läuft als Dienst und startet nach Abstürzen von selbst.");
     // Speichern im Schritt Autostart schreibt nie, das passiert erst bei „Fertig“
     const early = await fetch(`${url}/api/setup/steps/autostart/apply`, { method: "POST", headers: { Origin: url, Cookie: cookie }, body: "{}" });
     expect(early.status).toBe(409);
@@ -235,7 +238,7 @@ describe("„Fertig“", () => {
     expect(serverUpAtLoad).toEqual([false]);
     const plist = join(ctx.launchAgentsDir, "ai.tybo.telegram-relay.plist");
     expect(run.calls.filter(c => c[0] === "launchctl" && c[1] === "load")).toEqual([["launchctl", "load", plist]]);
-    expect(mode.logs.join("\n")).toContain("Autostart eingerichtet");
+    expect(mode.logs.join("\n")).toContain("Autostart eingerichtet: tybo läuft jetzt und startet, sobald du an diesem Mac angemeldet bist.");
   });
 
   test("Autostart gewünscht, aber nicht einrichtbar: 409, nichts abgeschlossen", async () => {

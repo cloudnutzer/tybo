@@ -85,6 +85,21 @@ const NOTICE = {
 };
 
 describe("Meldung", () => {
+  test("abgelaufene Dateien und Uploads zeigen Name und Ablauf ohne Download, Vorschau oder Player", () => {
+    for (const mime of ["image/png", "audio/ogg", "video/mp4", "text/html", "application/pdf"]) {
+      const file = { id: FILE_ID, name: "Datei.html", size: 42, mime, expired: true };
+      const attachment = { ...file, kind: "audio", url: `/api/conversations/dm/attachments/${FILE_ID}`,
+        previewUrl: `/api/conversations/dm/attachments/${FILE_ID}?inline=1` };
+      for (const message of [{ ...NOTICE, file }, { id: "u1", role: "user", text: "Mein Anhang", attachments: [attachment] }]) {
+        const node = app.messageElement(message);
+        expect(byClass(node, "file-expired")?.textContent).toBe("Datei abgelaufen");
+        expect(byClass(node, "file-name")?.textContent).toBe("Datei.html");
+        expect(byClass(node, "file-download")).toBeUndefined();
+        expect(byClass(node, "file-open")).toBeUndefined();
+        expect(all(node).filter(n => ["IMG", "AUDIO", "VIDEO"].includes(n.tagName))).toHaveLength(0);
+      }
+    }
+  });
   test("ohne Blase und ohne Agentenkopf, oben Absender und Uhrzeit, Text als Server-HTML", () => {
     const node = app.messageElement(NOTICE, "general");
     expect(node.tagName).toBe("ARTICLE");

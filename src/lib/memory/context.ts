@@ -6,8 +6,10 @@
  * Ziele kommen immer vollständig hinein. Fakten belasten ein Budget
  * (MEMORY_CONTEXT_CHARS, Standard 6000 Zeichen, beim Aufruf gelesen); liegen
  * sie darüber, entscheidet die Reihenfolge, welche hineinkommen: mit
- * Suchtext erst nach Bedeutung (Vektoren aus store.factVectors), sonst nach
- * gemeinsamen Wörtern, ohne Suchtext wie gespeichert (neueste zuerst).
+ * Suchtext erst nach Bedeutung, sonst nach gemeinsamen Wörtern, ohne Suchtext
+ * wie gespeichert (neueste zuerst). Die Ähnlichkeit rechnet der Speicher
+ * (store.factSimilarities, Issue #742); nur wenn er das nicht kann, kommen
+ * wie zuvor die Vektoren aller Fakten (store.factVectors) und der Bot rechnet.
  * Mindestens zehn Fakten kommen immer hinein. Ohne Suchtext oder unter dem
  * Budget fragt nichts beim Embedding-Anbieter an.
  *
@@ -131,23 +133,36 @@ function cosine(a: number[], b: number[]): number {
 }
 
 /**
- * Nach Ähnlichkeit zum Suchvektor: Fakten mit Vektor gleicher Länge vorn,
- * ähnlichste zuerst; die übrigen danach in gespeicherter Reihenfolge.
+ * Nach Ähnlichkeit: Fakten mit einer Zahl vorn, ähnlichste zuerst; die
+ * übrigen danach in gespeicherter Reihenfolge. Gleichstand behält die
+ * gespeicherte Reihenfolge (neuere zuerst).
+ */
+export function orderBySimilarity(facts: MemoryItem[], similarityOf: (fact: MemoryItem) => number | null | undefined): MemoryItem[] {
+  const scored: { fact: MemoryItem; similarity: number }[] = [];
+  const unscored: MemoryItem[] = [];
+  for (const fact of facts) {
+    const similarity = similarityOf(fact);
+    if (typeof similarity === "number") scored.push({ fact, similarity });
+    else unscored.push(fact);
+  }
+  scored.sort((a, b) => b.similarity - a.similarity);
+  return scored.map(entry => entry.fact).concat(unscored);
+}
+
+/**
+ * Nach Ähnlichkeit zum Suchvektor, hier gerechnet: Fakten mit Vektor gleicher
+ * Länge vorn, ähnlichste zuerst; die übrigen danach in gespeicherter
+ * Reihenfolge.
  */
 export function orderByVector(
   facts: MemoryItem[],
   query: number[],
   vectorOf: (fact: MemoryItem) => number[] | null | undefined,
 ): MemoryItem[] {
-  const scored: { fact: MemoryItem; similarity: number }[] = [];
-  const unscored: MemoryItem[] = [];
-  for (const fact of facts) {
+  return orderBySimilarity(facts, fact => {
     const vector = vectorOf(fact);
-    if (vector && vector.length === query.length) scored.push({ fact, similarity: cosine(vector, query) });
-    else unscored.push(fact);
-  }
-  scored.sort((a, b) => b.similarity - a.similarity);
-  return scored.map(entry => entry.fact).concat(unscored);
+    return vector && vector.length === query.length ? cosine(vector, query) : null;
+  });
 }
 
 /** Fakten in Reihenfolge nehmen, bis das Budget erschöpft ist, aber mindestens GUARANTEED_FACTS */
@@ -224,7 +239,13 @@ export interface MemoryContextDeps {
   budget?: number;
 }
 
-/** Nach Bedeutung, wenn ein Suchvektor entsteht und der Store passende Vektoren hat, sonst nach Wörtern */
+/**
+ * Nach Bedeutung, wenn ein Suchvektor entsteht und der Store passende Vektoren
+ * hat, sonst nach Wörtern. Die Ähnlichkeit kommt fertig aus dem Store; kann er
+ * das nicht („fehlt“), rechnet der Bot wie vor #742 mit den Vektoren aller
+ * Fakten. Beide Wege ordnen gleich, bis auf die Rechengenauigkeit: Die
+ * Datenbank rechnet mit vier Byte je Zahl, der Bot mit acht.
+ */
 async function orderByRelevance(
   store: MemoryStore,
   facts: MemoryItem[],
@@ -232,8 +253,13 @@ async function orderByRelevance(
   embed: (text: string) => Promise<ConfiguredEmbedding | null>,
 ): Promise<MemoryItem[]> {
   const query = await embed(message.slice(0, EMBEDDING_TEXT_LIMIT));
-  const vectors = query ? await store.factVectors(query) : null;
-  return query && vectors ? orderByVector(facts, query.vector, fact => vectors.get(String(fact.id))) : orderByWords(facts, message);
+  if (!query) return orderByWords(facts, message);
+  const similarities = await store.factSimilarities(query);
+  if (similarities === "fehlt") {
+    const vectors = await store.factVectors(query);
+    return vectors ? orderByVector(facts, query.vector, fact => vectors.get(String(fact.id))) : orderByWords(facts, message);
+  }
+  return similarities ? orderBySimilarity(facts, fact => similarities.get(String(fact.id))) : orderByWords(facts, message);
 }
 
 /** Gedächtnis-Kontext aus dem Store, bei Suchtext über dem Budget nach Relevanz ausgewählt */

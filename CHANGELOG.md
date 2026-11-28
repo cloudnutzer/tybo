@@ -1,5 +1,338 @@
 # Changelog
 
+## Noch nicht veröffentlicht
+
+## 2.20.0: finding earlier help again, a tidier sidebar, a new mark
+
+Version 2.19.0 was never published on its own. This release contains it, so
+if you come from 2.18.0, the section 2.19.0 below is new for you as well.
+
+After the update: run `tybo setup datenbank` once before you restart the
+bot. It applies three new migrations: `20261119_message_identity.sql` (from
+2.19.0), `20261122_fact_similarities.sql` and
+`20261125_message_search_scope.sql`. With semantic search also run
+`tybo setup suche`, which ships the changed functions
+`store-telegram-message` and `search-memory`. The bot also runs without
+them: it tells you at every start that the first migration is missing,
+without the second it keeps loading the vectors of all facts, and without
+the third the search over your own chats (see below) stays within the
+current chat.
+
+- **Refuted help steps are written down:** when you tell tybo that a
+  suggested step did not work ("I don't have that", "can't find it"), the
+  prompt now asks the engine to record it as a knowledge entry in the same
+  answer: topic, device and version in the title, the steps that failed and
+  what you saw in the content. A later state or the final result replaces
+  the same entry. Before it suggests steps for a device, an app or a
+  setting, the engine looks up once whether an earlier state exists and
+  starts there instead of with a step you already ruled out. The rules reach
+  Claude Code, Codex, OpenCode and the engine `api` and take effect in a
+  fresh session, for example after `/new`. They are prompt rules, not a
+  guarantee, and the fallback models still cannot store anything.
+- **Reviews for sessions that went quiet:** with `SESSION_MODE=resume` tybo
+  looks back at a finished session and suggests what to keep. That used to
+  happen only when you wrote in the same topic again. Now the bot checks at
+  its start and once per hour, between 8:00 and 22:00 in your time zone
+  (`USER_TIMEZONE`, otherwise UTC), for sessions that have been quiet for
+  longer than the idle limit (18 hours by default) and at most seven days,
+  up to three per run. A session in which you refuted a help step is
+  reviewed from two stored turns instead of six. A help conversation
+  without a solution can also end in a knowledge suggestion: what was tried
+  and what came out on your device with that version. Suggestions still
+  arrive with buttons. `SESSION_IDLE_DISTILL=false` in the `.env` turns the
+  hourly run off; the review at `/new` or at a later message stays. After a
+  review the conversation has no active session left for `/routine`.
+- **Knowledge base in a running conversation:** follow-up messages now also
+  get up to two matching entries from the knowledge base that this session
+  has not seen yet. They have their own similarity threshold of 0.5 and no
+  keyword fallback; new sessions and lookups stay at 0.7. Entries from the
+  first prompt count as seen. Without text of your own or when the search
+  fails, the section is left out and the answer carries on. No migration
+  needed.
+- **Earlier messages from your own chats (optional):** with
+  `MEMORY_SEARCH_SCOPE=own` in the `.env` the message search for the prompt
+  also covers the direct chat, the groups from `config/topics.json` and your
+  web conversations, and names where a hit comes from. Without a value and
+  with `chat` everything stays as before. The switch is off for a reason: in
+  our measurement around 60 % of the additional hits did not fit the
+  question, a single semantic hit from another chat prevents the keyword
+  fallback, and in a group with other members an answer can mention content
+  from your direct chat. With an old function or database tybo falls back to
+  the single chat and says so once in the log. Thresholds and the maximum of
+  five hits are unchanged. Details in `docs/einrichtung.md`.
+- **Search with attachments:** for a message with a photo, a document or a
+  video the generated preamble with the file path used to go into the search
+  query and crowded out your own words. tybo now searches with your text
+  only, written or transcribed. An attachment without text no longer
+  triggers a message search; facts, goals and the priority categories of the
+  knowledge base stay in the prompt.
+- **Lookups ordered by similarity:** `history_search` and
+  `bun run nachschlagen` now order message hits across all searched chats by
+  similarity, newest first on a tie; keyword hits follow. At most three
+  messages per conversation and day come first, so that one long
+  conversation does not fill the list.
+- **Less data from Supabase at the start of a session:** when not all facts
+  fit into the prompt, tybo ranks them by similarity to your message. For
+  that the bot used to fetch the search vectors of all facts, around 19 KB
+  per fact, and did the math itself; with around 950 facts that was 7.6 MB
+  compressed per new session and the largest remaining item in the egress
+  (the amount of data Supabase sends back). Now the database does the math
+  (new function `embedding_fact_similarities`) and returns only an ID and
+  one number per fact. The selection stays the same with one known
+  exception: the database calculates with four bytes per number, the bot
+  used eight. If two facts differ only from about the seventh digit on, the
+  other one may make it into the prompt at the edge of the budget.
+
+- **A tidier sidebar:** in the WebUI the search and the pen for a new
+  conversation now sit side by side at the top, and a single row of icons at
+  the bottom leads to "Offene Fäden", "Jobs", "Sprachagenten" and
+  "Einstellungen". Small counters show open threads and jobs that wait or
+  run; the open view is highlighted.
+- **Tab "Gerät" in the settings:** "Darstellung" switches between "System",
+  "Hell" and "Dunkel". The choice takes effect at once, survives a reload
+  and applies to this browser only, including the sign-in page. "Abmelden"
+  ends the session of this browser only; signing out other devices stays
+  under "Status".
+- **Message field on the iPhone Duo after folding:** if you folded the phone
+  with the keyboard open, the field stayed too low and could not be
+  scrolled, jumped up with a gap above the keyboard or grew under the
+  keyboard with a long text. The WebUI now measures the input again at every
+  change of the visible area, once more in the next frame after a resize and
+  after 300 ms. The field grows to at most 40 % of the visible area (still
+  at most 8 lines, at least 2) and scrolls within itself after that; the
+  cursor at the end of the text stays visible.
+- **New mark "Prompt-t":** the tab icon, the app icons and the icon for the
+  home screen now show an orange tile with a prompt sign `>` in cream and a
+  small t in near-black: tybo also lives in the terminal. The former mark
+  (a ring with an orange dot) is gone. If you installed the WebUI as an app,
+  you may see the new icon only after adding it to the home screen again,
+  depending on your system. The colours of the interface do not change.
+
+## 2.19.0: recurring reminders, control over your data, documents in the browser
+
+After the update: run `tybo setup datenbank` once before you restart the bot
+(new migration `db/migrations/20261119_message_identity.sql`), and with
+semantic search also `tybo setup suche`, which ships the changed functions
+`store-telegram-message` and `search-memory`. The bot also runs without the
+migration and tells you at every start that it is missing.
+
+- **Recurring reminders:** "remind me every Monday at 8" now creates a
+  series instead of a single reminder. Supported are daily, weekdays (Monday
+  to Friday), weekly and every n hours. Suggestions and the approval question
+  show the repetition. A reminder that could not be read or stored no longer
+  vanishes silently: tybo says so in the conversation.
+- **Reminders survive a lost connection:** if tybo cannot reach Telegram
+  when a reminder is due, the reminder stays open and tybo tries again every
+  five minutes; it then arrives marked as late. If it is unclear whether a
+  reminder arrived, tybo does not send it twice but follows up once without
+  buttons. `/erinnerungen` and the WebUI (settings, "Erinnerungen") list such
+  cases under "Unbestätigte Zustellungen", at most five from the last seven
+  days.
+
+- **Deleting, with a clear answer to what stays:** the question before
+  deleting a conversation or topic in the WebUI now says what remains. With
+  Supabase, "Löschen" keeps the message history in the database, and the new
+  button "Samt Verlauf im Gedächtnis löschen" also removes the messages of
+  that conversation including their search vectors. The new command
+  `/wissen` lists the active knowledge entries, and `/wissen loeschen
+  <Kennung>` deletes one after a question with buttons (Supabase only). In
+  the terminal `tybo daten loeschen` empties messages, facts and goals,
+  knowledge and stored images in Supabase; it shows the row counts first and
+  deletes only after you type `DATEN LOESCHEN`.
+- **Retention:** you can limit how long tybo keeps the conversation
+  history. In the WebUI under settings, "Routinen", section "Aufbewahrung",
+  "Verlauf behalten" offers unlimited (the default), 12 months and 90 days;
+  the key is `retention.history` in `config/settings.json` (`unlimited`,
+  `365d`, `90d`). A limit deletes older stored messages, finished reminders
+  without repetition and uploads; facts and goals stay. Only the optional maintenance
+  service applies it (`tybo dienste wartung`, Sundays 03:15), and
+  `tybo wartung --dry-run` shows beforehand what would go.
+- **Fixed 90 days for sent files and finished jobs:** maintenance now
+  removes files tybo sent you and the folders of finished jobs after 90
+  days, whatever the setting, from its first run after the update. A removed
+  file shows as "Datei abgelaufen" in the WebUI. The nightly check has a new
+  line "Datenablagen" and warns from 2 GB.
+- **Backup for Supabase in the cloud:** `tybo datenbank sichern` used to
+  work only for the Supabase on this machine. It now also exports a cloud
+  project or your own server: 14 tables without the search vectors, the
+  images and a selection of local files, never the `.env`. An interrupted
+  export continues with `--fortsetzen <folder>`, `--ziel <folder>` picks
+  another place for one run. `config/sicherung.json` (template
+  `config/sicherung.example.json`) sets target and retention; without it
+  backups go to `data/backups`, complete ones are kept 14 days and
+  incomplete ones 7. `tybo dienste datenbank-sicherung` sets up a weekly
+  backup on Saturdays at 04:15, only when you name it.
+- **Sign out all devices:** the "Status" tab of the settings has a new
+  section "Angemeldete Geräte" with the button "Alle Geräte abmelden". After
+  a confirmation every other browser loses access at once; "Angemeldet
+  bleiben" keeps this device signed in. In the terminal `tybo web abmelden`
+  does the same. A changed `WEB_PASSWORD` now invalidates all earlier
+  browser sessions at the next start of the WebUI. Sessions that exist at
+  the update stay valid.
+
+- **Memory gate for the whole conversation:** once a conversation has seen
+  outside content (a web page, a mail, a photo, an upload), every later
+  memory tag in it becomes a suggestion with buttons instead of being saved
+  directly, also in follow-up answers without tools, after an engine switch
+  and for fallback models. `/new` starts a conversation without the mark;
+  the suggestion says so.
+- **Receipts:** when tybo saves something directly, a short receipt follows
+  the answer, for example "Gemerkt: …", "Ziel angelegt: …" or "Erinnerung
+  angelegt: …".
+- **Tags in examples stay examples:** when an answer explained a memory tag
+  such as `[REMEMBER: …]` or an `[INVOKE:…]`, the example could be carried
+  out and then vanished from the text. Tags inside code, quotes, table cells
+  and quotation marks now have no effect and stay visible. A tag in running
+  text works as before, also when its content is a table.
+- **`/forget`, `/done` and `/cancel` ask before they guess:** these commands
+  used to change the first entry that contained your text. Now a single hit
+  is changed right away, and with several hits tybo asks with buttons
+  (numbers in the terminal), up to ten entries plus "Keins davon". The
+  confirmation names the entry, with secrets masked. The search text needs
+  at least three characters.
+- **Search finds older messages again:** the message search in the prompt
+  used to spend its places on the question you had just asked and on the
+  latest history. These rows are now excluded, so up to five hits come from
+  older conversation. Without semantic search, or when it has no hit left,
+  tybo searches by keywords.
+- **Follow-up questions without session mode:** without `SESSION_MODE=resume`
+  tybo cut every earlier answer in the prompt after 800 characters. The
+  latest answer now stays complete, older answers keep up to 6,000
+  characters, and the history is capped at 24,000 characters. The message
+  you just sent no longer appears twice in the prompt.
+- **Continuous conversations in setup:** `tybo setup modelle` now asks
+  "Fortlaufende Gespräche je Topic?" with yes as the suggestion and writes
+  `SESSION_MODE=resume` or `SESSION_MODE=off` to the `.env`; the choice takes
+  effect after a restart of the bot. An existing installation without the
+  value stays off until you run the step and save. `tybo pruefen` shows the
+  state in a new line "Session-Modus".
+
+- **Database outages:** when Supabase is down or a call hangs, the chat
+  keeps working. Messages are kept in a local queue
+  (`data/message-retry.sqlite`) and written to the database once it is back;
+  tybo tells you when the outage begins and when it is over. New facts,
+  goals and reminders are not saved during the outage. Database calls give
+  up after 10 seconds (`TYBO_SUPABASE_TIMEOUT_MS`); the queue holds up to
+  500 messages and 20 MiB (`TYBO_MESSAGE_QUEUE_MAX`,
+  `TYBO_MESSAGE_QUEUE_BYTES`).
+- **Less data from Supabase:** facts and goals used to come from the
+  database with all columns, including the vector of the semantic search
+  (around 19 KB per fact), and every prompt loads them. tybo now names the
+  columns it needs, also for the latest messages in the prompt and for the
+  text search in messages. The "Jobs" view of the WebUI gets the title of a
+  conversation without a database query.
+- **From local files to Supabase:** if you started without a database and
+  switch later, the bot carries your local facts, open goals and waiting
+  reminders over to Supabase at its next start and sends one message with
+  the numbers. Facts that look like secrets are not transferred. The local
+  files stay as a copy, and `tybo pruefen` shows what is still outstanding
+  ("Lokale Ablage").
+- **Supabase with your own credentials:** the connection test of
+  `tybo setup datenbank` with your own credentials now checks the schema
+  before it writes anything, and names the first missing migration. A paused
+  cloud project is reported as paused, with the way to resume it in the
+  Supabase dashboard, also in `tybo pruefen`.
+
+- **Office, CSV and text files in the browser:** the paperclip, drag and
+  drop, paste and the Android share target now also take DOCX, XLSX, PPTX,
+  CSV and TXT, up to 20 MB each. Macros, encrypted archives and UTF-16 text
+  are refused. Documents appear in the history with name and download,
+  without a preview. The engine gets the path of the unchanged file, as with
+  Telegram; whether it can read the format depends on its tools, and the
+  fallback models cannot read Office files.
+- **Web conversations catch up:** `/goal` now works in every web
+  conversation, not only in the direct chat and in Telegram topics. Web
+  conversations show the time of the last activity in the sidebar, move up
+  on a new answer and get a dot for new messages. Texts no longer promise
+  Telegram where it is not set up.
+- **Briefing and check-in times in the browser:** settings, "Routinen", new
+  section "Briefing und Check-in" with the time windows for the morning
+  briefing and the check-ins and a quiet time for both. The same values live
+  under `proactive` in `config/settings.json`; the defaults are unchanged.
+  After a changed start time the form names the command to run
+  (`tybo dienste morning-briefing` or `tybo dienste smart-checkin`).
+- **More room on the phone:** as soon as the message field contains text,
+  the microphone and the buttons for talking and calling make way; the
+  paperclip and send stay. A short conversation title in the header is no
+  longer cut off.
+- **Telegram command menu, `/start`, addressed commands:** typing `/` in
+  Telegram now shows a menu of commands; the bot registers it at its next
+  start. `/start` greets you and names `/help`, `/new` and `/stop`. Commands
+  with the bot name attached work (`/stop@your_bot`), commands addressed to
+  other bots are ignored. A mistyped command gets "Meintest du /help?"
+  instead of going to the model.
+
+- **Kimi K3 as first fallback stage, now visible and switchable:** the
+  fallback models have long started with Kimi K3 over OpenRouter, but
+  nothing said so. The WebUI shows it under settings, "Modelle", section
+  "Fallback" as "Kimi K3 als erste Ersatzstufe" with "Standard", "An" and
+  "Aus", and `tybo setup modelle` asks once an OpenRouter key is entered.
+  The choice is stored as `fallback.k3` in `config/settings.json` and wins
+  over `FALLBACK_K3` in `.env`. Nothing changes by itself.
+- **When the engine fails:** if Claude Code is not signed in, the API key
+  for `CLAUDE_AUTH=apiKey` is missing or the usage limit is reached, tybo
+  says so in the conversation with the next step. A fallback model now knows
+  the role of the agent you are talking to and that it cannot remember
+  anything or set a reminder; if you ask for either, tybo adds "Hinweis: Das
+  Ersatzmodell hat nichts gespeichert.". The remaining English error
+  messages are German and name a next step.
+- **Engine `api`:** the direct Anthropic API now caches the stable part of
+  the prompt and the conversation so far, and says so when an answer was cut
+  off at the output limit.
+- **Costs explained correctly:** with a subscription login Claude Code
+  counts against the limits of your plan, not against a dollar credit per
+  month. `/credit`, `/plan`, the docs and `.env.example` no longer claim plan
+  amounts; the real limit windows are in `/motor` and under settings,
+  "Status".
+
+- **"Heimnetz" on a machine with a public address:** `tybo setup webui`
+  checks the network addresses before it binds the WebUI to all interfaces.
+  If one of them is public, it warns that the WebUI may be reachable from
+  the internet without HTTPS and saves only after an explicit confirmation.
+  `tybo pruefen` shows a warning line "Direktzugang" for an existing
+  installation with this combination; the exit code stays 0. An own reverse
+  proxy in front of the WebUI is documented as not supported.
+- **Permissions of the engines in `tybo pruefen`:** a new section "Rechte"
+  lists the default engine, the backup stages, engines per agent and the
+  permission level of Codex and OpenCode. Codex on `full` (no sandbox) and
+  OpenCode on `auto` show a warning once that engine is in use; the exit
+  code stays 0.
+- **Installer:** on a Mac it checks Git before it downloads Bun, and on a
+  new installation it checks the Claude CLI before setup and says how to
+  install and sign in. On a machine with a screen it offers the setup in the
+  browser. If `claude` lies in `~/.local/bin` but not in the PATH,
+  `tybo setup voraussetzungen` offers to save the path as `CLAUDE_PATH`.
+- **Your own MCP file no longer blocks updates:** `config/mcp-servers.json`
+  is now optional, ignored by Git and no longer shipped. Without the file
+  Codex and the fallback models use a built-in `firecrawl` entry with the
+  same content as before; a file of your own replaces that default
+  completely. If you had edited the shipped file and update with
+  `git pull --ff-only`, move it out first, run
+  `git restore -- config/mcp-servers.json`, pull, and copy it back; the
+  installer keeps your version by itself.
+- **Autostart on the Mac, said honestly:** the launchd service belongs to
+  your user account and starts only after you log in, not with the computer.
+  Setup, `tybo pruefen` and the docs now say so.
+- **Documentation:** new pages and sections on data and services (which
+  provider gets what, and how to turn it off), a lost phone or access in
+  foreign hands, your own agents without code, MCP servers for Claude Code,
+  a routine example with a message and weekday schedules, and the terminal
+  before the installation. `SECURITY.md` describes the private reporting
+  path, `CONTRIBUTING.md` how a contribution reaches the repository.
+- **Deploy on a server:** `deploy.sh` now runs the type check and a smoke
+  test (`bun run test:rauch`) instead of the full test suite. For
+  contributors `bun run check:schnell` runs the type check and only the
+  tests affected by a change; `bun run check` now also runs a linter.
+
+### Removed
+
+- The WhatsApp gateway and the guest assistant are no longer part of tybo:
+  the gateway and its channel code, the package script `whatsapp`, the
+  WhatsApp section of `.env.example` and the two Twilio rows of the key
+  catalog are gone. A gateway that runs as a service stops working after the
+  update. Phone calls through ElevenLabs with a Twilio number are not
+  affected.
+
 ## 2.18.0: a second engine when the limit is full, jobs that come back to you
 
 - **Backup stages:** when the limit of your subscription was full, a

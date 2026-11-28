@@ -1,5 +1,5 @@
 /**
- * Schritt „autostart“: der Bot startet mit dem Rechner und nach Abstürzen.
+ * Schritt „autostart“: der Bot läuft als Dienst und startet nach Abstürzen.
  * macOS über launchd; Linux mit systemd standardmäßig über einen
  * systemd-Benutzerdienst (Issue #207, setup/configure-systemd.ts), PM2 bleibt
  * wählbar; sonst über PM2. Nutzt die Funktionen aus src/setup/services/launchd.ts,
@@ -250,6 +250,7 @@ async function pm2State(ctx: SetupContext, service: Service = AUTOSTART_SERVICE)
 }
 
 const ALREADY: ApplyResult = { ok: true, message: "Autostart ist schon eingerichtet, nichts geändert.", changed: [] };
+const LAUNCHD_DONE = `Autostart eingerichtet: ${BRAND.name} läuft jetzt und startet, sobald du an diesem Mac angemeldet bist.`;
 
 async function applyLaunchd(ctx: SetupContext): Promise<ApplyResult> {
   const path = plistPath(ctx);
@@ -264,7 +265,7 @@ async function applyLaunchd(ctx: SetupContext): Promise<ApplyResult> {
     if (load.code !== 0) {
       return { ok: false, message: "Autostart ließ sich nicht einrichten: launchctl konnte den Dienst nicht laden. Die Dienstdatei liegt unverändert da.", changed: [] };
     }
-    return { ok: true, message: `Autostart eingerichtet: ${BRAND.name} läuft jetzt und startet mit dem Rechner.`, changed: [path] };
+    return { ok: true, message: LAUNCHD_DONE, changed: [path] };
   }
 
   // „missing“: Plist schreiben und laden
@@ -282,7 +283,7 @@ async function applyLaunchd(ctx: SetupContext): Promise<ApplyResult> {
     };
   }
   if (!outcome.ok) return { ok: false, message: `Autostart ließ sich nicht einrichten: ${launchdReason(outcome)}`, changed: touched() };
-  return { ok: true, message: `Autostart eingerichtet: ${BRAND.name} läuft jetzt und startet mit dem Rechner.`, changed: touched() };
+  return { ok: true, message: LAUNCHD_DONE, changed: touched() };
 }
 
 const PM2_SAVE_FAILED = `aber „pm2 save“ ist gescheitert: nach einem Neustart des Rechners fehlt der Dienst. Einmal „pm2 save“ ausführen, dann „pm2 startup“.`;
@@ -649,7 +650,11 @@ async function supabaseItem(ctx: SetupContext): Promise<StatusItem & { state: "e
 async function botStatus(ctx: SetupContext): Promise<StepStatus> {
   if (ctx.platform === "darwin") {
     const state = await launchdState(ctx);
-    if (state === "loaded") return { state: "erledigt", detail: "launchd-Dienst ist eingerichtet und geladen.", fields: [] };
+    if (state === "loaded") return {
+      state: "erledigt",
+      detail: `launchd-Dienst ist eingerichtet und geladen. Hinweis: Nach einem Mac-Neustart startet ${BRAND.name} erst mit deiner Anmeldung am Bildschirm oder per Bildschirmfreigabe.`,
+      fields: [],
+    };
     if (state === "missing") return { state: "fehlt", detail: "Noch kein Autostart über launchd.", fields: [] };
     return {
       state: "teilweise",
@@ -713,7 +718,7 @@ async function botStatus(ctx: SetupContext): Promise<StepStatus> {
 export const autostartStep: SetupStep = {
   id: "autostart",
   title: "Autostart",
-  description: `${BRAND.name} startet mit dem Rechner und nach Abstürzen von selbst.`,
+  description: `${BRAND.name} läuft als Dienst und startet nach Abstürzen von selbst.`,
   optional: false,
   fields: [],
 

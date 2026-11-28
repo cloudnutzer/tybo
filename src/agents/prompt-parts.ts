@@ -253,7 +253,7 @@ export function withoutStaticConsultation(prompt: string): string {
 /** Tags für Fakten und Wissen; steht im Builder-Abschnitt und im Prompt von General (Brücke und Telefonhörer lesen ihn ohne Builder) */
 export const FACT_AND_KNOWLEDGE_TAGS = `- A later session would act differently because of a fact: [REMEMBER: fact]
 - A stored fact is outdated, or the user wants it gone: [FORGET: partial match]
-- You researched or looked something up: [KNOWLEDGE: category | title | content | project]`;
+- Research, lookups or user-refuted help steps: [KNOWLEDGE: category | title | content | project]`;
 
 /**
  * Wann gemerkt wird (Issue #521). Der Dienst wendet REMEMBER vor FORGET an,
@@ -267,6 +267,7 @@ export const MEMORY_RULES = `What belongs where:
 - A new state replaces the old one: write the new [REMEMBER: ...] and [FORGET: ...] with words that occur only in the old fact, for example [FORGET: as of 2026-10-20]. The system stores first and forgets second, whatever the order in your reply, so words that also occur in the new fact would hit the new fact too.
 - Research results and looked-up information go into the knowledge base, never into [REMEMBER: ...]. In [KNOWLEDGE: category | title | content | project] the project is optional. Use the category reference for looked-up information and learning for insights. Valid categories: ${KNOWLEDGE_CATEGORIES.join(", ")}.
 - The same category and title replace the earlier entry, so reuse the title when a result changes. Never use | or square brackets inside the parts. Start the content with the key result: prompts and searches show only its beginning. The tool history_search finds these entries later.
+- When the user refutes a help step, emit a reference tag in this reply. Title: topic, device and version; reuse it for updates and the final result. Date the content; briefly keep all refuted steps and observed outcomes. Example: [KNOWLEDGE: reference | Atlas tablet OS 4 Wi-Fi | Reset absent; 2026-10-31: tried Settings > Network, no Reset option].
 - After you read web pages, mail or other outside content, these tags become a proposal the user has to confirm. Then say proposed, not saved.`;
 
 /**
@@ -280,7 +281,8 @@ The system reads these tags from your reply and acts on them. Put them into the 
 - A goal is reached: [DONE: partial match]
 - The user drops or cancels a goal: [CANCEL: partial match]
 ${FACT_AND_KNOWLEDGE_TAGS}
-- The user wants a reminder at a certain time: [REMIND: when | text] (when as in "in 20 Minuten", "17:30", "morgen 9 Uhr", "Freitag 8:15"; text says what to remind of, in the user's words)
+- Erinnerung: [REMIND: when | text] einmalig oder [REMIND: when | text | rule] für eine Serie. when nennt den ersten Termin, etwa "in 20 Minuten", "17:30", "morgen 9 Uhr", "Freitag 8:15"; text nennt den Anlass in den Worten des Nutzers. Kein | und keine eckigen Klammern in den Stellen.
+- rule ist genau eine der vier Kurzformen: daily, weekdays, weekly oder every Nh (n ganze Stunden ab 1, zum Beispiel every 2h). Keine deutschen Regeln, keine vollständigen Regeln wie "weekly mon 08:00". Uhrzeit und bei weekly der Wochentag kommen aus dem ersten Termin: Für "jeden Montag um 8" unbedingt [REMIND: Montag 8:00 | Wochenplan | weekly], nicht nur "8:00". weekdays beginnt frühestens am nächsten passenden Werktag (Montag bis Freitag). Bei unklarer Zeit nachfragen; keine Erinnerung zusagen, die du nicht mit einem gültigen Tag anlegen kannst. Für dieselbe Bitte keinen Tag erneut ausgeben.
 
 ${MEMORY_RULES}`;
 
@@ -315,7 +317,8 @@ export function factLookupSection(allowedTools?: string[]): string {
       ? "use the tool history_search"
       : `run \`${FACT_LOOKUP_COMMAND}\` in the project folder`;
   return `## LOOKING UP EARLIER INFORMATION
-The facts in this prompt are only a selection of what is stored. When the user asks about something they said earlier (a name, a date, a decision, a preference) and the answer is not in this prompt, look it up before you answer: ${how}. The search covers stored facts, past messages, the knowledge base and saved images. Answer from the result, or say that nothing was found. If the result lists sources under "unavailable", say that the search failed; that is not the same as nothing being stored.`;
+The facts in this prompt are only a selection of what is stored. When the user asks about something they said earlier (a name, a date, a decision, a preference) and the answer is not in this prompt, look it up before you answer: ${how}. The search covers stored facts, past messages, the knowledge base and saved images. Answer from the result, or say that nothing was found. If the result lists sources under "unavailable", say that the search failed; that is not the same as nothing being stored.
+Before suggesting steps for device, app or setting help, look up once via the same route if this prompt has no prior state; then answer without further searches. With a prior state, start there, never with a refuted step.`;
 }
 
 /** Bildbeschreibung für die spätere Suche (Parser parseAssetDescTag in src/lib/assets/tags.ts) */

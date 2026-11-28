@@ -1,7 +1,9 @@
 /**
  * Wartung als Routine (Issue #485): räumt sichere Posten auf (Test-
  * Simulatoren, nicht verfügbare Simulatoren, Caches aus einer Positivliste,
- * eigene Logs), meldet das Ergebnis und hält es in data/wartung.json fest.
+ * eigene Logs), Outbox und beendete Jobs nach 90 Tagen, Verlauf und Uploads
+ * nur nach ausdrücklicher Einstellung. Meldet einmal und hält das Ergebnis
+ * in data/wartung.json fest. Nie im Bot-Prozess ausführen (inDir).
  * Ablauf und Regeln: src/lib/maintenance/run.ts, Posten:
  * src/lib/maintenance/items.ts.
  *
@@ -40,6 +42,7 @@ export function realMaintenanceDeps(root: string, home = homedir(), env: Record<
     platform: process.platform,
     home,
     root,
+    env,
     now: () => Date.now(),
     run: cmd => run(cmd),
     services: realServiceDeps(root, env),

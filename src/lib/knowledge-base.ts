@@ -8,10 +8,12 @@
  * Datenbank ist der Kontext leer und Schreiben scheitert mit einem klaren
  * Satz statt still.
  *
- * Kontext für den Prompt: ein Aufruf des Stores (knowledge_context) bringt
+ * Frischer Kontext: ein Aufruf des Stores (knowledge_context) bringt
  * die neuesten Einträge der Vorrang-Kategorien und die Treffer zur Nachricht,
  * nach Bedeutung, sonst nach Text. Die Suchwörter zerlegt knowledgeTerms
  * Unicode-fest („Größe“ bleibt „Größe“).
+ * Folgenachrichten holen nur Bedeutungstreffer bei eigener Schwelle 0,5,
+ * mit IDs für die Merkliste. Frischer Kontext und Nachschlagen bleiben bei 0,7.
  */
 import { embedWithConfig, type ConfiguredEmbedding } from "./embedding";
 import { getStore, storeOr } from "./store";
@@ -29,6 +31,8 @@ export const CONTEXT_TERMS = { max: 3, minLength: 4 };
 /** Texttreffer je Suchwort bzw. Treffer nach Bedeutung insgesamt */
 export const CONTEXT_PER_TERM = 3;
 export const CONTEXT_MATCHES = 5;
+/** Eigene Schwelle nur für Folgenachrichten (Entscheidung 0031). */
+export const FOLLOW_UP_KNOWLEDGE_THRESHOLD = 0.5;
 /** Obergrenze des Abschnitts: Vorrang plus die größere der beiden Trefferarten */
 export const CONTEXT_MAX_ENTRIES = CONTEXT_PER_CATEGORY * 3 + Math.max(CONTEXT_MATCHES, CONTEXT_PER_TERM * CONTEXT_TERMS.max);
 /** So viel vom Inhalt eines Eintrags steht im Prompt */
@@ -55,12 +59,23 @@ export interface KnowledgeContextDeps {
   strict?: boolean;
 }
 
+/** Kontext samt Kennungen der tatsächlich gezeigten Einträge. */
+export interface KnowledgeSelection {
+  context: string;
+  knowledgeIds: string[];
+}
+
 /**
  * Abschnitt „Knowledge Base“ für den Prompt; leer ohne Datenbank, ohne
  * Einträge oder, außer mit strict, bei einem Fehler.
  */
 export async function getKnowledgeContext(userMessage?: string, deps: KnowledgeContextDeps = {}): Promise<string> {
-  if (getStore().backend !== "supabase") return "";
+  return (await getKnowledgeSelection(userMessage, deps)).context;
+}
+
+/** Dieselbe Auswahl wie getKnowledgeContext, mit IDs für die Session-Merkliste. */
+export async function getKnowledgeSelection(userMessage?: string, deps: KnowledgeContextDeps = {}): Promise<KnowledgeSelection> {
+  if (getStore().backend !== "supabase") return { context: "", knowledgeIds: [] };
   const message = userMessage?.trim() ?? "";
   const embed = deps.embed ?? (text => embedWithConfig(text));
   const lookup = async (): Promise<KnowledgeHit[]> => {
@@ -79,6 +94,31 @@ export async function getKnowledgeContext(userMessage?: string, deps: KnowledgeC
     if (deps.strict) throw err;
     return [];
   });
-  const lines = hits.slice(0, CONTEXT_MAX_ENTRIES).map(knowledgeLine);
-  return lines.length > 0 ? `**Knowledge Base:**\n${lines.join("\n")}` : "";
+  const selected = hits.slice(0, CONTEXT_MAX_ENTRIES);
+  const lines = selected.map(knowledgeLine);
+  return {
+    context: lines.length > 0 ? `**Knowledge Base:**\n${lines.join("\n")}` : "",
+    knowledgeIds: selected.flatMap(entry => entry.id ? [entry.id] : []),
+  };
+}
+
+/**
+ * Folgenachrichten: nur Bedeutungstreffer mit ID, ohne Vorrang oder Textrückfall.
+ * Fünf Kandidaten lassen nach dem Ausschluss gezeigter IDs Platz für neue Treffer.
+ * Ohne Suchtext oder Suchvektor entfällt auch der Datenbankaufruf.
+ */
+export async function getFollowUpKnowledge(userMessage: string, deps: Pick<KnowledgeContextDeps, "embed"> = {}): Promise<KnowledgeHit[]> {
+  const message = userMessage.trim();
+  if (!message || getStore().backend !== "supabase") return [];
+  try {
+    const embedding = await (deps.embed ?? embedWithConfig)(message.slice(0, EMBEDDING_TEXT_LIMIT));
+    if (!embedding) return [];
+    const hits = await getStore().knowledge.context({
+      terms: [], embedding, perCategory: 0, perTerm: 0, matches: CONTEXT_MATCHES,
+      matchThreshold: FOLLOW_UP_KNOWLEDGE_THRESHOLD,
+    });
+    return hits.filter(entry => entry.id && entry.match === "semantic");
+  } catch {
+    return [];
+  }
 }

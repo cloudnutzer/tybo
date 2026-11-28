@@ -1,5 +1,5 @@
 /**
- * Schritt „modelle“: Motor, Standardmodell, Standard-Effort und Fallback-Kette.
+ * Schritt „modelle“: Motor, Standardmodell, Standard-Effort, Fallback und Sessions.
  *
  * Motor (Issue #566): engine.default in config/settings.json, wie die
  * Einstellungsseite; die Datei hat Vorrang vor TYBO_ENGINE in .env. Ist
@@ -11,17 +11,18 @@
  * Geschrieben wird config/settings.json (Schema aus src/lib/settings.ts),
  * weil die Laufzeit dort zuerst nachsieht: für Agenten-Modelle gibt es keine
  * Stufe in .env, und gespeicherte Fallback-Werte übersteuern .env. Vorhandene
- * Einstellungen (Agenten, Aux-Modelle) bleiben unberührt. Nur der
- * OpenRouter-Schlüssel landet in .env. Modell-Strings im Code ändert der
- * Schritt nicht; leere Felder heißen „Standard aus dem Code behalten“.
+ * Einstellungen (Agenten, Aux-Modelle) bleiben unberührt.
+ * OpenRouter-Schlüssel und Session-Modus landen in .env. Modell-Strings im
+ * Code ändert der Schritt nicht; leere Modellfelder behalten den Standard.
  * Scheitert danach die .env, nennt die Meldung die schon gespeicherte
  * settings.json.
  */
 
 import { readFile } from "node:fs/promises";
 import { atomicWriteFile } from "../../lib/atomic-file";
+import { resolveSessionMode } from "../../lib/session-mode";
 import { EFFORT_LEVELS, settingsSchema, type EffortLevel, type Settings } from "../../lib/settings";
-import type { SetupContext } from "../context";
+import { readSetupEnv, type SetupContext } from "../context";
 import {
   enteredValues,
   fieldStates,
@@ -65,14 +66,22 @@ export const MODEL_FIELDS: SetupField[] = [
     name: "OPENROUTER_API_KEY",
     label: "OpenRouter-Schlüssel (optional)",
     kind: "secret",
-    help: "Cloud-Fallback, wenn Claude nicht antwortet.",
+    help: "Cloud-Ersatzmodelle bei Ausfall des Motors. Erste Stufe ist standardmäßig Kimi K3 (moonshotai/kimi-k3), bevorzugt über Fireworks. OpenRouter darf vom Unteranbieter abweichen. Abschaltbar hier oder unter Einstellungen, Modelle, Fallback.",
     link: "https://openrouter.ai/keys",
+  },
+  {
+    name: "FALLBACK_K3",
+    label: "Kimi K3 als erste Ersatzstufe nutzen?",
+    kind: "yesno",
+    default: "true",
+    visible: values => !!values.OPENROUTER_API_KEY,
+    help: "Standard an. Nur mit OpenRouter-Schlüssel und ohne „Nur offline“ gehen Nachricht, Gedächtnis und Verlauf an diese Stufe. Nein schaltet nur die erste Ersatzstufe ab. Die Wahl wird in config/settings.json gespeichert und geht FALLBACK_K3 in .env vor.",
   },
   {
     name: "OPENROUTER_MODEL",
     label: "OpenRouter-Modell (optional)",
     kind: "text",
-    help: "Modell für den Cloud-Fallback, etwa anbieter/modell.",
+    help: "Dritte Ersatzstufe nach Kimi K3 und Claude-CLI, etwa anbieter/modell.",
     link: "https://openrouter.ai/models",
     validate: modelRule("OpenRouter-Modell"),
   },
@@ -88,7 +97,14 @@ export const MODEL_FIELDS: SetupField[] = [
     name: "FALLBACK_OFFLINE_ONLY",
     label: "Nur lokal zurückfallen",
     kind: "yesno",
-    help: "Ja: OpenRouter nie nutzen, nur Ollama.",
+    help: "Ja: Kimi K3, Claude-CLI und OpenRouter-Modell überspringen, nur Ollama.",
+  },
+  {
+    name: "SESSION_MODE",
+    label: "Fortlaufende Gespräche je Topic?",
+    kind: "yesno",
+    default: "true",
+    help: "Ja: Der gewählte Motor (Claude Code, Codex, OpenCode oder API) führt das Gespräch fort. Folgenachrichten schicken nur einen schlanken Prompt, /new beginnt neu. Nein: Session-Modus aus. Gilt nach einem Neustart des Bots.",
   },
 ];
 
@@ -112,6 +128,9 @@ async function readSettings(path: string): Promise<ReadSettings> {
 
 async function existingValues(ctx: SetupContext): Promise<{ values: SetupValues; settings: ReadSettings }> {
   const env = await envValues(ctx, ["OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OLLAMA_MODEL", "FALLBACK_OFFLINE_ONLY", "TYBO_ENGINE"]);
+  // Auch ein unbekannter Wert bleibt eine vorhandene Wahl (aus), kein Vorschlag Ja.
+  const rawEnv = await readSetupEnv(ctx);
+  const sessionMode = rawEnv.SESSION_MODE;
   const settings = await readSettings(ctx.settingsPath);
   const s = settings.ok ? settings.settings : {};
   const values: SetupValues = {};
@@ -125,10 +144,12 @@ async function existingValues(ctx: SetupContext): Promise<{ values: SetupValues;
   put("DEFAULT_EFFORT", s.defaults?.effort);
   put("OPENROUTER_API_KEY", env.OPENROUTER_API_KEY);
   // Wie fallback/chain.ts: Einstellungsdatei vor .env
+  put("FALLBACK_K3", s.fallback?.k3 ?? (rawEnv.FALLBACK_K3 !== undefined ? rawEnv.FALLBACK_K3 !== "false" : undefined));
   put("OPENROUTER_MODEL", s.fallback?.openrouterModel ?? env.OPENROUTER_MODEL);
   put("OLLAMA_MODEL", s.fallback?.ollamaModel ?? env.OLLAMA_MODEL);
   const offlineEnv = env.FALLBACK_OFFLINE_ONLY?.toLowerCase();
   put("FALLBACK_OFFLINE_ONLY", s.fallback?.offlineOnly ?? (offlineEnv ? offlineEnv === "true" : undefined));
+  if (sessionMode?.trim()) put("SESSION_MODE", resolveSessionMode(sessionMode).enabled);
   return { values, settings };
 }
 
@@ -141,8 +162,9 @@ export function mergeSettings(settings: Settings, entered: SetupValues): Setting
     if (entered.DEFAULT_MODEL) next.defaults.model = entered.DEFAULT_MODEL;
     if (entered.DEFAULT_EFFORT) next.defaults.effort = entered.DEFAULT_EFFORT as EffortLevel;
   }
-  if (entered.OPENROUTER_MODEL || entered.OLLAMA_MODEL || entered.FALLBACK_OFFLINE_ONLY) {
+  if (entered.FALLBACK_K3 || entered.OPENROUTER_MODEL || entered.OLLAMA_MODEL || entered.FALLBACK_OFFLINE_ONLY) {
     next.fallback = { ...next.fallback };
+    if (entered.FALLBACK_K3) next.fallback.k3 = entered.FALLBACK_K3 === "true";
     if (entered.OPENROUTER_MODEL) next.fallback.openrouterModel = entered.OPENROUTER_MODEL;
     if (entered.OLLAMA_MODEL) next.fallback.ollamaModel = entered.OLLAMA_MODEL;
     if (entered.FALLBACK_OFFLINE_ONLY) next.fallback.offlineOnly = entered.FALLBACK_OFFLINE_ONLY === "true";
@@ -150,10 +172,17 @@ export function mergeSettings(settings: Settings, entered: SetupValues): Setting
   return next;
 }
 
+/** Auch ein mitgeschickter, gerade unsichtbarer K3-Schalter muss gültig sein. */
+function invalidModels(values: SetupValues, existing: SetupValues) {
+  const k3 = values.FALLBACK_K3?.trim();
+  if (k3 && k3 !== "true" && k3 !== "false") return { ok: false, message: "Kimi K3: bitte ja oder nein" };
+  return invalid(MODEL_FIELDS, values, existing);
+}
+
 export const modelsStep: SetupStep = {
   id: "modelle",
   title: "Modelle und Fallback",
-  description: "Welcher Motor und welches Claude-Modell antworten und was einspringt, wenn der Motor nicht erreichbar ist.",
+  description: "Motor, Claude-Modell und Ersatzmodelle wählen und fortlaufende Gespräche einrichten.",
   optional: true,
   fields: MODEL_FIELDS,
 
@@ -165,13 +194,13 @@ export const modelsStep: SetupStep = {
     }
     const any = MODEL_FIELDS.some(f => values[f.name]);
     return any
-      ? { state: "erledigt", detail: "Modelle oder Fallback sind eingestellt.", fields }
+      ? { state: "erledigt", detail: "Modelle, Fallback oder Session-Modus sind eingestellt.", fields }
       : { state: "fehlt", detail: "Nichts eingestellt, es gelten die Standardwerte.", fields };
   },
 
   async test(values, ctx) {
     const { values: existing } = await existingValues(ctx);
-    const problem = invalid(MODEL_FIELDS, values, existing);
+    const problem = invalidModels(values, existing);
     if (problem) return problem;
     const merged = mergeValues(existing, values);
     const offline = merged.FALLBACK_OFFLINE_ONLY === "true";
@@ -200,12 +229,12 @@ export const modelsStep: SetupStep = {
 
   async apply(values, ctx) {
     const { values: existing, settings } = await existingValues(ctx);
-    const problem = invalid(MODEL_FIELDS, values, existing);
+    const problem = invalidModels(values, existing);
     if (problem) return { ...problem, changed: [] };
     const entered = enteredValues(values);
     const changed: string[] = [];
 
-    const touchesSettings = MODEL_FIELDS.some(f => f.name !== "OPENROUTER_API_KEY" && entered[f.name]);
+    const touchesSettings = MODEL_FIELDS.some(f => f.name !== "OPENROUTER_API_KEY" && f.name !== "SESSION_MODE" && entered[f.name]);
     if (touchesSettings) {
       if (!settings.ok) {
         return { ok: false, message: "config/settings.json ist ungültig. Bitte erst reparieren oder in der WebUI neu speichern; nichts wurde geändert.", changed: [] };
@@ -221,8 +250,11 @@ export const modelsStep: SetupStep = {
       }
     }
 
-    if (entered.OPENROUTER_API_KEY) {
-      const env = await writeEnv(ctx, [["OPENROUTER_API_KEY", entered.OPENROUTER_API_KEY]], changed.length ? ["config/settings.json"] : []);
+    const envChanges: Array<[string, string]> = [];
+    if (entered.OPENROUTER_API_KEY) envChanges.push(["OPENROUTER_API_KEY", entered.OPENROUTER_API_KEY]);
+    if (entered.SESSION_MODE) envChanges.push(["SESSION_MODE", entered.SESSION_MODE === "true" ? "resume" : "off"]);
+    if (envChanges.length) {
+      const env = await writeEnv(ctx, envChanges, changed.length ? ["config/settings.json"] : []);
       if (!env.ok) return { ...env, changed };
       changed.push(...env.changed);
     }

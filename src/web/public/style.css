@@ -322,6 +322,17 @@ body.app {
 .new-chat:hover:not(:disabled) { background: var(--hover); }
 .new-chat:disabled { opacity: 0.6; }
 
+.sidebar-search-row { display: flex; gap: 0.5rem; margin-top: 0.25rem; }
+.sidebar-search-row .sidebar-search { flex: 1; min-width: 0; min-height: 2.75rem; margin: 0; }
+.sidebar-new-chat {
+  flex: 0 0 2.75rem;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin: 0;
+  padding: 0;
+  justify-content: center;
+}
+
 .conversations {
   flex: 1;
   min-height: 0;
@@ -500,7 +511,30 @@ body.app {
 
 .sidebar-foot { padding-top: 0.5rem; border-top: 1px solid var(--line); }
 
-/* Schalter System / Hell / Dunkel: Segment-Steuerung über „Abmelden" */
+/* Feste Reihenfolge, fehlende Ziele geben ihren Platz an die übrigen ab. */
+.sidebar-tools { display: flex; gap: 0.25rem; }
+.sidebar-tools > .settings-entry {
+  position: relative;
+  flex: 1;
+  min-width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  justify-content: center;
+}
+/* Die Eckpille darf auch zweistellig keinen Teil des Symbols verdecken. */
+.sidebar-tools > .settings-entry svg { margin-top: 0.5rem; }
+.sidebar-tools .threads-count {
+  position: absolute;
+  top: 0;
+  right: 0;
+  margin: 0;
+  min-width: 1.25rem;
+  padding: 0 0.25rem;
+  border: 1px solid var(--sidebar);
+  line-height: 0.875rem;
+}
+
+/* Segment-Steuerung, auch für die Darstellung im Reiter „Gerät“. */
 .theme-switch {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -605,11 +639,16 @@ body.app {
   text-overflow: ellipsis;
 }
 
+/* Nur der Gesprächstitel gleicht den Innenabstand des Knopfs aus.
+   Am Knopf selbst würde der Rand seine verfügbare Breite verkleinern. */
+.chat-title:has(> .title-button) { margin-left: -0.4rem; }
+/* Beim Umbenennen keinen leeren Flex-Platz samt Abstand vor dem Feld lassen. */
+.chat-title:has(> .title-button[hidden]) { display: none; }
+
 /* Titel antippen zum Umbenennen (Issue #21); bei Telegram-Gesprächen gesperrt, sieht dann aus wie Text */
 .title-button {
   display: block;
   max-width: 100%;
-  margin-left: -0.4rem;
   padding: 0.2rem 0.4rem;
   overflow: hidden;
   border-radius: 0.6rem;
@@ -620,12 +659,14 @@ body.app {
 }
 
 .title-button:hover:not(:disabled) { background: var(--hover); }
+.title-button:focus-visible { outline-offset: -2px; }
 
 .title-input {
   flex: 1;
   min-width: 0;
   margin-left: -0.4rem;
-  padding: 0.2rem 0.4rem;
+  /* Der Rahmen gehört zum Abstand: Textkante wie beim Titelknopf. */
+  padding: 0.2rem calc(0.4rem - 1px);
   border: 1px solid var(--line);
   border-radius: 0.6rem;
   background: var(--raised);
@@ -1640,8 +1681,12 @@ body.app {
 
 /* Reiter: dieselbe Segment-Steuerung wie System / Hell / Dunkel */
 .settings-tabs { margin-bottom: 1.25rem; }
-/* Acht Reiter (Issue #63, #225, #248, #284, #323); der Darstellungs-Schalter behält seine drei Spalten */
-.theme-switch.settings-tabs { grid-template-columns: repeat(8, minmax(max-content, 1fr)); }
+/* Acht bzw. neun Reiter: drei Spalten passen auch knapp oberhalb der Schubladenbreite. */
+.theme-switch.settings-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.theme-switch.settings-tabs > :last-child:nth-child(3n + 2) { grid-column: span 2; }
+.theme-switch.settings-tabs > :last-child:nth-child(3n + 1) { grid-column: span 3; }
+.settings-device-theme { max-width: 24rem; }
+.settings-device-theme .theme-option { min-height: 2.75rem; }
 /* Lange Namen („Benachrichtigungen") trennen statt über den Rand zu laufen */
 .settings-tab { hyphens: auto; overflow-wrap: anywhere; }
 .settings-tab { font-size: 0.875rem; }
@@ -2208,12 +2253,6 @@ body.setup { min-height: 100vh; min-height: 100dvh; display: flex; }
   .settings-create-open button, .settings-deleted button, .settings-agent-body .theme-option { min-height: 2.75rem; }
   .settings-facts { grid-template-columns: minmax(0, 1fr); gap: 0.1rem; }
   .settings-facts dd { margin-bottom: 0.5rem; }
-  /* Sieben Reiter (Issue #225, #248, #284): am Handy drei je Zeile */
-  .theme-switch.settings-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  /* Letzter Reiter allein mit einem Nachbarn in der Zeile: nimmt die freie Spalte mit, statt zu trennen */
-  .theme-switch.settings-tabs > :last-child:nth-child(3n + 2) { grid-column: span 2; }
-  /* Letzter Reiter ganz allein in der Zeile: volle Breite */
-  .theme-switch.settings-tabs > :last-child:nth-child(3n + 1) { grid-column: span 3; }
   .settings-devices button { min-height: 2.75rem; }
   /* Einrichtung (Issue #66): Schritte als waagrechte Leiste über dem Schritt, sie scrollt in sich */
   body.setup { flex-direction: column; }
@@ -2486,8 +2525,12 @@ body.voice-agents-page {
 }
 
 /* Jobs (Issue #626): dieselbe Lesespalte, Haarlinien und Knöpfe wie die Fäden. */
-#jobs-count[data-waiting="true"], .job-state[data-waiting="true"] { background: var(--active); color: var(--accent); }
-#pipelines-count[data-waiting="true"] { background: var(--active); color: var(--accent); }
+.job-state[data-waiting="true"] { background: var(--active); color: var(--accent); }
+/* Kleine Ziffern brauchen 4,5:1: Akzent mit Tinte kräftigen, Wartefläche behalten. */
+#jobs-count[data-waiting="true"], #pipelines-count[data-waiting="true"] {
+  background: var(--active);
+  color: color-mix(in srgb, var(--accent) 80%, var(--ink));
+}
 .job-group + .job-group { margin-top: 1.5rem; }
 .job-group > .group-label { margin: 0 0 0.25rem; }
 .job-item { display: grid; gap: 0.5rem; min-width: 0; padding: 0.75rem 0; border-bottom: 1px solid var(--line); }

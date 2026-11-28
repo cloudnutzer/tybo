@@ -8,7 +8,7 @@
  * eigene Ablage mit.
  */
 
-import { cancelReminder, cancelText, listOpenReminders, reminderView } from "../lib/schedule/overview";
+import { cancelReminder, cancelText, listOpenReminders, listUnconfirmedReminders, reminderView, unconfirmedView } from "../lib/schedule/overview";
 import { getScheduleStore, type ScheduleStore } from "../lib/schedule/store";
 import type { ReminderRecord, RemindersPort } from "./reminders";
 
@@ -35,8 +35,15 @@ export function createBotReminders(deps: BotRemindersDeps = {}): RemindersPort {
       const at = now();
       return tasks.map((task): ReminderRecord => {
         const v = reminderView(task, { now: at, timeZone: deps.timeZone?.(), topicNames });
-        return { id: v.id, ref: v.ref, text: v.text, dueAt: v.dueAt, dueText: v.dueText, recurrenceText: v.recurrenceText, status: v.status, overdue: v.overdue, place: v.place };
+        return { id: v.id, ref: v.ref, text: v.text, dueAt: v.dueAt, dueText: v.dueText, recurrenceText: v.recurrenceText, status: v.status, overdue: v.overdue, place: v.place, lastError: task.lastError };
       });
+    },
+    async unconfirmed() {
+      const at = now();
+      const tasks = await listUnconfirmedReminders(store(), at);
+      if (!tasks) throw new Error("Unbestätigte Zustellungen nicht lesbar");
+      const topicNames = deps.topicNames ? await deps.topicNames().catch(() => ({})) : {};
+      return tasks.map(task => unconfirmedView(task, { now: at, timeZone: deps.timeZone?.(), topicNames }));
     },
     async cancel(id) {
       // Nur genau diese ID: ein anderer Eintrag mit gleichem Anfang zählt nicht

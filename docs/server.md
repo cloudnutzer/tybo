@@ -20,13 +20,21 @@ eigener Rechner teilen sich die Arbeit). Beides steht in
 [erweiterungen.md](erweiterungen.md#server-und-hybrid).
 
 Die WebUI bleibt auch auf einem Server nur im eigenen Netz erreichbar; vom
-Handy aus geht es über Tailscale oder einen Cloudflare Tunnel mit Anmeldung
+Handy aus geht es über Tailscale oder einen Cloudflare Tunnel mit Cloudflare Access
 (Schritt „Zugang vom Handy“ in [einrichtung.md](einrichtung.md)).
+Ein eigener Reverse-Proxy vor der WebUI ist nicht unterstützt; Gründe und
+unterstützte Wege stehen unter
+[Zugang von unterwegs](webui/fernzugang.md#eigener-reverse-proxy-nicht-unterstützt).
 
 ## Ohne Claude-Konto: Codex als Motor
 
 Wer kein Claude-Abo und keinen Anthropic-Schlüssel will, nimmt Codex mit
 der ChatGPT-Anmeldung.
+
+Codex startet im Chat als Vorgabe mit „Voller Zugriff“ (`full`), ohne
+Sandbox und ohne Rückfragen, auch außerhalb des Projekts; die Rechte und
+der Hinweis zu `sudo` stehen unter
+[Was tybo auf deinem Rechner darf](einrichtung.md#was-tybo-auf-deinem-rechner-darf).
 
 1. tybo installieren wie in [einrichtung.md](einrichtung.md), dazu Codex:
    ```bash
@@ -70,7 +78,6 @@ Einstellungen, Reiter Modelle, Motor.
 | Check-in | ja | nur mit `AUX_MODEL_CHECKIN` |
 | Morgenbriefing, Erinnerungen, offene Fäden anzeigen | ja | ja |
 | Ersatzmodelle (OpenRouter, Ollama), wenn der Motor ausfällt | ja | ja |
-| WhatsApp | ja | nein, läuft immer über Claude Code |
 | Telefonhörer | ja | nur über Anthropic-Schlüssel, OpenRouter oder Ollama |
 
 Fällt Codex aus (nicht angemeldet, nicht erreichbar), springt

@@ -8,9 +8,12 @@ import {
   SessionStore,
   hashToken,
   isAllowedHost,
+  isRemoteRequest,
   isSameOrigin,
   passwordMatches,
+  requestOrigin,
 } from "../src/web/auth";
+import { remoteKind } from "../src/web/config";
 
 const dir = await mkdtemp(join(tmpdir(), "tybo-web-auth-"));
 afterAll(async () => {
@@ -30,6 +33,73 @@ describe("passwordMatches", () => {
 });
 
 describe("SessionStore", () => {
+  const password = "erfundenes-passwort-a";
+  const changedPassword = "erfundenes-passwort-b";
+
+  test("Fingerabdruck mit zufälligem Salz, kein Passwort oder Token im Klartext", async () => {
+    const file = join(dir, "fingerprint.json");
+    const token = await new SessionStore({ file, password }).create();
+    const raw = await readFile(file, "utf8");
+    const data = JSON.parse(raw);
+    expect(data.version).toBe(1);
+    expect(data.passwordFingerprint).toEqual({ algorithm: "scrypt", salt: expect.stringMatching(/^[a-f0-9]{32}$/), hash: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(raw).not.toContain(password);
+    expect(raw).not.toContain(token);
+    const otherFile = join(dir, "fingerprint-other.json");
+    await new SessionStore({ file: otherFile, password }).create();
+    expect(JSON.parse(await readFile(otherFile, "utf8")).passwordFingerprint.salt).not.toBe(data.passwordFingerprint.salt);
+  });
+
+  test("gleiches Passwort erhält Sitzungen, Wechsel A → B → A verwirft dauerhaft ohne Login", async () => {
+    const file = join(dir, "password-change.json");
+    const token = await new SessionStore({ file, password }).create();
+    const same = new SessionStore({ file, password });
+    await same.load();
+    expect(same.isValid(token)).toBe(true);
+    const logs: string[] = [];
+    const changed = new SessionStore({ file, password: changedPassword, log: line => logs.push(line) });
+    await changed.load();
+    expect(changed.size).toBe(0);
+    expect(changed.isValid(token)).toBe(false);
+    expect(JSON.parse(await readFile(file, "utf8")).sessions).toEqual([]);
+    expect(logs).toEqual(["Passwort-Fingerabdruck geändert: 1 WebUI-Sitzungen verworfen"]);
+    const back = new SessionStore({ file, password });
+    await back.load();
+    expect(back.size).toBe(0);
+    expect(back.isValid(token)).toBe(false);
+  });
+
+  test("alte Datei bekommt sofort Fingerabdruck, ohne Passwort bleibt er bei Schreibvorgängen erhalten", async () => {
+    const file = join(dir, "legacy-password.json");
+    const token = await new SessionStore({ file }).create();
+    const upgraded = new SessionStore({ file, password });
+    await upgraded.load();
+    expect(upgraded.isValid(token)).toBe(true);
+    const saved = JSON.parse(await readFile(file, "utf8")).passwordFingerprint;
+    expect(saved.algorithm).toBe("scrypt");
+    const offline = new SessionStore({ file });
+    await offline.load();
+    expect(offline.isValid(token)).toBe(true);
+    await offline.create();
+    expect(JSON.parse(await readFile(file, "utf8")).passwordFingerprint).toEqual(saved);
+    const changed = new SessionStore({ file, password: changedPassword });
+    await changed.load();
+    expect(changed.size).toBe(0);
+  });
+
+  test("beschädigter Fingerabdruck ist kein Altbestand ohne Fingerabdruck", async () => {
+    const file = join(dir, "broken-fingerprint.json");
+    const token = await new SessionStore({ file, password }).create();
+    const data = JSON.parse(await readFile(file, "utf8"));
+    for (const invalid of [null, {}, { ...data.passwordFingerprint, hash: "kurz" }, { ...data.passwordFingerprint, salt: "kaputt" }]) {
+      await writeFile(file, JSON.stringify({ ...data, passwordFingerprint: invalid }));
+      const store = new SessionStore({ file, password });
+      await store.load();
+      expect(store.isValid(token)).toBe(false);
+      expect(store.size).toBe(0);
+    }
+  });
+
   test("Token ist 32 Byte zufällig, auf der Platte liegt nur der Hash, Datei 0600", async () => {
     const file = join(dir, "a", "web-sessions.json");
     const store = new SessionStore({ file });
@@ -178,5 +248,57 @@ describe("isSameOrigin", () => {
       if (origin !== undefined) headers.origin = origin;
       expect(isSameOrigin(req(headers))).toBe(false);
     }
+  });
+});
+
+describe("Eigener Reverse-Proxy: Belege für die Doku (Issue #570)", () => {
+  const config = { port: 3100, allowedHosts: ["tybo.example.org"] };
+
+  test("WEB_ALLOWED_HOSTS erlaubt die Domain nur mit dem WebUI-Port", () => {
+    expect(isAllowedHost("tybo.example.org", config, [])).toBe(false);
+    expect(isAllowedHost("tybo.example.org:443", config, [])).toBe(false);
+    expect(isAllowedHost("tybo.example.org:3100", config, [])).toBe(true);
+  });
+
+  test("HTTPS-Origin scheitert auch bei gleichem Namen und Port", () => {
+    const req = (scheme: string) => new Request("http://127.0.0.1:3100/api/login", {
+      method: "POST",
+      headers: { host: "tybo.example.org:3100", origin: `${scheme}://tybo.example.org:3100` },
+    });
+    expect(isSameOrigin(req("https"))).toBe(false);
+    expect(isSameOrigin(req("http"))).toBe(true);
+  });
+
+  test("Loopback ohne Weiterleitungs-Kopfzeilen gilt trotz HTTPS-Origin als lokal", () => {
+    const headers = { host: "127.0.0.1:3100", origin: "https://tybo.example.org" };
+    const req = new Request("http://127.0.0.1:3100/api/me", { headers });
+    for (const publicOrigin of [null, "https://tybo.example.org"]) {
+      const origin = requestOrigin(req, "127.0.0.1", publicOrigin);
+      expect(origin).toEqual({ local: true, tunneled: false, via: null, clientIp: "127.0.0.1" });
+      expect(isAllowedHost(req.headers.get("host"), config, [])).toBe(true);
+      expect(isRemoteRequest(req, "127.0.0.1", origin)).toBe(false);
+      expect(isSameOrigin(req)).toBe(false);
+
+      const forwarded = new Request(req.url, { headers: { ...headers, "X-Forwarded-For": "203.0.113.7" } });
+      const forwardedOrigin = requestOrigin(forwarded, "127.0.0.1", publicOrigin);
+      expect(forwardedOrigin.local).toBe(false);
+      expect(isRemoteRequest(forwarded, "127.0.0.1", forwardedOrigin)).toBe(true);
+      expect(requestOrigin(req, "192.168.1.20", publicOrigin).local).toBe(false);
+    }
+  });
+
+  test("eigene Domain in WEB_PUBLIC_ORIGIN wählt Cloudflare, erst CF-Connecting-IP erkennt den Tunnel", () => {
+    const publicOrigin = "https://tybo.example.org";
+    const kind = remoteKind({ publicOrigin });
+    expect(kind).toBe("cloudflare");
+    const headers = { host: "tybo.example.org", "X-Forwarded-For": "203.0.113.7" };
+    const req = new Request("http://127.0.0.1:3100/", { headers });
+    expect(requestOrigin(req, "127.0.0.1", publicOrigin, kind!)).toEqual({
+      local: false, tunneled: false, via: null, clientIp: "127.0.0.1",
+    });
+    const cloudflare = new Request(req.url, { headers: { ...headers, "CF-Connecting-IP": "203.0.113.7" } });
+    expect(requestOrigin(cloudflare, "127.0.0.1", publicOrigin, kind!)).toEqual({
+      local: false, tunneled: true, via: "cloudflare", clientIp: "203.0.113.7",
+    });
   });
 });

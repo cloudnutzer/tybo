@@ -14,7 +14,7 @@
 import type { AContent, AnthropicTurn, MessageStream, StreamBlock, Usage } from "../anthropic-stream";
 import { toolInput, usageCost } from "../anthropic-stream";
 import type { ToolUse } from "../turn-tools";
-import type { ApiToolResult } from "./api-sessions";
+import { trimToolResult, type ApiToolResult } from "./api-sessions";
 import { ASK_USER, OWN_TOOL_NAMES, checkAskUser, type ApiToolHost, type ToolOutcome, type ToolOffer } from "./api-tools";
 import { toolLabel } from "./tool-labels";
 import type { EngineUsage } from "./types";
@@ -130,7 +130,7 @@ export interface RoundOutcome {
 const result = (id: string, outcome: ToolOutcome): ApiToolResult => ({
   type: "tool_result",
   tool_use_id: id,
-  content: outcome.content || (outcome.isError ? "Fehler ohne Meldung" : "(leer)"),
+  content: trimToolResult(outcome.content || (outcome.isError ? "Fehler ohne Meldung" : "(leer)")),
   ...(outcome.isError ? { is_error: true } : {}),
 });
 
@@ -147,7 +147,7 @@ export async function runRoundTools(blocks: Extract<AContent, { type: "tool_use"
     if (d.stopped()) return { results: [], uses, stopped: true };
     if (block.name === ASK_USER) {
       if (!d.offer.ask) {
-        // Nicht angeboten (Denkauftrag, Konsultation): keine Pause, die niemand beantworten könnte
+        // Ohne Register (Denkauftrag, Konsultation): keine unbeantwortbare Pause.
         results.set(block.id, result(block.id, { content: "In diesem Auftrag sind keine Rückfragen möglich; antworte ohne Rückfrage.", isError: true }));
         continue;
       }

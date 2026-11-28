@@ -14,7 +14,7 @@ import { join } from "path";
 import { clearRegistryCache } from "../supabase/functions/_shared/embedding";
 import { containsPattern } from "../supabase/functions/_shared/like-pattern";
 import { EXCERPT_CHARS, splitIntoChunks } from "../supabase/functions/_shared/chunks";
-import { NOT_DISPLAY_ONLY_FILTER } from "../src/lib/store/supabase/messages";
+import { NOT_DISPLAY_ONLY_FILTER, NOT_JOB_REPORT_FILTER } from "../src/lib/store/supabase/messages";
 
 const SECRET = "sb_secret_attrappe123";
 const SUPABASE_URL = "https://attrappe.supabase.co";
@@ -391,6 +391,28 @@ describe("search-memory", () => {
     expect((chainsWith("rpc")[0][0].args[1] as Record<string, unknown>).match_count).toBe(3);
   });
 
+  test("Ausschlüsse als Zeilen-ID: Reserve, Zahlen und Text gleich, höchstens fünf übrig", async () => {
+    const rows = Array.from({ length: 15 }, (_, id) => ({ id, content: "Notiz" }));
+    answer = () => ({ data: rows, error: null });
+    const res = await call("search-memory", { chat_id: "c1", query: "Notiz", limit: 5, exclude_ids: rows.slice(0, 10).map(r => String(r.id)) });
+    expect((chainsWith("rpc")[0][0].args[1] as Record<string, unknown>).match_count).toBe(15);
+    expect(await res.json()).toEqual(rows.slice(10));
+  });
+
+  test("nur ausgeschlossene Vektortreffer: Text-Rückfall vor der Entscheidung, auch dort filtern", async () => {
+    const current = { id: 2, content: "Notiz" };
+    const old = { id: 1, content: "Notiz" };
+    answer = chain => ({ data: chain[0].method === "rpc" ? [current] : [current, old], error: null });
+    const res = await call("search-memory", { chat_id: "c1", query: "Notiz", limit: 5, exclude_ids: ["2"] });
+    expect(await res.json()).toEqual([old]);
+    expect(chainsWith("from", "messages")).toHaveLength(1);
+  });
+
+  test("Reserve bleibt unter der RPC-Grenze von 200", async () => {
+    await call("search-memory", { chat_id: "c1", query: "Notiz", limit: 5, exclude_ids: Array.from({ length: 500 }, (_, i) => String(i)) });
+    expect((chainsWith("rpc")[0][0].args[1] as Record<string, unknown>).match_count).toBe(200);
+  });
+
   test("Datenbank ohne match_messages_checked (PGRST202): match_messages wie vorher", async () => {
     answer = chain =>
       chain[0].args[0] === "match_messages_checked" || chain[0].args[0] === "match_messages_chunked_checked"
@@ -416,7 +438,7 @@ describe("search-memory", () => {
     expect(chainsWith("rpc")).toHaveLength(1);
   });
 
-  test("kein semantischer Treffer: Textsuche mit Maske, Filter vor dem Limit, neueste zuerst", async () => {
+  test("kein semantischer Treffer: sichere Stichwörter, Filter vor dem Limit, neueste zuerst", async () => {
     const rows = [{ id: 7, content: "50%_Rabatt" }];
     answer = chain => (chain[0].method === "rpc" ? { data: [], error: null } : { data: rows, error: null });
     const res = await call("search-memory", { chat_id: "c1", query: "50%_Rabatt", limit: 4 });
@@ -424,10 +446,11 @@ describe("search-memory", () => {
     const [text] = chainsWith("from");
     expect(text).toEqual([
       { method: "from", args: ["messages"] },
-      { method: "select", args: ["*"] },
+      { method: "select", args: ["id, chat_id, role, content, created_at, metadata"] },
       { method: "eq", args: ["chat_id", "c1"] },
-      { method: "ilike", args: ["content", containsPattern("50%_Rabatt")] },
+      { method: "or", args: ["content.ilike.*Rabatt*"] },
       { method: "or", args: [NOT_DISPLAY_ONLY_FILTER] },
+      { method: "or", args: [NOT_JOB_REPORT_FILTER] },
       { method: "order", args: ["created_at", { ascending: false }] },
       { method: "limit", args: [4] },
     ]);
@@ -449,18 +472,18 @@ describe("search-memory", () => {
     expect(external()).toEqual([]);
   });
 
-  test("Suchtext für das Embedding auf 8000 Zeichen gekürzt, Textsuche mit dem ganzen Text", async () => {
-    const query = "q".repeat(8500);
+  test("Embedding auf 8000 Zeichen gekürzt, Stichwörter aus dem ganzen Text", async () => {
+    const query = " ".repeat(8500) + "Zitronenfalter";
     await call("search-memory", { chat_id: "c1", query });
-    expect(external()[0].body.input).toBe("q".repeat(8000));
-    expect(methodOf(chainsWith("from")[0], "ilike")!.args).toEqual(["content", containsPattern(query)]);
+    expect(external()[0].body.input).toBe(" ".repeat(8000));
+    expect(methodOf(chainsWith("from")[0], "or")!.args).toEqual(["content.ilike.*Zitronenfalter*"]);
   });
 
   test("Anbieter nicht erreichbar: Textsuche", async () => {
     openai = () => {
       throw new TypeError("Unable to connect");
     };
-    const rows = [{ id: 2 }];
+    const rows = [{ id: 2, content: "Notiz" }];
     answer = () => ({ data: rows, error: null });
     const res = await call("search-memory", { chat_id: "c1", query: "Notiz" });
     expect(await res.json()).toEqual(rows);
@@ -501,6 +524,14 @@ describe("search-memory: Ausschnitte", () => {
 
 describe("store-telegram-message", () => {
   const rowOf = (chain: Chain) => methodOf(chain, "insert")!.args[0] as Record<string, unknown>;
+
+  test("23505 nach verlorenem Ergebnis: vorhandene Kennung im Chat gilt als gespeichert", async () => {
+    answer = chain => methodOf(chain, "insert") ? { data: null, error: { code: "23505", message: "doppelt" } } : { data: [{ id: 7 }], error: null };
+    expect(await (await call("store-telegram-message", { chat_id: "c1", role: "user", content: "Hallo", metadata: { msgId: "gleich" } })).json())
+      .toEqual({ ok: true, already_stored: true });
+    const lookup = chainsWith("from", "messages").find(chain => !methodOf(chain, "insert"))!;
+    expect(lookup.filter(step => step.method === "eq").map(step => step.args)).toEqual([["chat_id", "c1"], ["metadata->>msgId", "gleich"]]);
+  });
 
   test("Erfolg: Antwortfelder vollständig, Zeile mit Vektor und Modellangabe", async () => {
     const res = await call("store-telegram-message", { chat_id: "c1", role: "user", content: "Hallo" });

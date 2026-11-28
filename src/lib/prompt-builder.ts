@@ -8,16 +8,35 @@
  *   Beim Motorwechsel erweitert handover nur den Verlauf des Motor-Prompts;
  *   der Fallback-Kontext behält die üblichen zehn Nachrichten.
  * - fortgesetzt (buildResumePrompt): die Session kennt den Rest schon, also
- *   nur Zeit, Kanal, neue Merk-Einträge, passende Fakten, Suchtreffer und die
- *   Nachricht
+ *   nur Zeit, Kanal, neue Merk-Einträge, passende Fakten und Wissenseinträge,
+ *   Suchtreffer und die Nachricht
  *
  * Regeln (docs/topic-sessions.md F-2/F-3): Der Verlauf kommt nur aus dem
  * eigenen Topic (Direktchat und General zählen als ein Topic ohne Nummer).
- * Die semantische Suche läuft bei jeder Nachricht und über alle Topics.
+ * Die Suche läuft bei jeder Nachricht über alle Topics desselben Chats, nach
+ * Bedeutung oder Stichwörtern. MEMORY_SEARCH_SCOPE=own erweitert sie auf die
+ * frisch gelesene eigene Chatliste, nur wenn der aktuelle Chat dazugehört;
+ * Standard chat, WhatsApp und unbekannte Chats bleiben beim Einzelchat.
+ * Mit own kennzeichnen frischer Prompt, Resume und Fallback die Herkunft aus
+ * anderen Chats und Topics. Schwellen 0,5/0,35 und höchstens fünf Treffer bleiben.
+ * Sie schließt den gelesenen eigenen Verlauf per
+ * Zeilen-ID aus, auch im Resume (dort die letzten zehn). Ältere wortgleiche
+ * Beiträge bleiben suchbar. Der Bot filtert zusätzlich für alte Functions.
+ * Suchtext ist nur der geschriebene oder transkribierte Nutzertext, ohne
+ * Medien-Vorspann, Pfad und Platzhalter. Ohne Text entfallen Nachrichtensuche
+ * sowie passende Fakten und Wissen im Resume; frisch bleiben Fakten, Ziele und die
+ * Vorrang-Kategorien der Wissensbasis. USER MESSAGE bleibt unverändert.
  * Fakten (Issue #523): Der fortgesetzte Prompt bringt höchstens FOLLOW_UP_FACTS
  * passende Fakten, die die Session noch nicht kennt, aus demselben Suchvektor wie
  * die Treffer; was gezeigt wurde, meldet er über onFactsShown, gespeichert wird es
  * erst nach einem gelungenen Lauf (chat-turn.ts, session-manager.ts).
+ * Wissen (Issue #822, Entscheidung 0031): eigene Bedeutungssuche bei 0,5,
+ * ohne Vorrang-Kategorien oder Textrückfall. Fünf Kandidaten, nach Ausschluss
+ * von shownKnowledgeIds höchstens zwei im Abschnitt RELEVANT KNOWLEDGE.
+ * Auch IDs aus dem frischen Prompt zählen mit; onKnowledgeShown meldet den
+ * neuen Stand, verbucht wird erst nach gelungenem Lauf. Ein Embedding und
+ * die anschließende Wissens-RPC laufen parallel zur Fakten- und Nachrichtensuche, geschützt
+ * durch Störungszustand und Turn-Frist. Frisch und beim Nachschlagen bleibt 0,7.
  * Der feste Kern (memory/core.ts, Issue #522) steht nur im frischen Prompt und
  * im Fallback-Kontext, neben dem Profil und außerhalb des Budgets der
  * Ähnlichkeitssuche; gelesen wird er jedes Mal, also ohne Neustart aktuell.
@@ -30,6 +49,7 @@
  */
 
 import { homedir } from "node:os";
+import { validSearchChatIds, withoutMessageIds } from "../../supabase/functions/_shared/message-search";
 import { getAgentConfigOrGeneral, getUserProfile } from "../agents";
 import type { AgentConfig } from "../agents/types";
 import {
@@ -46,30 +66,38 @@ import {
   type PromptChannel,
 } from "../agents/prompt-parts";
 import { formatOverridesSection } from "./agent-overrides";
-import { formatConversationContext } from "./conversation-context";
-import { getKnowledgeContext } from "./knowledge-base";
+import { CONTEXT_MAX_CHARS, formatConversationContext } from "./conversation-context";
+import { getFollowUpKnowledge, getKnowledgeSelection, knowledgeLine, type KnowledgeSelection } from "./knowledge-base";
 import { getMemorySelection } from "./memory";
 import { FACT_DATE_NOTE, factIdsOf, factLine, memoryDeltaSelection, type MemorySelection } from "./memory/context";
 import { followUpSearch } from "./memory/follow-up";
 import { coreForPrompt } from "./memory/core";
-import { storeOr } from "./store";
-import type { FactWish, HitsWithFacts, MemoryItem, Message } from "./store/types";
+import { getStore, storeOr } from "./store";
+import { readSupabaseContext } from "./supabase-request";
+import type { FactWish, HitsWithFacts, KnowledgeHit, MemoryItem, Message, MessageSearchOptions } from "./store/types";
 import { QUESTION_TAG_SECTION } from "./turn-questions";
 import type { HandoverReason } from "./session-manager";
 import type { EngineId } from "./engines/types";
 import { claudeNotesSection } from "./engines/claude-notes";
 import { projectSecrets } from "./jobs/mask";
 import { getSettings } from "./settings";
+import { searchTextForPrompt } from "./prompt-search-text";
+import { memorySearchScope, warnMemorySearchFallback, type MemorySearchScope } from "./memory-search-scope";
+import { ownChatIds } from "./own-chats";
+import { getTopicName } from "./topic-names";
+import { searchHitOrigin, type SearchOriginSources } from "./prompt-search-origin";
 
 export type { PromptChannel } from "../agents/prompt-parts";
 
 const PROJECT_ROOT = process.cwd();
-/** Nachrichten aus dem eigenen Topic im frischen Prompt */
+/**
+ * Gelesene Nachrichten aus dem eigenen Topic, wie im Suchausschluss des Resume.
+ * Ist die aktuelle Frage darunter, bleiben nach ihrem Entfernen neun Zeilen.
+ */
 const RECENT_LIMIT = 10;
 export const HANDOVER_MAX_MESSAGES = 30;
-/** Budget des formatierten Verlaufs einschließlich Sprecher, Zeiten und Zeilenumbrüchen. */
-export const HANDOVER_MAX_CHARS = 24_000;
-const HANDOVER_RECENT_MAX_CHARS = 6_000;
+/** Dasselbe Budget und dieselben Inhaltsgrenzen wie im normalen Verlauf. */
+export const HANDOVER_MAX_CHARS = CONTEXT_MAX_CHARS;
 /** Datenbank und Rechner können beim Speichern der ersten Antwort leicht auseinanderliegen. */
 const HANDOVER_CLOCK_TOLERANCE_MS = 5_000;
 
@@ -78,7 +106,7 @@ export interface PromptHandover {
   reason: HandoverReason;
   since: number;
 }
-/** Treffer der semantischen Suche je Prompt */
+/** Treffer der Nachrichtensuche je Prompt */
 const SIMILAR_LIMIT = 5;
 /** Länge eines Suchtreffers im Prompt, danach "..." */
 const SIMILAR_MAX_CHARS = 300;
@@ -86,6 +114,8 @@ const SIMILAR_MAX_CHARS = 300;
 const FOLLOW_UP_FACTS = 5;
 /** Mehr anfragen, als gezeigt werden: Fakten aus MEMORY_UPDATES fallen danach heraus */
 const FOLLOW_UP_FACT_SPARE = 5;
+/** Höchstens zwei noch nicht gezeigte Wissenseinträge je Folgenachricht. */
+const FOLLOW_UP_KNOWLEDGE = 2;
 
 /** Trenner zwischen den Abschnitten des Prompts */
 const SECTION_BREAK = "\n\n---\n\n";
@@ -95,6 +125,8 @@ const CORE_SECTION = "USER CORE (confirmed by the user)";
 
 export interface PromptContextOptions {
   userMessage: string;
+  /** metadata.msgId der vor dem Turn gespeicherten Eingabe; ohne Kennung bleibt jede Zeile. */
+  currentMessageId?: string;
   /** Telegram-Chat oder web:<id> */
   chatId: string;
   agentName: string;
@@ -108,6 +140,7 @@ export interface PromptContextOptions {
 export interface ResumePromptOptions {
   userMessage: string;
   chatId: string;
+  topicId?: number;
   /** Beginn der Session (ms): Merk-Einträge danach kommen in den Prompt */
   sinceMs?: number;
   channel?: PromptChannel;
@@ -115,19 +148,31 @@ export interface ResumePromptOptions {
   shownFactIds?: string[];
   /** Bekommt die Fakten, die die Session mit diesem Prompt kennt; verbucht wird nach dem Lauf */
   onFactsShown?: (ids: string[]) => void;
+  /** Wissenseinträge, die die Session schon kennt. */
+  shownKnowledgeIds?: string[];
+  /** Vollständige Merkliste nach diesem Prompt; verbucht wird erst nach dem Lauf. */
+  onKnowledgeShown?: (ids: string[]) => void;
 }
 
 export interface PromptContext {
   /** Vollständiger Prompt für den Motor */
   fullPrompt: string;
+  /** Nur Motor api: unveränderlicher Systemtext und Nachricht getrennt. */
+  apiSystem?: string;
+  apiPrompt?: string;
   /** Kontext für die Fallback-Kette (fallback/chain.ts), wenn der Motor scheitert */
   fallbackContext: string;
   /** Fakten, die dieser Prompt zeigt */
   shownFactIds?: string[];
+  /** Wissenseinträge, die dieser Prompt zeigt. */
+  shownKnowledgeIds?: string[];
 }
 
 /** Woher der Builder seine Angaben holt; Tests reichen Fakes herein */
-export interface PromptSources {
+export interface PromptSources extends SearchOriginSources {
+  searchScope(): MemorySearchScope;
+  /** Je Suche frisch bestimmen; Tests lesen keine echten Listen. */
+  ownChatIds(): string[];
   /** Agent ohne statische Konsultationshinweise; die erzeugten kommen aus consultation */
   agent(name: string): AgentConfig | undefined;
   overrides(name: string): string;
@@ -137,14 +182,19 @@ export interface PromptSources {
   core(): Promise<string>;
   /** Als Text, wenn die Quelle die gezeigten Fakten nicht nennt */
   memory(userMessage: string): Promise<string | MemorySelection>;
-  knowledge(userMessage: string): Promise<string>;
+  /** Als Text, wenn die Quelle keine Kennungen liefert. */
+  knowledge(userMessage: string): Promise<string | KnowledgeSelection>;
+  /** Bedeutungstreffer für Folgenachrichten, mit IDs zum Ausschluss gezeigter Einträge. */
+  followUpKnowledge(userMessage: string): Promise<KnowledgeHit[]>;
   /** Fertiger Abschnitt mit den Projekt-Notizen von Claude Code, nur für Codex */
   claudeNotes(): Promise<string>;
   /** Letzte Nachrichten des Topics, älteste zuerst; topicId null heißt ohne Topic */
   recent(chatId: string, limit: number, topicId: number | null): Promise<Message[]>;
-  similar(chatId: string, query: string, limit: number): Promise<Message[]>;
+  /** Dieselbe Auswahl wie recent, nur Zeilen-IDs für den Ausschluss im Resume */
+  recentIds(chatId: string, limit: number, topicId: number | null): Promise<string[]>;
+  similar(chatId: string, query: string, limit: number, options?: MessageSearchOptions): Promise<Message[]>;
   /** Treffer für eine Folgenachricht samt Fakten aus demselben Suchvektor */
-  followUp(chatId: string, query: string, limit: number, facts: FactWish): Promise<HitsWithFacts>;
+  followUp(chatId: string, query: string, limit: number, facts: FactWish, options?: MessageSearchOptions): Promise<HitsWithFacts>;
   /** Neue oder geänderte Merk-Einträge seit since, schon als Zeilen */
   memorySince(since: Date): Promise<string | MemorySelection>;
   now(): Date;
@@ -152,6 +202,10 @@ export interface PromptSources {
 }
 
 const readClaudeNotes = () => claudeNotesSection({ projectRoot: PROJECT_ROOT, home: homedir(), secrets: projectSecrets(PROJECT_ROOT) });
+/** Bei bekannter Störung auch keine vorgelagerte Vektorsuche beim Anbieter starten. */
+function databaseContext<T>(read: () => Promise<T>, empty: T): Promise<T> {
+  return getStore().backend === "supabase" ? readSupabaseContext(read, empty) : read();
+}
 let claudeNotesSource = readClaudeNotes;
 /** Tests mit Teil-Quellen dürfen nie die echten Notizen lesen. */
 export function setClaudeNotesSourceForTests(source: (() => string) | null): void {
@@ -160,17 +214,22 @@ export function setClaudeNotesSourceForTests(source: (() => string) | null): voi
 
 /** Echte Quellen; ohne Datenbank (Issue #314) gibt es keinen Verlauf, keine Treffer und kein Delta */
 export const defaultPromptSources: PromptSources = {
+  topicName: getTopicName,
+  searchScope: memorySearchScope,
+  ownChatIds,
   agent: name => getAgentConfigOrGeneral(name, { consultationHints: false }),
   overrides: formatOverridesSection,
   consultation: name => formatConsultationRules(name),
   profile: getUserProfile,
   core: () => coreForPrompt(),
-  memory: userMessage => getMemorySelection(userMessage),
-  knowledge: userMessage => getKnowledgeContext(userMessage),
+  memory: userMessage => databaseContext(() => getMemorySelection(userMessage), { context: "", factIds: [] }),
+  knowledge: userMessage => databaseContext(() => getKnowledgeSelection(userMessage), { context: "", knowledgeIds: [] }),
+  followUpKnowledge: userMessage => databaseContext(() => getFollowUpKnowledge(userMessage), []),
   claudeNotes: async () => getSettings().engine?.codex?.claudeNotes === false ? "" : claudeNotesSource(),
   recent: (chatId, limit, topicId) => storeOr([], store => store.messages.recent(chatId, limit, topicId)),
-  similar: (chatId, query, limit) => storeOr([], store => store.messages.search(chatId, query, limit)),
-  followUp: followUpSearch,
+  recentIds: (chatId, limit, topicId) => storeOr([], store => store.messages.recentIds(chatId, limit, topicId)),
+  similar: (chatId, query, limit, options) => storeOr([], store => store.messages.search(chatId, query, limit, options)),
+  followUp: (...args) => databaseContext(() => followUpSearch(...args), { messages: [], facts: [] }),
   memorySince: async since => memoryDeltaSelection(await storeOr([], store => store.memory.changedSince(since))),
   now: () => new Date(),
   timeZone: promptTimeZone,
@@ -180,21 +239,47 @@ function withDefaults(sources: Partial<PromptSources>): PromptSources {
   return { ...defaultPromptSources, ...sources };
 }
 
+/** Unbekannte Chats und WhatsApp bleiben auch mit own beim bisherigen Weg. */
+function promptSearchScope(chatId: string, s: PromptSources): Pick<MessageSearchOptions, "chatIds"> {
+  if (s.searchScope() !== "own" || chatId.startsWith("wa:")) return {};
+  const own = s.ownChatIds();
+  if (!own.includes(chatId)) return {};
+  const chatIds = validSearchChatIds(own, chatId);
+  if (!chatIds) warnMemorySearchFallback();
+  return chatIds ? { chatIds } : {};
+}
+
 /** Abschnitt mit Überschrift; leerer Inhalt ergibt keinen Abschnitt */
 function section(heading: string, body: string): string[] {
   return body ? [`## ${heading}\n${body}`] : [];
 }
 
+/**
+ * Alle gelesenen Datenbank-IDs ausschließen, auch die gerade gespeicherte Frage.
+ * Nie den fürs Anzeigen gefilterten Verlauf verwenden: Sonst findet die Suche
+ * die eigene Frage wieder. metadata.msgId ist davon unabhängig.
+ */
+function messageIds(messages: Message[]): string[] {
+  return [...new Set(messages.flatMap(message => message.id == null ? [] : [String(message.id)]))];
+}
+
+function withoutCurrentMessage(messages: Message[], currentMessageId?: string): Message[] {
+  return currentMessageId
+    ? messages.filter(message => message.role !== "user" || message.metadata?.msgId !== currentMessageId)
+    : messages;
+}
+
 /** Suchtreffer als Abschnitt, im selben Zeitformat wie die aktuelle Zeit; ohne Treffer leer */
-function similarSection(hits: Message[], timeZone: string): string[] {
+async function similarSection(hits: Message[], timeZone: string, turn: { chatId: string; topicId?: number }, scope: Pick<MessageSearchOptions, "chatIds">, sources: SearchOriginSources): Promise<string[]> {
   if (hits.length === 0) return [];
-  const lines = hits.map(hit => {
+  const lines = await Promise.all(hits.map(async hit => {
     const when = hit.created_at ? formatPromptTime(new Date(hit.created_at), timeZone) : "time unknown";
     const who = hit.role === "user" ? "User" : "Bot";
     const text = hit.content.length > SIMILAR_MAX_CHARS ? `${hit.content.slice(0, SIMILAR_MAX_CHARS)}...` : hit.content;
-    return `[${when}] ${who}: ${text}`;
-  });
-  return [`## SEMANTIC SEARCH RESULTS\nOlder messages that are close in meaning to the current one:\n${lines.join("\n")}`];
+    const origin = await searchHitOrigin(hit, turn, scope.chatIds, sources);
+    return `[${when}]${origin ? ` [${origin}]` : ""} ${who}: ${text}`;
+  }));
+  return [`## SEMANTIC SEARCH RESULTS\nFrühere passende Nachrichten außerhalb des jüngsten Verlaufs (nach Bedeutung oder Stichwörtern):\n${lines.join("\n")}`];
 }
 
 /** Antwort einer Quelle einheitlich; als reiner Text nennt sie keine Fakten */
@@ -212,7 +297,7 @@ function orEmpty<T>(read: () => Promise<T>, empty: T): Promise<T> {
 }
 
 /** Sessionbeginn aus dem Verlauf, einschließlich unmittelbar vorausgehender Nutzerbeiträge. */
-function handoverConversation(messages: Message[], since: number, now: Date): string | undefined {
+function handoverConversation(messages: Message[], since: number, now: Date, conversation: string, currentMessageId?: string): string | undefined {
   const recent = messages.slice(-HANDOVER_MAX_MESSAGES);
   let start = recent.findIndex(message => message.created_at !== undefined
     && Date.parse(message.created_at) >= since - HANDOVER_CLOCK_TOLERANCE_MS);
@@ -220,15 +305,11 @@ function handoverConversation(messages: Message[], since: number, now: Date): st
   while (start > 0 && recent[start - 1]!.role === "user") start--;
   // Kurze Sessions dürfen den üblichen Kontext nicht verkleinern (Auslegung von 0027).
   const first = Math.min(start, Math.max(0, recent.length - RECENT_LIMIT));
-  const lines = recent.slice(first).map((message, index) => formatConversationContext(
-    [message], now,
-    first + index >= Math.max(start, recent.length - 4) ? HANDOVER_RECENT_MAX_CHARS : undefined
-  ));
-  let length = lines.join("\n").length;
-  while (length > HANDOVER_MAX_CHARS && lines.length) {
-    length -= lines.shift()!.length + (lines.length ? 1 : 0);
-  }
-  return lines.join("\n");
+  // Erst den Sessionbeginn samt vorausgehenden Nutzerzeilen bestimmen, dann filtern.
+  const expanded = formatConversationContext(withoutCurrentMessage(recent.slice(first), currentMessageId), now);
+  // Eine Antwort außerhalb der normalen zehn Zeilen kann dort erstmals den
+  // Vorrang bekommen. Verdrängt sie neueren Kontext, bleibt der normale Verlauf.
+  return expanded.endsWith(conversation) ? expanded : conversation;
 }
 
 export const HANDOVER_REASONS: Record<HandoverReason, string> = {
@@ -245,67 +326,96 @@ function handoverLine(handover: PromptHandover): string {
 /**
  * Prompt für die Folgenachricht einer laufenden Session (docs/topic-sessions.md
  * F-1/F-3). System-Prompt, Profil, Kern, Gedächtnis und Verlauf hat die Session
- * schon; neu sind Zeit, Kanal, Merk-Einträge seit sinceMs, passende Fakten und
- * frische Treffer.
+ * schon; neu sind Zeit, Kanal, Merk-Einträge seit sinceMs, passende Fakten,
+ * noch nicht gezeigtes Wissen und frische Treffer.
  */
 export async function buildResumePrompt(opts: ResumePromptOptions, sources: Partial<PromptSources> = {}): Promise<string> {
   const s = withDefaults(sources);
+  const searchText = searchTextForPrompt(opts.userMessage);
+  const scope = searchText.trim() ? promptSearchScope(opts.chatId, s) : {};
   const timeZone = s.timeZone();
   const known = opts.shownFactIds ?? [];
   const wish: FactWish = { limit: FOLLOW_UP_FACTS + FOLLOW_UP_FACT_SPARE, excludeIds: known };
-  const [found, delta] = await Promise.all([
-    orEmpty(() => s.followUp(opts.chatId, opts.userMessage, SIMILAR_LIMIT, wish), { messages: [], facts: [] } as HitsWithFacts),
+  // Auch beim Resume gehört die gespeicherte Frage zum jüngsten Verlauf.
+  const excludeIds = await s.recentIds(opts.chatId, RECENT_LIMIT, opts.topicId ?? null);
+  const [found, delta, knowledge] = await Promise.all([
+    searchText.trim()
+      ? orEmpty(() => s.followUp(opts.chatId, searchText, SIMILAR_LIMIT, wish, { excludeIds, minTerms: 2, ...scope }), { messages: [], facts: [] } as HitsWithFacts)
+      : { messages: [], facts: [] } as HitsWithFacts,
     opts.sinceMs ? orEmpty(() => s.memorySince(new Date(opts.sinceMs!)), "") : Promise.resolve(""),
+    searchText.trim() ? orEmpty(() => s.followUpKnowledge(searchText), []) : [],
   ]);
   const { context: updates, factIds: updatedIds } = asSelection(delta);
   const shown = new Set([...known, ...updatedIds]);
   const facts = (found.facts ?? []).filter(fact => !shown.has(String(fact.id))).slice(0, FOLLOW_UP_FACTS);
   opts.onFactsShown?.([...new Set([...shown, ...factIdsOf(facts)])]);
+  const shownKnowledge = new Set(opts.shownKnowledgeIds ?? []);
+  const freshKnowledge: KnowledgeHit[] = [];
+  for (const entry of knowledge) {
+    if (!entry.id || shownKnowledge.has(entry.id)) continue;
+    freshKnowledge.push(entry);
+    shownKnowledge.add(entry.id);
+    if (freshKnowledge.length === FOLLOW_UP_KNOWLEDGE) break;
+  }
+  opts.onKnowledgeShown?.([...shownKnowledge]);
   return [
     ...section("CURRENT TIME", formatPromptTime(s.now(), timeZone)),
     formatChannelRules(opts.channel ?? DEFAULT_PROMPT_CHANNEL),
     ...section("MEMORY UPDATES", updates ? `Facts and goals added since this session began:\n${updates}` : ""),
     ...followUpFactsSection(facts),
-    ...similarSection(found.messages, timeZone),
+    ...section("RELEVANT KNOWLEDGE", freshKnowledge.length
+      ? `Stored knowledge that may fit this message and was not shown earlier in this session:\n${freshKnowledge.map(knowledgeLine).join("\n")}` : ""),
+    ...await similarSection(withoutMessageIds(found.messages, excludeIds).slice(0, SIMILAR_LIMIT), timeZone, opts, scope, s),
     `## USER MESSAGE\n${opts.userMessage}`,
   ].join(SECTION_BREAK);
 }
 
 /**
- * Frischer Prompt und Fallback-Kontext für eine Nachricht. Alle Quellen
- * laufen parallel; Suche und Wissensbasis dürfen scheitern, dann fehlt nur
- * ihr Abschnitt.
+ * Frischer Prompt und Fallback-Kontext für eine Nachricht. Die Suche wartet
+ * auf die IDs des Verlaufs; die übrigen Quellen laufen parallel. Suche und
+ * Wissensbasis dürfen scheitern, dann fehlt nur ihr Abschnitt.
  */
 export async function buildPromptContext(opts: PromptContextOptions, sources: Partial<PromptSources> = {}): Promise<PromptContext> {
   const s = withDefaults(sources);
   const timeZone = s.timeZone();
   const { userMessage, chatId, agentName } = opts;
+  const searchText = searchTextForPrompt(userMessage);
+  const scope = searchText.trim() ? promptSearchScope(chatId, s) : {};
+  // Nur das eigene Topic: null statt undefined, sonst kämen Forum-Topics dazu.
+  const recentRead = s.recent(chatId, opts.handover ? HANDOVER_MAX_MESSAGES : RECENT_LIMIT, opts.topicId ?? null);
 
-  const [profile, core, selection, recent, hits, knowledge, claudeNotes] = await Promise.all([
+  const [profile, core, selection, recent, hits, knowledgeSelection, claudeNotes] = await Promise.all([
     s.profile(),
     orEmpty(() => s.core(), ""),
-    s.memory(userMessage),
-    // Nur das eigene Topic: ohne Topic null (nicht undefined), sonst kämen Forum-Topics dazu
-    s.recent(chatId, opts.handover ? HANDOVER_MAX_MESSAGES : RECENT_LIMIT, opts.topicId ?? null),
-    orEmpty(() => s.similar(chatId, userMessage, SIMILAR_LIMIT), [] as Message[]),
-    orEmpty(() => s.knowledge(userMessage), ""),
+    // Ohne Nutzertext keine Rangfolge oder Nachrichtensuche, aber weiterhin
+    // Fakten und Ziele (MEMORY) sowie Vorrang-Kategorien (KNOWLEDGE BASE).
+    s.memory(searchText),
+    recentRead,
+    searchText.trim()
+      ? recentRead.then(recent => orEmpty(() => s.similar(chatId, searchText, SIMILAR_LIMIT, { excludeIds: messageIds(recent), minTerms: 2, ...scope }), [] as Message[]))
+      : [],
+    orEmpty(() => s.knowledge(searchText), ""),
     opts.engine === "codex" ? orEmpty(() => s.claudeNotes(), "") : "",
   ]);
   const { context: memory, factIds: shownFactIds } = asSelection(selection);
+  const { context: knowledge, knowledgeIds: shownKnowledgeIds } = typeof knowledgeSelection === "string"
+    ? { context: knowledgeSelection, knowledgeIds: [] } : knowledgeSelection;
   const now = s.now();
-  const conversation = formatConversationContext(opts.handover ? recent.slice(-RECENT_LIMIT) : recent, now);
-  const handover = opts.handover ? handoverConversation(recent, opts.handover.since, now) : undefined;
+  const conversation = formatConversationContext(withoutCurrentMessage(opts.handover ? recent.slice(-RECENT_LIMIT) : recent, opts.currentMessageId), now);
+  const handover = opts.handover ? handoverConversation(recent, opts.handover.since, now, conversation, opts.currentMessageId) : undefined;
   const overrides = s.overrides(agentName);
-  const similar = similarSection(hits, timeZone);
+  const similar = await similarSection(withoutMessageIds(hits, messageIds(recent)).slice(0, SIMILAR_LIMIT), timeZone, opts, scope, s);
   const agent = s.agent(agentName);
   const systemPrompt = agent?.systemPrompt ?? FALLBACK_SYSTEM_PROMPT;
   const lookup = factLookupSection(agent?.allowedTools);
   // Darf der Agent niemanden fragen, steht das ausdrücklich da, auch gegen Weiterleitungsvorschläge im Prompt
   const consultation = s.consultation(agentName) || NO_CONSULTATION_RULES;
 
-  const fullPrompt = [
+  const instructions = [
     systemPrompt,
     ...(overrides ? [overrides] : []),
+  ];
+  const context = [
     formatChannelRules(opts.channel ?? DEFAULT_PROMPT_CHANNEL),
     ...section("USER PROFILE", profile),
     ...section(CORE_SECTION, core),
@@ -315,14 +425,20 @@ export async function buildPromptContext(opts: PromptContextOptions, sources: Pa
     ...(claudeNotes ? [claudeNotes] : []),
     ...section("RECENT CONVERSATION", handover && opts.handover ? `${handoverLine(opts.handover)}\n${handover}` : conversation),
     ...similar,
+  ];
+  const rules = [
     ...(consultation ? [consultation] : []),
     ...(lookup ? [lookup] : []),
     MEMORY_TAGS_SECTION,
     // Rückfragen mit Knöpfen (Issue #336)
     QUESTION_TAG_SECTION,
     IMAGE_TAG_SECTION,
-    `## USER MESSAGE\n${userMessage}`,
-  ].join(SECTION_BREAK);
+  ];
+  const message = `## USER MESSAGE\n${userMessage}`;
+  // Bestehende Motoren behalten genau dieselbe Reihenfolge und denselben Text.
+  const fullPrompt = [...instructions, ...context, ...rules, message].join(SECTION_BREAK);
+  const apiSystem = [...instructions, ...rules].join(SECTION_BREAK);
+  const apiPrompt = [...context, message].join(SECTION_BREAK);
 
   // Ohne System-Prompt und Tags: das Ersatzmodell bekommt nur, was es über den Nutzer wissen muss
   const fallbackContext = [
@@ -335,5 +451,5 @@ export async function buildPromptContext(opts: PromptContextOptions, sources: Pa
     ...similar,
   ].join("\n\n");
 
-  return { fullPrompt, fallbackContext, shownFactIds };
+  return { fullPrompt, apiSystem, apiPrompt, fallbackContext, shownFactIds, shownKnowledgeIds };
 }

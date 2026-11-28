@@ -11,19 +11,22 @@
  * Die Tag-Namen sind Schnittstelle zu Modell und Prompts und bleiben im
  * Wortlaut.
  *
- * REMIND (#322) hat feste Stellen: `[REMIND: wann | Text]`. Die Zeit bleibt
+ * REMIND (#322, #571) hat zwei oder drei feste Stellen:
+ * `[REMIND: wann | Text | Regel]`, ohne Regel einmalig. Kein `|` im Text.
+ * Die Zeit und die optionale Kurzregel bleiben
  * hier Text; lesen und anlegen tut der Dienst (schedule/remind.ts). Fehlt
- * die Zeit oder der Text: keine Erinnerung.
+ * die Zeit oder der Text: gescheiterte Absicht für die Meldung im Gespräch.
  *
  * KNOWLEDGE (#317) hat feste Stellen statt Angaben:
  * `[KNOWLEDGE: Kategorie | Titel | Inhalt | Projekt]`, das Projekt darf
  * fehlen. Unbekannte Kategorie, leerer Titel oder Inhalt: kein Eintrag.
  */
+import { MEMORY_TAG_NAMES } from "../tag-protocol";
 import { isKnowledgeCategory } from "../knowledge-categories";
 import type { KnowledgeCategory } from "../store/types";
 
 /** Tags, die das Gedächtnis auswertet */
-export const MEMORY_TAG_NAMES = ["REMEMBER", "GOAL", "DONE", "CANCEL", "FORGET", "KNOWLEDGE", "REMIND"] as const;
+export { MEMORY_TAG_NAMES };
 
 export type TagName = (typeof MEMORY_TAG_NAMES)[number];
 
@@ -58,15 +61,16 @@ export type MemoryIntent =
   | { type: "cancel"; query: string }
   | { type: "forget"; query: string }
   | { type: "knowledge"; category: KnowledgeCategory; title: string; content: string; project?: string }
-  | { type: "remind"; when: string; text: string };
+  | ({ type: "remind" } & ReminderParts)
+  | { type: "remind-invalid" };
 
-/** Alle Vorkommen eines Tags in Textreihenfolge; leere Inhalte zählen nicht */
+/** Alle Vorkommen in Textreihenfolge; leere REMIND bleiben für die Fehlermeldung erhalten */
 export function readTags(text: string, name: TagName): RawTag[] {
   const pattern = new RegExp(`\\[${name}:([^\\]]*)\\]`, "gi");
   const found: RawTag[] = [];
   for (const match of text.matchAll(pattern)) {
     const body = match[1].trim();
-    if (body) found.push({ name, body, index: match.index ?? 0 });
+    if (body || name === "REMIND") found.push({ name, body, index: match.index ?? 0 });
   }
   return found;
 }
@@ -104,19 +108,23 @@ function knowledgeOf(body: string): Extract<MemoryIntent, { type: "knowledge" }>
   return project ? { type: "knowledge", category, title: rawTitle, content: rawContent, project } : { type: "knowledge", category, title: rawTitle, content: rawContent };
 }
 
-/** Inhalt eines REMIND-Tags: vor dem ersten `|` die Zeit, danach der Text (darf `|` enthalten); null, wenn eins fehlt */
-export function remindParts(body: string): { when: string; text: string } | null {
-  const cut = body.indexOf("|");
-  if (cut < 0) return null;
-  const when = body.slice(0, cut).trim();
-  const text = body.slice(cut + 1).trim();
-  return when && text ? { when, text } : null;
+export interface ReminderParts {
+  when: string;
+  text: string;
+  recurrence?: string;
 }
 
-/** Erinnerung aus einem REMIND-Inhalt; null, wenn Zeit oder Text fehlt */
-function remindOf(body: string): Extract<MemoryIntent, { type: "remind" }> | null {
+/** Zwei oder drei Stellen; auch eine leere Regel wird zur Prüfung weitergereicht */
+export function remindParts(body: string): ReminderParts | null {
+  const parts = body.split("|").map(part => part.trim());
+  if (parts.length < 2 || parts.length > 3 || !parts[0] || !parts[1]) return null;
+  return { when: parts[0], text: parts[1], ...(parts.length === 3 ? { recurrence: parts[2] } : {}) };
+}
+
+/** Erinnerung oder gescheiterte Absicht, wenn Zeit oder Text fehlt */
+function remindOf(body: string): Extract<MemoryIntent, { type: "remind" | "remind-invalid" }> {
   const parts = remindParts(body);
-  return parts ? { type: "remind", ...parts } : null;
+  return parts ? { type: "remind", ...parts } : { type: "remind-invalid" };
 }
 
 /**
@@ -141,9 +149,7 @@ export function parseMemoryIntents(text: string): MemoryIntent[] {
     ...queries("KNOWLEDGE")
       .map(knowledgeOf)
       .filter((entry): entry is Extract<MemoryIntent, { type: "knowledge" }> => entry !== null),
-    ...readTags(text, "REMIND")
-      .map(tag => remindOf(tag.body))
-      .filter((entry): entry is Extract<MemoryIntent, { type: "remind" }> => entry !== null),
+    ...readTags(text, "REMIND").map(tag => remindOf(tag.body)),
   ];
 }
 

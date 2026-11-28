@@ -1,5 +1,5 @@
 /**
- * Warnung zum Claude-Guthaben (Issue #346, src/lib/spend/credit.ts): ab
+ * Warnung zum Claude-Verbrauchszähler (Issue #346, src/lib/spend/credit.ts): ab
  * CREDIT_WARN_PCT (Standard 0,8) des wirksamen Limits (gelernt vor
  * CREDIT_CEILING_USD) genau einmal je Zyklus, auch bei parallelen
  * Buchungen, im nächsten Zyklus wieder. Ohne Limit, ohne aktive Messung und
@@ -75,13 +75,13 @@ describe("Schwelle", () => {
 
   test("genau bei der Schwelle (80 %): eine Warnung auf Deutsch ohne Modellwechsel-Versprechen", async () => {
     await bookEngineRun(claude(16));
-    expect(sent).toEqual(["💳 Du hast 80 % deines Claude-Guthabens verbraucht (16,00 $ von 20 $ in diesem Zyklus). Mehr mit /credit."]);
+    expect(sent).toEqual(["💳 Dein Claude-Verbrauchszähler steht bei 80 % der Obergrenze (16,00 $ von 20 $ in diesem Zählerzyklus). Die Obergrenze ist selbst gesetzt oder aus einem Limit-Fehler gelernt, kein nachgewiesenes Monatslimit. Mehr mit /credit."]);
   });
 
   test("über der Schwelle: Prozent und Betrag, danach im selben Zyklus keine zweite", async () => {
     await bookEngineRun(claude(10));
     await bookEngineRun(claude(6.4));
-    expect(sent).toEqual(["💳 Du hast 82 % deines Claude-Guthabens verbraucht (16,40 $ von 20 $ in diesem Zyklus). Mehr mit /credit."]);
+    expect(sent).toEqual(["💳 Dein Claude-Verbrauchszähler steht bei 82 % der Obergrenze (16,40 $ von 20 $ in diesem Zählerzyklus). Die Obergrenze ist selbst gesetzt oder aus einem Limit-Fehler gelernt, kein nachgewiesenes Monatslimit. Mehr mit /credit."]);
     await bookEngineRun(claude(1));
     await bookEngineRun(claude(5));
     expect(sent).toHaveLength(1);
@@ -99,7 +99,7 @@ describe("Schwelle", () => {
   test("parallele Buchungen über die Schwelle: genau eine Meldung", async () => {
     await Promise.all([bookEngineRun(claude(9)), bookEngineRun(claude(9)), bookEngineRun(claude(1)), bookEngineRun(claude(0.5))]);
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toStartWith("💳 Du hast ");
+    expect(sent[0]).toStartWith("💳 Dein Claude-Verbrauchszähler steht bei ");
     await Promise.all([bookEngineRun(claude(1)), bookEngineRun(claude(1))]);
     expect(sent).toHaveLength(1);
   });
@@ -112,27 +112,28 @@ describe("Schwelle", () => {
     expect(sent).toHaveLength(1);
     await bookEngineRun(claude(1));
     expect(sent).toHaveLength(2);
-    expect(sent[1]).toContain("(16,00 $ von 20 $ in diesem Zyklus)");
+    expect(sent[1]).toContain("(16,00 $ von 20 $ in diesem Zählerzyklus)");
   });
 
   test("gelerntes Limit hat Vorrang vor CREDIT_CEILING_USD", async () => {
     process.env.CREDIT_CEILING_USD = "100";
     await bookEngineRun(claude(9));
     await bookEngineRun(claude(1, { isError: true, text: "Claude AI usage limit reached" }));
-    // Limit gelernt bei 10 $: 100 % davon, Planhinweis und Warnung
+    // Stand beim Limit-Fehler: 10 $, Hinweis und Warnung
     expect(readCycle(15)?.observedCeilingUsd).toBe(10);
+    expect(sent.join(" ")).not.toMatch(/Plan hat sich|Guthaben|aufgebraucht/);
     expect(sent).toEqual([
-      "💳 Dein Claude-Guthaben war bei etwa 10,00 $ aufgebraucht, unter den eingestellten 100 $. Dein Plan hat sich offenbar geändert; tybo rechnet in diesem Zyklus mit dem gemessenen Wert. Mehr mit /plan.",
-      "💳 Du hast 100 % deines Claude-Guthabens verbraucht (10,00 $ von 10 $ in diesem Zyklus). Mehr mit /credit.",
+      "💳 Claude meldete einen Limit-Fehler beim Zählerstand 10,00 $, unter deiner eingestellten Obergrenze von 100 $. tybo rechnet in diesem Zählerzyklus mit 10,00 $ als Obergrenze. Das ist kein nachgewiesenes Monatslimit. Mehr mit /plan.",
+      "💳 Dein Claude-Verbrauchszähler steht bei 100 % der Obergrenze (10,00 $ von 10 $ in diesem Zählerzyklus). Die Obergrenze ist selbst gesetzt oder aus einem Limit-Fehler gelernt, kein nachgewiesenes Monatslimit. Mehr mit /credit.",
     ]);
   });
 
-  test("parallele Limit-Läufe: der Planhinweis kommt nur einmal", async () => {
+  test("parallele Limit-Läufe: der Hinweis zum Limit-Fehler kommt nur einmal", async () => {
     process.env.CREDIT_CEILING_USD = "100";
     addCycleSpend(10, 15);
     const limit = { isError: true, text: "You've hit your limit" };
     await Promise.all([bookEngineRun(claude(0.5, limit)), bookEngineRun(claude(0.5, limit)), bookEngineRun(claude(0.5, limit))]);
-    expect(sent.filter((t) => t.includes("Plan hat sich offenbar geändert"))).toHaveLength(1);
+    expect(sent.filter((t) => t.includes("Claude meldete einen Limit-Fehler"))).toHaveLength(1);
   });
 });
 
@@ -228,5 +229,5 @@ test("ohne Telegram: die Warnung geht über user-notify nur in die WebUI (Direkt
   await Bun.sleep(5);
   expect(outbox).toHaveLength(1);
   expect(outbox[0]).toMatchObject({ chatId: WEB_DM_CHAT_ID, format: "plain", source: "system" });
-  expect(outbox[0].text).toStartWith("💳 Du hast 85 % deines Claude-Guthabens verbraucht");
+  expect(outbox[0].text).toStartWith("💳 Dein Claude-Verbrauchszähler steht bei 85 % der Obergrenze");
 });

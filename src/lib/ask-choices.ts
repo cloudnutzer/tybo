@@ -1,3 +1,4 @@
+import { deferMemoryNotices, flushMemoryNotices, type MemoryNotices } from "./memory/notices";
 /**
  * Rückfragen des Modells ("Soll ich ...?") als Art "ask" im
  * Rückfragen-Register (Issue #335, Entscheidung 0017).
@@ -811,9 +812,10 @@ export function createAskChoices(deps: AskChoicesDeps): { handler: ChoiceHandler
       log(`[Rückfrage] Antwort zu ${choice.id} nicht gespeichert (${errorName(e)})`);
     }
     if (!saved) problems.push("Antwort nicht gespeichert");
+    const notices: MemoryNotices = [];
     let intentsError: unknown;
     try {
-      await processIntents(response, done.result.tools, record.intents);
+      await deferMemoryNotices(notices, () => processIntents(response, done.result.tools, record.intents));
     } catch (e) {
       intentsError = e;
     }
@@ -829,6 +831,7 @@ export function createAskChoices(deps: AskChoicesDeps): { handler: ChoiceHandler
       shown = await say(choice, response);
       log(`[Rückfrage] Antwort zu ${choice.id} ${shown ? "über den Meldeweg gezeigt" : "nirgends gezeigt"}`);
     }
+    await flushMemoryNotices(notices);
     if (shown && !saved) await say(choice, ASK_TEXT.notStored);
 
     const finished = await finish(store, choice, task.id, ref.askId, current => ({

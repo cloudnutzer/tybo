@@ -14,8 +14,13 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Api, Bot, GrammyError, HttpError, InlineKeyboard } from "grammy";
 import type { UserFromGetMe } from "grammy/types";
 import { createAgent, deleteAgent, restoreBuiltin } from "../src/agents/catalog";
+import { AGENT_NAMES } from "../src/agents/names";
+import { AGENT_TOKEN_MAP as SHARED_TOKEN_MAP, agentTokenEnvName as sharedTokenEnvName } from "../src/agents/token-names";
 import { AGENT_TOKEN_MAP, AgentIdentities, agentTokenEnvName, initFailureCategory } from "../src/channels/telegram/identities";
 import { AGENT_TOKEN_MAP as OLD_TOKEN_MAP, BotRegistry } from "../src/lib/bot-registry";
+import { FALLBACK_AGENT_NAMES } from "../src/web/agents";
+import { KEY_CATALOG } from "../src/web/key-catalog";
+import { STATUS_KEY_GROUPS } from "../src/web/status";
 import { isolateAgentCatalog } from "./catalog-fixture";
 
 isolateAgentCatalog();
@@ -94,17 +99,26 @@ describe("Token-Namen", () => {
     expect(agentTokenEnvName("a1-b2-c3")).toBe("TELEGRAM_BOT_TOKEN_A1_B2_C3");
   });
 
-  test("AGENT_TOKEN_MAP: abgeleitet, genau die sieben mitgelieferten Agenten ohne General", () => {
-    expect(AGENT_TOKEN_MAP).toEqual({
-      research: "TELEGRAM_BOT_TOKEN_RESEARCH",
-      content: "TELEGRAM_BOT_TOKEN_CONTENT",
-      finance: "TELEGRAM_BOT_TOKEN_FINANCE",
-      strategy: "TELEGRAM_BOT_TOKEN_STRATEGY",
-      critic: "TELEGRAM_BOT_TOKEN_CRITIC",
-      cto: "TELEGRAM_BOT_TOKEN_CTO",
-      coo: "TELEGRAM_BOT_TOKEN_COO",
-    });
-    for (const [agent, name] of Object.entries(AGENT_TOKEN_MAP)) expect(agentTokenEnvName(agent)).toBe(name);
+  test("fester Vertrag: sieben Tokens ohne General, Reihenfolge und Beschreibungen unverändert", () => {
+    // Feste Erwartungen statt aus dem Produktcode abgeleiteter Vergleichslisten.
+    const expected = [
+      ["research", "TELEGRAM_BOT_TOKEN_RESEARCH", "Eigener Bot für den Research-Agenten"],
+      ["content", "TELEGRAM_BOT_TOKEN_CONTENT", "Eigener Bot für den Content-Agenten"],
+      ["finance", "TELEGRAM_BOT_TOKEN_FINANCE", "Eigener Bot für den Finance-Agenten"],
+      ["strategy", "TELEGRAM_BOT_TOKEN_STRATEGY", "Eigener Bot für den Strategy-Agenten"],
+      ["critic", "TELEGRAM_BOT_TOKEN_CRITIC", "Eigener Bot für den Critic-Agenten"],
+      ["cto", "TELEGRAM_BOT_TOKEN_CTO", "Eigener Bot für den CTO-Agenten"],
+      ["coo", "TELEGRAM_BOT_TOKEN_COO", "Eigener Bot für den COO-Agenten"],
+    ];
+    const names = ["general", ...expected.map(([agent]) => agent)];
+    expect(AGENT_NAMES).toEqual(names);
+    expect(FALLBACK_AGENT_NAMES).toEqual(names);
+    expect(Object.entries(AGENT_TOKEN_MAP)).toEqual(expected.map(([agent, token]) => [agent, token]));
+    for (const [agent, token] of expected) expect(agentTokenEnvName(agent)).toBe(token);
+    expect(STATUS_KEY_GROUPS.find(g => g.group === "Telegram-Agentenbots")!.names)
+      .toEqual(expected.map(([, token]) => token));
+    expect(KEY_CATALOG.filter(e => e.name.startsWith("TELEGRAM_BOT_TOKEN_")))
+      .toEqual(expected.map(([, name, description]) => ({ name, description, group: "Telegram", editable: true })));
   });
 });
 
@@ -112,6 +126,8 @@ describe("alter Pfad src/lib/bot-registry.ts", () => {
   test("leitet für phone/task-turn.ts auf die Identitäten weiter", () => {
     expect(BotRegistry).toBe(AgentIdentities);
     expect(OLD_TOKEN_MAP).toBe(AGENT_TOKEN_MAP);
+    expect(AGENT_TOKEN_MAP).toBe(SHARED_TOKEN_MAP);
+    expect(agentTokenEnvName).toBe(sharedTokenEnvName);
   });
 });
 
@@ -301,6 +317,16 @@ describe("Mention-Routing", () => {
     await ctx.identities.initialize();
     return ctx;
   }
+
+  test("Befehlsnamen nur von angemeldeten aktiven Bots, nach Löschen und Wiederherstellen frisch", async () => {
+    const { identities } = await ready();
+    expect(identities.usernames()).toEqual(["research_Bot", "projekt_planer_Bot"]);
+    await deleteAgent("research");
+    expect(identities.usernames()).toEqual(["projekt_planer_Bot"]);
+    await restoreBuiltin("research");
+    expect(identities.usernames()).toEqual(["research_Bot", "projekt_planer_Bot"]);
+    expect(setup(envWith("research")).identities.usernames()).toEqual([]);
+  });
 
   test("mitgelieferter Agent, Groß- und Kleinschreibung egal, Text bereinigt", async () => {
     const { identities } = await ready();

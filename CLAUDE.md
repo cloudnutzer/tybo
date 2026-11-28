@@ -34,12 +34,12 @@ nicht.
 
 Erst die Bestandsaufnahme (nächster Abschnitt), dann einer der beiden Wege:
 
-1. **Neuer Rechner** (macOS, Linux, WSL): `curl -fsSL https://tybo.ai/install | sh`.
-   Der Installer prüft Git und Bun, klont nach `~/tybo` (anderer Ordner mit
-   `--dir`), führt `bun install` und `bun link` aus und startet danach den
-   Assistenten. Node.js, die Claude CLI und PM2 installiert er nicht.
-   Optionen und Updates: [`docs/einrichtung.md`](docs/einrichtung.md),
-   „Schnellweg: ein Befehl“.
+1. **Neuer Rechner:** `curl -fsSL https://tybo.ai/install | sh`.
+   Ohne lauffähige Claude CLI hält er vor dem Assistenten an.
+   Für einen anderen Motor: `j` bestätigen oder `--no-setup`, später
+   `tybo setup`, Schritt „Modelle und Fallback“.
+   Mit CLI oder Bestätigung: `tybo setup --web` (Browser) oder `tybo setup` (Terminal).
+   [Ablauf und Fortsetzen](docs/einrichtung.md#schnellweg-ein-befehl).
 2. **Vorhandener Checkout:** `bun install`, `bun link`, dann `tybo setup`
    (ohne `bun link`: `bun run setup`). `tybo setup --web` führt im Browser
    durch, `tybo setup <schritt>` nur durch einen Schritt, `tybo setup --liste`
@@ -57,7 +57,7 @@ eingerichtet sein (`src/setup/channels.ts`).
   eigenen Zugangsdaten
 - `suche`: semantische Suche über Embeddings; ohne sie gibt es Textsuche
 - `profil`: Name, Zeitzone und Beruf in `config/profile.md`
-- `modelle`: Standardmodell, Effort und Ersatzmodelle (OpenRouter, Ollama)
+- `modelle`: Motor, Modelle, Effort und Fallback; „Fortlaufende Gespräche je Topic?“ (Vorschlag Ja: `SESSION_MODE=resume`, Nein: `off` in `.env`)
 - `sprache`: Hören mit Parakeet auf diesem Rechner, Stimme fürs Vorlesen,
   Telefonhörer
 - `webui`: Chat im Browser mit Passwort
@@ -120,8 +120,8 @@ Danach nur die Schritte durchgehen, die `tybo setup --liste` als offen zeigt.
   ([mehr](docs/erweiterungen.md#sprachnachrichten-und-cloud-stimmen))
 - Anrufe von tybo: `/anruf` mit ElevenLabs und Twilio
   ([mehr](docs/erweiterungen.md#anrufe))
-- MCP-Server: `config/mcp-servers.json` oder `~/.claude.json`, Test mit
-  `bun run test:tools` ([mehr](docs/erweiterungen.md#mcp-server))
+- MCP-Server: Claude Code in `~/.claude.json` oder `.mcp.json`, Test im Chat;
+  Ersatzmodelle: `bun run test:tools` ([mehr](docs/erweiterungen.md#mcp-server))
 - Server-Betrieb und Hybrid: `TYBO_PROFILE`, `docs/telegram-webhook.md`
   ([mehr](docs/erweiterungen.md#server-und-hybrid))
 - Linux-Dienste nach Neustart und Abmelden: `pm2 startup` bzw.
@@ -179,12 +179,11 @@ Projektordner. Für ihn gilt:
 
 ## Arbeit am Code
 
-Wer an tybo entwickelt, statt es zu betreiben, startet oder importiert
-`src/bot.ts` nie (er würde mit demselben Telegram-Token pollen wie der laufende
-Bot) und ruft weder `restart:request` noch `launchctl` auf. Ausprobieren
-geht mit `bun run web:dev`, vor jedem Commit läuft `bun run check`. Die
-Befehle im nächsten Abschnitt dienen dem Betrieb; sie sind keine
-Aufforderung zum Testen.
+`src/bot.ts` nie starten oder importieren: Sein Polling stört den laufenden
+Bot mit demselben Telegram-Token. `restart:request` und `launchctl` sind verboten.
+Ausprobieren mit `bun run web:dev`. [Prüfregeln](CONTRIBUTING.md):
+kleine Änderungen mit `bun run check:schnell`, voller Nachweis mit
+`bun run check` in der CI. Die folgenden Befehle dienen dem Betrieb.
 
 ## Befehle
 
@@ -192,12 +191,12 @@ Aufforderung zum Testen.
 |---|---|
 | `tybo` | Chat im Terminal; `tybo help` zeigt alle Unterbefehle |
 | `tybo routinen` | Routinen wie `/routinen`; `einbinden`, `ausbinden` je Label (macOS) |
-| `tybo dienste` | Dienste einrichten; `software-update` und `wartung` nur, wenn genannt |
+| `tybo dienste` | Dienste einrichten; `software-update`, `wartung` und `datenbank-sicherung` nur, wenn genannt |
 | `tybo pruefen` | Prüfbericht über die Einrichtung, mit Exit-Code |
 | `tybo deinstallieren` | Dienste entfernen; Ordner, `.env` und Daten bleiben |
 | `bun run start` | Bot im Profil `local` (Polling); `bun run vps` im Profil `server` |
 | `bun run web:dev` | nur der Web-Server, ohne Telegram und ohne Bot |
-| `bun run check` | Typprüfung und alle Tests |
+| `bun run check`, `bun run check:schnell` | voller bzw. gezielter Check |
 | `bun run notify` | `--source <name>` mit `--text` oder `--file`, dazu `--caption`, `--topic` |
 | `bun run nachschlagen` | `"<suchtext>"` sucht in Fakten, Nachrichten, Wissensbasis und Bildern, Ausgabe als JSON; nur lesend |
 | `bun run job` | `start --title <titel> --brief <datei>`, `list`, `stop <id>`, `resume <id>`, `log <id>` |
@@ -207,8 +206,8 @@ Aufforderung zum Testen.
 | `bun run health` | Nachtcheck; `--no-send` nur anzeigen, `--no-model` ohne Modell |
 | `bun run updates` | Claude Code und Codex aktualisieren; `--apply` auch Bun und Homebrew, `--smoke` nur prüfen |
 
-Logs liegen in `logs/`, Fehler der Claude CLI in `logs/telegram-relay.error.log`. Kommt keine Antwort oder eine vom Ersatzmodell, scheitert meist die Claude
-CLI (Anmeldung, Abo-Limit, `PATH`); mehr in [Störungen](docs/troubleshooting.md).
+Claude-Fehler: `logs/telegram-relay.error.log`, unter PM2 `logs/telegram-relay.log`.
+Installation und Anmeldung im Reiter „Status“ prüfen. Abhilfe für [Anmeldung, Limit und Suchpfad](docs/troubleshooting.md#claude-code-antwortet-nicht).
 
 ## Wo was steht
 
@@ -236,7 +235,7 @@ CLI (Anmeldung, Abo-Limit, `PATH`); mehr in [Störungen](docs/troubleshooting.md
 
 - `src/bot.ts`: Einstieg des Bots, nur Verdrahtung
 - `src/app/`: Start, Beenden, Neustart, Health-Server, Hybrid
-- `src/channels/`: Telegram und WhatsApp
+- `src/channels/`: Telegram
 - `src/agents/`: die acht Agenten, Prompts, Zuordnung zu Topics
 - `src/lib/`: Kern (Turns, Motoren, Gedächtnis, Werkzeuge, Sprache)
 - `src/web/`: WebUI, Server und Oberfläche ([Doku](docs/webui/README.md))

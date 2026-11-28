@@ -67,6 +67,7 @@ import { ConversationStore } from "../src/web/store";
 import { UploadStore } from "../src/web/uploads";
 import type { VoicePort } from "../src/web/voice";
 import { createDevSpeech } from "./web-dev-speech";
+import { composerNeighbours } from "./web-check-shared";
 import type { Settings } from "../src/lib/settings";
 import { createCloneTts } from "../src/lib/speech/clone";
 import { speechDir } from "../src/lib/speech/parakeet";
@@ -693,8 +694,10 @@ try {
 
   // --- Knopf ------------------------------------------------------------------------------
   check("Knopf „Sprechen“ sichtbar und frei", await waitFor(`(b => b && !b.hidden && !b.disabled && b.getClientRects().length > 0)(document.getElementById("talk"))`));
-  const button = await js<any>(`(b => ({ label: b.getAttribute("aria-label"), svg: !!b.querySelector("svg"), next: b.nextElementSibling && b.nextElementSibling.id }))(document.getElementById("talk"))`);
-  check("Knopf: Name für Screenreader, inline SVG, vor Senden", /^Mit .+ sprechen$/.test(button.label) && button.svg && button.next === "send", JSON.stringify(button));
+  const button = await js<any>(`(b => ({ label: b.getAttribute("aria-label"), svg: !!b.querySelector("svg"), next: b.nextElementSibling && b.nextElementSibling.id, after: b.nextElementSibling && b.nextElementSibling.nextElementSibling && b.nextElementSibling.nextElementSibling.id }))(document.getElementById("talk"))`);
+  // Seit Issue #258 steht der Telefonhörer zwischen „Sprechen“ und „Senden“
+  check("Knopf: Name für Screenreader, inline SVG, vor Telefonhörer und Senden",
+    /^Mit .+ sprechen$/.test(button.label) && button.svg && button.next === composerNeighbours("talk").next && button.after === composerNeighbours("call").next, JSON.stringify(button));
   check("vor dem Tipp kein Mikrofon angefragt", (await js<number>(`window.__streams.length`)) === 0);
   await shootAll("sprechmodus-knopf", async () => {
     const size = await js<number>(`document.getElementById("talk").getBoundingClientRect().width`);

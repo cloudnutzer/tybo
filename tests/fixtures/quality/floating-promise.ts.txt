@@ -1,0 +1,2 @@
+export async function wirft(): Promise<void> { throw new Error("Absichtliche Gegenprobe"); }
+void wirft();

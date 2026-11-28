@@ -38,9 +38,9 @@ const MELDUNG = "PIPELINE-MELDUNG Issue 45 gemergt";
 function rows() {
   return [
     { id: 4, chat_id: USER, role: "assistant", content: MELDUNG, metadata: { display_only: true, source: "pipeline" }, created_at: NOW, session_key: `dm:${USER}` },
-    { id: 3, chat_id: USER, role: "assistant", content: "Antwort mit false", metadata: { display_only: false }, created_at: NOW, session_key: `dm:${USER}` },
-    { id: 2, chat_id: USER, role: "user", content: "Frage ohne metadata", metadata: null, created_at: NOW, session_key: `dm:${USER}` },
-    { id: 1, chat_id: USER, role: "user", content: "Frage mit leerem metadata", metadata: {}, created_at: NOW, session_key: `dm:${USER}` },
+    { id: 3, chat_id: USER, role: "assistant", content: "Antwort mit false Issue", metadata: { display_only: false }, created_at: NOW, session_key: `dm:${USER}` },
+    { id: 2, chat_id: USER, role: "user", content: "Frage ohne metadata Issue", metadata: null, created_at: NOW, session_key: `dm:${USER}` },
+    { id: 1, chat_id: USER, role: "user", content: "Frage mit leerem metadata Issue", metadata: {}, created_at: NOW, session_key: `dm:${USER}` },
   ];
 }
 
@@ -60,15 +60,15 @@ function messageReads(requests: FakeRequest[]): URL[] {
 }
 
 function expectFiltered(url: URL) {
-  expect(url.searchParams.get("or")).toBe(`(${NOT_DISPLAY_ONLY_FILTER})`);
+  expect(url.searchParams.getAll("or")).toContain(`(${NOT_DISPLAY_ONLY_FILTER})`);
   expect(url.searchParams.has("limit")).toBe(true);
 }
 
 function expectVisible(contents: string[]) {
   expect(contents).not.toContain(MELDUNG);
-  expect(contents).toContain("Antwort mit false");
-  expect(contents).toContain("Frage ohne metadata");
-  expect(contents).toContain("Frage mit leerem metadata");
+  expect(contents).toContain("Antwort mit false Issue");
+  expect(contents).toContain("Frage ohne metadata Issue");
+  expect(contents).toContain("Frage mit leerem metadata Issue");
 }
 
 test("isDisplayOnly: nur der Boolean true zählt", () => {
@@ -104,7 +104,7 @@ describe("Kontext-Leser", () => {
     fake();
     const context = await getConversationContext(USER, 10, null);
     expect(context).not.toContain(MELDUNG);
-    expect(context).toContain("Frage ohne metadata");
+    expect(context).toContain("Frage ohne metadata Issue");
   });
 
   test("searchMessages Textsuche: Filter vor dem Limit, Meldung fehlt", async () => {
@@ -113,7 +113,7 @@ describe("Kontext-Leser", () => {
     expect(f.requests[0].url.pathname).toBe("/functions/v1/search-memory");
     const [url] = messageReads(f.requests);
     expectFiltered(url);
-    expect(url.searchParams.get("content")).toBe("ilike.%Issue%");
+    expect(url.searchParams.getAll("or")).toContain("(content.ilike.*Issue*)");
     expectVisible(result.map(m => m.content));
   });
 
@@ -151,7 +151,7 @@ describe("Kontext-Leser", () => {
     const context = await getBoardMeetingContext(7);
     expectFiltered(messageReads(f.requests)[0]);
     expect(context).not.toContain(MELDUNG);
-    expect(context).toContain("Frage ohne metadata");
+    expect(context).toContain("Frage ohne metadata Issue");
   });
 
   test("Aufruferweg über den Store reicht die gefilterten Ergebnisse durch", async () => {
@@ -165,25 +165,34 @@ describe("Kontext-Leser", () => {
 });
 
 describe("Prompt-Aufbau", () => {
+  function promptFake() {
+    const f = useFakeSupabase({
+      rows,
+      edge: () => rows(),
+      respond: r => r.url.pathname === "/rest/v1/messages" && !r.url.searchParams.has("session_key")
+        ? Response.json(rows().map(row => ({ ...row, id: row.id + 10 }))) : undefined,
+    });
+    cleanups.push(() => f.restore());
+  }
   test("Voll-Prompt und Fallback-Kontext enthalten die Meldung nicht", async () => {
-    fake(name => (name === "search-memory" ? rows() : undefined));
+    promptFake();
     const { fullPrompt, fallbackContext } = await buildPromptContext({
       userMessage: "Was ist mit Issue 45?",
       chatId: USER,
       agentName: "general",
     });
     expect(fullPrompt).toContain("## RECENT CONVERSATION");
-    expect(fullPrompt).toContain("Frage ohne metadata");
+    expect(fullPrompt).toContain("Frage ohne metadata Issue");
     expect(fullPrompt).toContain("## SEMANTIC SEARCH RESULTS");
     expect(fullPrompt).not.toContain(MELDUNG);
-    expect(fallbackContext).toContain("Frage ohne metadata");
+    expect(fallbackContext).toContain("Frage ohne metadata Issue");
     expect(fallbackContext).not.toContain(MELDUNG);
   });
 
   test("Resume-Prompt enthält die Meldung nicht", async () => {
-    fake(name => (name === "search-memory" ? rows() : undefined));
+    promptFake();
     const prompt = await buildResumePrompt({ userMessage: "Was ist mit Issue 45?", chatId: USER });
-    expect(prompt).toContain("Frage ohne metadata");
+    expect(prompt).toContain("Frage ohne metadata Issue");
     expect(prompt).not.toContain(MELDUNG);
   });
 });
@@ -201,7 +210,7 @@ describe("history_search", () => {
     const output = await tool.handler({ query: "Issue", limit: 15 });
     const text = typeof output === "string" ? output : JSON.stringify(output);
     expect(text).not.toContain(MELDUNG);
-    expect(text).toContain("Frage ohne metadata");
+    expect(text).toContain("Frage ohne metadata Issue");
   });
 });
 

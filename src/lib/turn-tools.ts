@@ -22,6 +22,8 @@ import { bashNetworkReason, trustedGithubOwners } from "./bash-network";
 
 export interface ToolUse {
   name: string;
+  /** HTTP-Werkzeug der Ersatzkette: bloße MCP-Namen, nur feste Ausnahmen sind eigen. */
+  source?: "fallback";
   /** Dateipfad bzw. Suchpfad lesender Datei-Werkzeuge (Read, Grep, Glob, ...) */
   path?: string;
   /** Befehl eines Bash-Aufrufs, gekürzt auf MAX_COMMAND_CHARS */
@@ -39,6 +41,10 @@ export interface ToolUse {
 }
 
 export interface TurnTools {
+  /** Mindestens ein Versuch hat seine Werkzeugliste nicht geliefert. */
+  unknown?: boolean;
+  /** Epoche des aufrufenden Turns, schützt gegen ein gleichzeitiges /new. */
+  conversationEpoch?: number;
   uses: ToolUse[];
   /** Arbeitsverzeichnis des Aufrufs; relative Pfade gelten von hier aus */
   cwd?: string;
@@ -113,6 +119,9 @@ const READING_MCP_PATTERNS: [RegExp, string][] = [
   [/notion|slack|linear|github|jira|confluence|discord|telegram|whatsapp/i, "Dienst"],
 ];
 
+/** Eingebaute Ausgabewerkzeuge der Ersatzkette ohne fremde Leseinhalte. */
+const HARMLESS_FALLBACK_TOOLS = new Set(["telegram_send_document", "elevenlabs_tts"]);
+
 /** ElevenLabs-Systemwerkzeuge der Sprach-Brücke: steuern das Gespräch, liefern keine Inhalte */
 const HARMLESS_EXTERNAL_TOOLS = new Set([
   "end_call",
@@ -132,6 +141,7 @@ export type TurnToolsVerdict =
 /** Warum dieses Werkzeug fremde Inhalte gelesen hat; null, wenn nicht. */
 export function foreignReason(use: ToolUse, githubOwners: readonly string[] = trustedGithubOwners()): string | null {
   const name = use.name;
+  if (use.source === "fallback") return HARMLESS_FALLBACK_TOOLS.has(name) ? null : `${name} (Ersatzmodell)`;
   if (use.external) return HARMLESS_EXTERNAL_TOOLS.has(name) ? null : `${name} (externes Werkzeug)`;
   if (WEB_TOOLS.has(name)) return name;
   if (MCP_RESOURCE_TOOLS.has(name)) return `${name} (MCP-Ressource)`;
@@ -157,8 +167,8 @@ export function foreignReason(use: ToolUse, githubOwners: readonly string[] = tr
 
 /**
  * Einstufung eines Turns: unknown ohne Werkzeugliste, foreign sobald ein
- * Werkzeug fremde Inhalte gelesen hat, sonst own. Bash zählt nur mit
- * Netzabruf (bash-network.ts), lesende Datei-Werkzeuge nie. projectRoot
+ * Werkzeug fremde Inhalte gelesen hat, sonst own. Bash zählt bei Netzabruf
+ * oder Skriptausführung (bash-network.ts), lesende Datei-Werkzeuge nie. projectRoot
  * bleibt für die Aufrufer im Tor; die Einstufung hängt seit #525 nicht mehr
  * vom Ort einer Datei ab.
  */
@@ -167,7 +177,7 @@ export function classifyTurnTools(
   _projectRoot: string,
   options: { githubOwners?: readonly string[] } = {}
 ): TurnToolsVerdict {
-  if (!tools) return { status: "unknown" };
+  if (!tools || tools.unknown) return { status: "unknown" };
   const owners = options.githubOwners ?? trustedGithubOwners();
   const reasons: string[] = [];
   for (const use of tools.uses) {

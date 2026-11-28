@@ -4,10 +4,14 @@
  * und bleiben deshalb in snake_case; sie sind Schnittstelle, kein Stil.
  */
 
+export type { MessageSearchOptions } from "../../../supabase/functions/_shared/message-search";
+
 /** Eine Zeile aus messages: was der Nutzer oder tybo gesagt hat */
 export interface Message {
   id?: string;
   chat_id: string;
+  /** Such-RPCs liefern die Herkunft auch ohne Metadaten. bigint kann als Text ankommen. */
+  topic_id?: number | string | null;
   role: "user" | "assistant";
   content: string;
   /** topicId, msgId, messageId, display_only, agent und andere Zusätze */
@@ -251,6 +255,8 @@ export interface KnowledgeContextQuery {
   perTerm: number;
   /** Treffer nach Bedeutung */
   matches: number;
+  /** Eigene Schwelle für Folgenachrichten; ohne Angabe bleibt der Standard 0,7. */
+  matchThreshold?: number;
   /** Wirft, wenn Einträge nicht lesbar waren, statt sie still wegzulassen (Nachschlagen, #523) */
   strict?: boolean;
 }

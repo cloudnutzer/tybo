@@ -102,6 +102,13 @@ describe("Echter Lauf", () => {
       ["simulator-laufzeiten", "nichts", 0],
       ["caches", "ok", 1],
       ["logs", "ok", 1],
+      ["outbox", "nichts", 0],
+      ["jobs", "nichts", 0],
+      ["uploads", "nichts", 0],
+      ["web-uploads", "nichts", 0],
+      ["messages", "nichts", 0],
+      ["scheduled-tasks", "nichts", 0],
+      ["file-scheduled-tasks", "nichts", 0],
     ]);
     expect(await readMaintenanceState(f.root)).toEqual(s);
     expect(existsSync(join(f.root, "data", "wartung.lock"))).toBe(false);
@@ -247,7 +254,7 @@ describe("Echter Lauf", () => {
     const r = await command(f, []);
     expect(r.code).toBe(0);
     expect(f.calls).toEqual([]);
-    expect(state(f).lastRun.items.map(i => i.id)).toEqual(["caches", "logs"]);
+    expect(state(f).lastRun.items.map(i => i.id)).toEqual(["caches", "logs", "outbox", "jobs", "uploads", "web-uploads", "messages", "scheduled-tasks", "file-scheduled-tasks"]);
     expect(existsSync(join(f.home, ".cache/Homebrew/downloads/paket.tar.gz"))).toBe(false);
   });
 });

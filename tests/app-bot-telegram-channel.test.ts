@@ -14,6 +14,8 @@ import type { PreparedMedia } from "../src/lib/media-turn";
 import { sessionKeyFor } from "../src/lib/store/message-rules";
 import { createTelegramRuntime } from "../src/lib/telegram-runtime";
 import type { TurnTools } from "../src/lib/turn-tools";
+import type { Message } from "../src/lib/store/types";
+import { currentExecution } from "../src/lib/execution-context";
 
 const OWNER = "4242";
 const GROUP = -1001234567890;
@@ -30,6 +32,9 @@ async function waitFor(check: () => boolean): Promise<void> {
 
 function setup(reply = "Antwort") {
   const events: string[] = [];
+  const commandScopes: ReturnType<typeof currentExecution>[] = [];
+  const saved: Message[] = [];
+  const currentMessageIds: (string | undefined)[] = [];
   const tools = { names: ["WebSearch"] } as unknown as TurnTools;
   const targets: unknown[] = [];
   const intentTools: unknown[] = [];
@@ -46,6 +51,7 @@ function setup(reply = "Antwort") {
   const turns: BotTurns<Context> = {
     ask: async () => "nicht erwartet",
     askWithProgress: async (_ctx, prompt, chatId, agent, topicId, extras) => {
+      currentMessageIds.push(extras?.currentMessageId);
       events.push(`turn:${agent}:${chatId}:${topicId ?? "-"}:${prompt}`);
       extras?.onTools?.(tools);
       extras?.onQuestion?.(question);
@@ -59,9 +65,22 @@ function setup(reply = "Antwort") {
     ...base,
     agents: {
       ...base.agents,
+      usernames: () => ["research_bot"],
+      agentForMention: (text: string) => text.toLowerCase().includes("@research_bot")
+        ? { agent: "research", cleanedText: text.replace(/@research_bot/gi, "") } : null,
       sendAsAgent: async (agent: string, chatId: string, text: string, options?: { threadId?: number }) =>
         void events.push(`send:${agent}:${chatId}:${options?.threadId ?? "-"}:${text}`),
     },
+  };
+
+  const services = createBotCommandServices({ routineMenu: async () => false });
+  services.getGoal = async () => undefined;
+  services.requestBoardStop = () => "none";
+  services.abortEngineCalls = key => (commandScopes.push(currentExecution()), events.push(`abort:${key}`), 1);
+  services.goals!.action = async (key, action) => {
+    commandScopes.push(currentExecution());
+    events.push(`action:${key}:${action}`);
+    return { status: "missing" };
   };
 
   const prepared: PreparedMedia = {
@@ -79,13 +98,16 @@ function setup(reply = "Antwort") {
     env: { TELEGRAM_USER_ID: OWNER, TELEGRAM_BOT_TOKEN: "123:test" },
     runtime,
     turns,
-    choices: { topicChoices: {} as never, proactiveChoices: {} as never, reviewResults: {} as never },
-    services: createBotCommandServices({ routineMenu: async () => false }),
+    choices: {
+      topicChoices: {} as never, proactiveChoices: {} as never, reviewResults: {} as never,
+      jobReply: async () => (events.push("jobReply"), false),
+    },
+    services,
     isShuttingDown: () => false,
     afterTurn: (chatId, topicId) => void events.push(`afterTurn:${chatId}:${topicId ?? "-"}`),
     invokeBudget: 3,
     parts: {
-      saveMessage: async message => (events.push(`save:${message.role}:${message.content}`), true),
+      saveMessage: async message => (saved.push(message), events.push(`save:${message.role}:${message.content}`), true),
       processIntents: async (text, turnTools, target) => {
         events.push(`intents:${text}`);
         intentTools.push(turnTools);
@@ -104,16 +126,99 @@ function setup(reply = "Antwort") {
   });
 
   const handle = (update: Update) => channel.handlers.middleware()(new Context(update, api, me), async () => {});
-  return { events, handle, tools, targets, intentTools, sent };
+  return { events, handle, tools, targets, intentTools, sent, saved, currentMessageIds, commandScopes };
 }
 
 describe("wireTelegramChannel", () => {
+  test("Tippfehler ergeben eine Rückfrage als Klartext, auch mit eigenem Agenten-Botnamen", async () => {
+    for (const text of ["/hlep", "/HEPL@RESEARCH_BOT", "/stopp"]) {
+      const s = setup();
+      await s.handle({
+        update_id: 14,
+        message: { message_id: 14, date: 0, chat: { id: GROUP, type: "supergroup", title: "G" }, from, message_thread_id: 9, text },
+      } as Update);
+      await waitFor(() => s.sent.length > 0);
+      expect(s.sent).toEqual([{ chatId: GROUP, threadId: 9, text: text === "/stopp" ? "Meintest du /stop?" : "Meintest du /help?" }]);
+      expect(s.events).toEqual(["jobReply", `save:user:${text}`]);
+    }
+  });
+
+  test("gewöhnliche Pfade und bisherige Nicht-Befehle bleiben normale Texte", async () => {
+    for (const text of ["/usr/bin", "/etc", "/newspaper", "/k3 x", "/new foo"]) {
+      const s = setup();
+      await s.handle({
+        update_id: 15,
+        message: { message_id: 15, date: 0, chat: { id: Number(OWNER), type: "private", first_name: "Alex" }, from, text },
+      } as Update);
+      await waitFor(() => s.events.some(e => e.startsWith("afterTurn:")));
+      expect(s.events).toContain(`turn:general:${OWNER}:-:${text}`);
+      expect(s.sent).toEqual([]);
+    }
+  });
+
+  test("/start mit Agenten-Botname und Deep-Link-Payload begrüßt ohne Agenten-Turn", async () => {
+    const s = setup();
+    await s.handle({
+      update_id: 13,
+      message: { message_id: 13, date: 0, chat: { id: Number(OWNER), type: "private", first_name: "Alex" }, from, text: "/start@research_bot link_payload" },
+    } as Update);
+    await waitFor(() => s.sent.length > 0);
+    expect(s.sent[0].text).toContain("Hallo!");
+    for (const name of ["help", "new", "stop"]) expect(s.sent[0].text).toContain(`/${name}`);
+    expect(s.sent[0].text).not.toContain("link_payload");
+    expect(s.events.some(e => e.startsWith("turn:"))).toBe(false);
+  });
+
+  test("Menübefehle mit Pflicht-Argument: Nutzungshinweis im Topic, kein Agenten-Turn", async () => {
+    for (const [text, hint] of [["/critic", "Nutzung: /critic <idee>"], ["/VOICE@RESEARCH_BOT", "Nutzung: /voice <text>"]]) {
+      const s = setup();
+      await s.handle({
+        update_id: 12,
+        message: { message_id: 12, date: 0, chat: { id: GROUP, type: "supergroup", title: "G" }, from, message_thread_id: 9, text },
+      } as Update);
+      await waitFor(() => s.sent.length > 0);
+      expect(s.sent).toEqual([{ chatId: GROUP, threadId: 9, text: hint }]);
+      expect(s.events.some(e => e.startsWith("turn:"))).toBe(false);
+    }
+  });
+
+  test("/stop und /goal pause an Haupt- und Agenten-Bot erreichen ihre Aktionen, Originaltext bleibt", async () => {
+    for (const suffix of ["tybo_bot", "research_bot", "TYBO_BOT", "RESEARCH_BOT"]) {
+      for (const command of ["stop", "goal"]) {
+        const s = setup();
+        const text = `/${command.toUpperCase()}@${suffix}${command === "goal" ? " pause" : ""}`;
+        await s.handle({
+          update_id: 10,
+          message: { message_id: 10, date: 0, chat: { id: GROUP, type: "supergroup", title: "G" }, from, message_thread_id: 9, text },
+        } as Update);
+        await waitFor(() => s.sent.length > 0);
+        const key = sessionKeyFor(String(GROUP), 9);
+        expect(s.events).toContain(command === "stop" ? `abort:${key}` : `action:${key}:pause`);
+        expect(s.commandScopes).toEqual([undefined]);
+        expect(s.events.some(e => e.startsWith("turn:"))).toBe(false);
+        expect(s.saved[0]?.content).toBe(text);
+      }
+    }
+  });
+
+  test("Befehl an fremden Bot wird vor Job-Antwort und Speicherung still verworfen", async () => {
+    const s = setup();
+    await s.handle({
+      update_id: 11,
+      message: { message_id: 11, date: 0, chat: { id: GROUP, type: "supergroup", title: "G" }, from, text: "/stop@anderer_bot", reply_to_message: { message_id: 42 } },
+    } as Update);
+    expect(s.events).toEqual([]);
+    expect(s.saved).toEqual([]);
+    expect(s.sent).toEqual([]);
+  });
+
   test("Text: Turn, dann gemeinsamer Abschluss mit Merk-Tor, /goal, Versand vom Agenten, Rückfrage und Fäden", async () => {
     const s = setup();
     await s.handle({ update_id: 1, message: { message_id: 5, date: 0, chat: { id: Number(OWNER), type: "private", first_name: "Alex" }, from, text: "Wie wird das Wetter?" } } as Update);
     await waitFor(() => s.events.some(e => e.startsWith("afterTurn")));
 
     expect(s.events).toEqual([
+      "jobReply",
       "save:user:Wie wird das Wetter?",
       `turn:general:${OWNER}:-:Wie wird das Wetter?`,
       "save:assistant:Antwort",
@@ -126,6 +231,8 @@ describe("wireTelegramChannel", () => {
     ]);
     // Das Merk-Tor sieht die Werkzeuge des Turns und das Gespräch
     expect(s.intentTools).toEqual([s.tools]);
+    expect(s.currentMessageIds[0]).toBeString();
+    expect(s.currentMessageIds).toEqual([s.saved[0]!.metadata?.msgId as string]);
     expect(s.targets).toEqual([{ chatId: OWNER, topicId: undefined, origin: "Telegram" }]);
   });
 
@@ -159,6 +266,8 @@ describe("wireTelegramChannel", () => {
     ]);
     expect(s.intentTools).toEqual([s.tools]);
     expect(s.targets).toEqual([{ chatId: String(GROUP), topicId: 9, origin: "Telegram", foreignInput: "Foto" }]);
+    expect(s.currentMessageIds[0]).toBeString();
+    expect(s.currentMessageIds).toEqual([s.saved[0]!.metadata?.msgId as string]);
     // Versand im Gespräch der Nachricht, vor der Rückfrage
     expect(s.sent.map(m => ({ chatId: m.chatId, threadId: m.threadId, text: m.text }))).toEqual([{ chatId: GROUP, threadId: 9, text: "Antwort (nachbereitet)" }]);
   });

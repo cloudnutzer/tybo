@@ -7,6 +7,8 @@
  * list_scheduled_tasks, cancel_scheduled_task. Ist mcpManager nicht bereit,
  * nur die vier eigenen. Die eigenen Namen sind reserviert: ein gleichnamiges
  * Server-Werkzeug wird nicht angeboten.
+ * Die Liste ist nach Namen sortiert; ask_user steht immer darin. Eine Pause
+ * entsteht nur mit Rückfragen-Register, sonst erhält das Modell ein Fehlerergebnis.
  *
  * Ausgeführt wird immer über mcpManager.callTool (Built-ins über
  * callBuiltinTool samt Verfügbarkeit und Freigabe, schreibende
@@ -28,8 +30,8 @@ import type { AnthropicToolDef } from "../anthropic-stream";
 import type { ChoiceConversation } from "../choices";
 import { currentExecution } from "../execution-context";
 import { mcpManager, type McpManager } from "../mcp/manager";
-import { parseReminderTime, reminderChat } from "../schedule/remind";
-import { reminderRef, parseReminderRef } from "../schedule/overview";
+import { prepareReminder, reminderChat, reminderFailureText } from "../schedule/remind";
+import { reminderRef, parseReminderRef, recurrenceText } from "../schedule/overview";
 import { shortStamp } from "../schedule/planner";
 import { getScheduleStore } from "../schedule/store";
 import type { ScheduledTask, ScheduleStore } from "../schedule/contract";
@@ -108,17 +110,23 @@ const SCHEDULE_DEFS: AnthropicToolDef[] = [
   {
     name: SCHEDULE_TASK,
     description:
-      "Create a one-time reminder in this conversation. 'when' uses the same notation as the REMIND tag " +
-      "(e.g. 'morgen 9 Uhr', 'in 2 Stunden', 'Freitag 8:15', ISO time). The user confirms before it is created.",
+      "Einmalige Erinnerung oder Serie in diesem Gespräch anlegen, nach Freigabe des Nutzers. " +
+      "when nennt den ersten Termin wie beim REMIND-Tag (etwa 'morgen 9 Uhr', 'in 2 Stunden', 'Freitag 8:15', ISO). " +
+      "Bei weekly muss when den gewünschten Wochentag nennen, etwa 'Montag 8:00'. " +
+      "weekdays beginnt frühestens am nächsten passenden Werktag. Für dieselbe Bitte keinen zusätzlichen REMIND-Tag ausgeben.",
     input_schema: {
       type: "object",
-      properties: { text: { type: "string" }, when: { type: "string" } },
+      properties: {
+        text: { type: "string" },
+        when: { type: "string" },
+        recurrence: { type: "string", description: "Optional: daily, weekdays, weekly oder every Nh (n ganze Stunden ab 1, etwa every 2h). Nur diese Kurzformen, ohne eigene Uhrzeit oder Wochentag. Ohne Parameter einmalig." },
+      },
       required: ["text", "when"],
     },
   },
   {
     name: LIST_SCHEDULED,
-    description: "List the pending reminders of this conversation with their id and due time.",
+    description: "Wartende Erinnerungen dieses Gesprächs mit Kennung, Termin und Wiederholung auflisten.",
     input_schema: { type: "object", properties: {} },
   },
   {
@@ -148,13 +156,13 @@ export interface ToolOffer {
   defs: AnthropicToolDef[];
   /** Namen, die ausgeführt werden dürfen (ohne ask_user) */
   callable: Set<string>;
-  /** ask_user angeboten: nur dann wird aus einem Aufruf eine Pause */
+  /** Rückfragen-Register vorhanden: nur dann wird aus ask_user eine Pause. */
   ask: boolean;
 }
 
 /**
- * Angebot für einen Lauf. Mit allowedTools nur Werkzeuge aus der Liste, ask_user
- * nur bei ask true (Lauf mit Rückfragen-Register, EngineRequest.questions bzw. answersQuestion).
+ * Angebot für einen Lauf. Mit allowedTools nur Werkzeuge aus der Liste, dazu
+ * immer ask_user. ask erlaubt nur die Pause (questions bzw. answersQuestion).
  * Ein Agent mit Namen der Claude-CLI (Read, WebSearch) bekommt so keine
  * Registry-Werkzeuge (vorsichtige Auslegung).
  */
@@ -170,7 +178,10 @@ export function toolOffer(host: ApiToolHost, allowedTools: string[] | undefined,
   const defs = [...hosted, ...SCHEDULE_DEFS].filter((t) => permitted(t.name));
   const seen = new Set<string>();
   const unique = defs.filter((t) => (seen.has(t.name) ? false : (seen.add(t.name), true)));
-  return { defs: ask ? [...unique, ASK_USER_DEF] : unique, callable: new Set(unique.map((t) => t.name)), ask };
+  // Ein Konfigurationswechsel während einer Werkzeugrunde darf das Angebot
+  // dieses Laufs nicht nachträglich verändern, auch nicht sein Schema.
+  return { defs: structuredClone([...unique, ASK_USER_DEF]).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+    callable: new Set(unique.map((t) => t.name)), ask };
 }
 
 // ---------------------------------------------------------------------------
@@ -276,7 +287,8 @@ const NO_CONVERSATION = "Kein Gespräch bestimmbar, nichts geplant.";
 const STORE_DOWN = "Die Ablage für Erinnerungen ist gerade nicht erreichbar.";
 
 function line(task: ScheduledTask, zone: string): string {
-  return `${reminderRef(task.id)} · ${shortStamp(Date.parse(task.dueAt), zone)} · ${task.text}`;
+  const rule = recurrenceText(task.recurrence);
+  return `${reminderRef(task.id)} · ${shortStamp(Date.parse(task.dueAt), zone)} · ${task.text}${rule ? ` · ${rule}` : ""}`;
 }
 
 function sameChat(task: ScheduledTask, where: { chatId: string; topicId: number | null }): boolean {
@@ -298,13 +310,20 @@ export async function runScheduleTool(name: string, input: Record<string, unknow
     const text = typeof input.text === "string" ? input.text.trim() : "";
     const when = typeof input.when === "string" ? input.when.trim() : "";
     if (!text || text.length > SCHEDULE_TEXT_MAX) return fail("schedule_task braucht einen Text (höchstens 1.000 Zeichen).");
-    const dueAt = parseReminderTime(when, { now: new Date(d.now()), timeZone: zone });
-    if (!dueAt) return fail(`Die Zeitangabe „${when.slice(0, 80)}“ ist nicht lesbar, nichts angelegt.`);
-    const denied = await d.authorize(gate(SCHEDULE_TASK, `Erinnerung anlegen: ${text.slice(0, 80)}`), { text, when: dueAt.toISOString() });
+    const plan = prepareReminder(when, input.recurrence, { now: new Date(d.now()), timeZone: zone });
+    if (!plan.ok) return fail(reminderFailureText(plan));
+    const rule = recurrenceText(plan.recurrence);
+    const denied = await d.authorize(gate(SCHEDULE_TASK, `${rule ? "Serie" : "Erinnerung"} anlegen: ${text.slice(0, 80)}${rule ? ` (${rule})` : ""}`), {
+      text, when: plan.dueAt.toISOString(), ...(plan.recurrence ? { recurrence: plan.recurrence } : {}),
+    });
     if (denied) return denied;
-    const task = await d.store().add({ ...where, kind: "reminder", text, dueAt });
-    if (!task) return fail(STORE_DOWN);
-    return ok(`Erinnerung angelegt. Kennung ${reminderRef(task.id)}, fällig ${shortStamp(Date.parse(task.dueAt), zone)}.`);
+    try {
+      const task = await d.store().add({ ...where, kind: "reminder", text, dueAt: plan.dueAt, recurrence: plan.recurrence });
+      if (task) return ok(`${rule ? "Serie" : "Erinnerung"} angelegt. Kennung ${reminderRef(task.id)}, fällig ${shortStamp(Date.parse(task.dueAt), zone)}${rule ? `, ${rule}` : ""}.`);
+    } catch {
+      // Auch ein unerwarteter Ablagefehler liefert ein Fehlerergebnis ohne Inhalte.
+    }
+    return fail(reminderFailureText({ reason: "storage" }));
   }
 
   if (name === LIST_SCHEDULED) {

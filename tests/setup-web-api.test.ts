@@ -8,12 +8,13 @@
  */
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { parseEnvContent } from "../src/lib/env-file";
 import { createKeysApi } from "../src/web/keys";
 import { CLAUDE_LOGIN_NOT_CHECKED } from "../src/setup/steps/prerequisites";
 import { noModelProviders, REDACTED_MESSAGE, redactKnown } from "../src/setup/web-server";
-import { cleanup, FAKE, FULL_ENV, leakedSecrets, makeCtx } from "./setup-fixture";
+import { backupsOf, cleanup, FAKE, FULL_ENV, leakedSecrets, makeCtx } from "./setup-fixture";
 import { get, login, post, PROFILE, readyOptions, startSetup, type Started } from "./setup-web-fixture";
 
 const running: Started[] = [];
@@ -35,6 +36,125 @@ async function body(res: Response) {
   const text = await res.text();
   return { text, data: JSON.parse(text) };
 }
+
+describe("Claude-Pfad im Browser übernehmen", () => {
+  async function localSetup() {
+    const ctx = await makeCtx({ env: "# bleibt\n" });
+    const local = join(ctx.home, ".local", "bin", "claude");
+    await mkdir(dirname(local), { recursive: true });
+    await writeFile(local, "#!/bin/sh\n", { mode: 0o755 });
+    const asked: string[] = [];
+    ctx.providers.claudeVersion = async path => {
+      asked.push(path);
+      return path === local ? { ok: true, message: "Claude CLI 2.1.300" } : { ok: false, message: "Claude CLI nicht gefunden.", notFound: true };
+    };
+    return { ...await start({ ctx }), local, asked };
+  }
+  const path = "/api/setup/steps/voraussetzungen";
+
+  test("Knopf speichert nur den Server-Pfad; danach erledigt, ohne Pfadwert in Antwort oder Log", async () => {
+    const { s, cookie, local } = await localSetup();
+    const before = await body(await get(s, path, cookie));
+    expect(before.data).toMatchObject({ canApply: true, fields: [], confirmation: { input: "useLocalClaude", acceptLabel: "Pfad verwenden" } });
+    expect(before.text).not.toContain(s.ctx.home);
+    await post(s, path + "/test", { values: { useLocalClaude: "true" } }, cookie);
+    expect((await envOf(s)).CLAUDE_PATH).toBeUndefined();
+    const result = await body(await post(s, path + "/apply", { values: { useLocalClaude: "true" } }, cookie));
+    expect(result.data).toMatchObject({ ok: true, changed: ["CLAUDE_PATH"] });
+    expect((await envOf(s)).CLAUDE_PATH).toBe(local);
+    expect(result.text).not.toContain(local);
+    expect(s.logs.join("\n")).not.toContain(local);
+    const after = await body(await get(s, path, cookie));
+    expect(after.data).toMatchObject({ state: "erledigt", canApply: false, confirmation: null });
+    expect(after.text).not.toContain(local);
+    const tested = await body(await post(s, path + "/test", { values: {} }, cookie));
+    expect(tested.data.ok).toBe(true);
+    expect(tested.data.message).toContain("~/.local/bin/claude");
+    expect(tested.data.message).toContain("prüft die Einrichtung im Browser nicht");
+    expect(s.ctx.providers.calls.some(c => c.method === "claudeProbe")).toBe(false);
+  });
+
+  test("mitgeschickter Pfad wird abgelehnt und nie ausgeführt oder gespeichert", async () => {
+    const { s, cookie, asked } = await localSetup();
+    const result = await post(s, path + "/apply", { values: { useLocalClaude: "true", CLAUDE_PATH: "/fremdes/programm" } }, cookie);
+    expect(result.status).toBe(400);
+    expect(await result.text()).not.toContain("/fremdes/programm");
+    expect(asked).not.toContain("/fremdes/programm");
+    expect(await readFile(s.ctx.envPath, "utf8")).toBe("# bleibt\n");
+    expect(await backupsOf(s.ctx)).toEqual([]);
+  });
+
+  test.each([{}, { useLocalClaude: "false" }])("ohne Zustimmung: %j", async values => {
+    const { s, cookie } = await localSetup();
+    expect((await post(s, path + "/apply", { values }, cookie)).status).toBe(422);
+    expect(await readFile(s.ctx.envPath, "utf8")).toBe("# bleibt\n");
+    expect(await backupsOf(s.ctx)).toEqual([]);
+  });
+
+  test("Datei nach Anzeige verschwunden: Zustimmung schreibt nichts", async () => {
+    const { s, cookie, local } = await localSetup();
+    expect((await (await get(s, path, cookie)).json()).canApply).toBe(true);
+    await rm(local);
+    expect((await post(s, path + "/apply", { values: { useLocalClaude: "true" } }, cookie)).status).toBe(422);
+    expect((await envOf(s)).CLAUDE_PATH).toBeUndefined();
+    expect(await backupsOf(s.ctx)).toEqual([]);
+  });
+
+  test("Normalfall bleibt reine Prüfung", async () => {
+    const { s, cookie } = await start();
+    expect(await (await get(s, path, cookie)).json()).toMatchObject({ canTest: true, canApply: false, confirmation: null, fields: [] });
+  });
+});
+
+describe("Kimi K3 im Einrichtungsbrowser", () => {
+  test("Eingabe des Schlüssels zeigt Erklärung und Ja/Nein; Nein wird als Einstellung gespeichert", async () => {
+    const { s, cookie } = await start({ env: "SESSION_MODE=off\n" });
+    const path = "/api/setup/steps/modelle";
+    const before = await body(await get(s, path, cookie));
+    expect(before.data.fields.find((f: any) => f.name === "FALLBACK_K3").visible).toBe(false);
+    expect(before.data.fields.find((f: any) => f.name === "OPENROUTER_API_KEY").help).toContain("Erste Stufe ist standardmäßig Kimi K3");
+    const view = await body(await post(s, path + "/view", { values: {}, present: ["OPENROUTER_API_KEY"] }, cookie));
+    expect(view.data.fields.find((f: any) => f.name === "FALLBACK_K3")).toMatchObject({ kind: "yesno", default: "true", set: false, visible: true });
+    expect(view.text).not.toContain(FAKE.openrouterKey);
+    expect(await Bun.file(s.ctx.settingsPath).exists()).toBe(false);
+    const saved = await body(await post(s, path + "/apply", { values: { OPENROUTER_API_KEY: FAKE.openrouterKey, FALLBACK_K3: "false" } }, cookie));
+    expect(saved.data.ok).toBe(true);
+    expect(JSON.parse(await readFile(s.ctx.settingsPath, "utf8"))).toEqual({ fallback: { k3: false } });
+    expect((await envOf(s)).FALLBACK_K3).toBeUndefined();
+    const reloaded = await body(await get(s, path, cookie));
+    expect(reloaded.data.fields.find((f: any) => f.name === "FALLBACK_K3").set).toBe(true);
+    await post(s, path + "/apply", { values: {} }, cookie);
+    expect(JSON.parse(await readFile(s.ctx.settingsPath, "utf8"))).toEqual({ fallback: { k3: false } });
+  });
+});
+
+describe("Session-Frage im Browser", () => {
+  test("Vorschlag Ja, Ansicht und Prüfungen schreiben nichts; Speichern schreibt resume", async () => {
+    const before = "# bestehende Installation\nUSER_NAME=Alex\n";
+    const { s, cookie } = await start({ env: before });
+    const { data } = await body(await get(s, "/api/setup/steps/modelle", cookie));
+    expect(data.fields.at(-1)).toMatchObject({ name: "SESSION_MODE", label: "Fortlaufende Gespräche je Topic?", kind: "yesno", default: "true", set: false });
+    await post(s, "/api/setup/steps/modelle/view", { values: {} }, cookie);
+    await post(s, "/api/setup/steps/modelle/test", { values: {} }, cookie);
+    await post(s, "/api/setup/steps/pruefung/test", { values: {} }, cookie);
+    expect(await readFile(s.ctx.envPath, "utf8")).toBe(before);
+    expect(await backupsOf(s.ctx)).toEqual([]);
+    const saved = await body(await post(s, "/api/setup/steps/modelle/apply", { values: {} }, cookie));
+    expect(saved.data).toMatchObject({ ok: true, changed: ["SESSION_MODE"] });
+    expect((await envOf(s)).SESSION_MODE).toBe("resume");
+    expect(await Bun.file(s.ctx.settingsPath).exists()).toBe(false);
+  });
+
+  test("Nein schreibt off, danach leeres Formular erhält off", async () => {
+    const { s, cookie } = await start({ env: "SESSION_MODE=resume\n" });
+    const saved = await body(await post(s, "/api/setup/steps/modelle/apply", { values: { SESSION_MODE: "false" } }, cookie));
+    expect(saved.data).toMatchObject({ ok: true, changed: ["SESSION_MODE"] });
+    expect((await envOf(s)).SESSION_MODE).toBe("off");
+    const kept = await body(await post(s, "/api/setup/steps/modelle/apply", { values: {} }, cookie));
+    expect(kept.data).toMatchObject({ ok: true, changed: [] });
+    expect((await envOf(s)).SESSION_MODE).toBe("off");
+  });
+});
 
 describe("Übersicht und Schritte", () => {
   test("Übersicht: alle Schritte mit Status, keine Werte", async () => {
@@ -98,7 +218,7 @@ describe("Übersicht und Schritte", () => {
     expect(data.fields.filter((f: any) => f.visible).map((f: any) => f.name)).toEqual(["DB_BACKEND", "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY"]);
     expect(data.fields.map((f: any) => f.name)).not.toContain("DB_SWITCH_CONFIRM");
     const webui = await body(await post(s, "/api/setup/steps/webui/view", { values: { WEB_ENABLED: "true" } }, cookie));
-    expect(webui.data.fields.every((f: any) => f.visible)).toBe(true);
+    expect(webui.data.fields.filter((f: any) => f.visible).map((f: any) => f.name)).toEqual(["WEB_ENABLED", "WEB_PASSWORD", "WEB_HOST", "WEB_PORT"]);
   });
 });
 

@@ -10,7 +10,7 @@
  * In einer Kette müssen alle Teile verständlich sein. Nicht unterstützte
  * Optionen, Wrapper, Zustandsänderungen oder Shell-Syntax verhindern die
  * gh-Ausnahme. Netzprogramme werden auch nach der Shell-Wortbildung erkannt.
- * Die bisherige Einstufung reiner Befehle ohne gh oder Netzabruf bleibt.
+ * Issue #580 ergänzt feste Interpreter und osascript. Lokales Lesen bleibt eigen.
  * Dies ist eine Herkunftsprüfung für Merk-Tags, keine Shell-Sandbox.
  */
 
@@ -70,6 +70,7 @@ const GH_API_VALUE_FLAGS = new Set([
 ]);
 
 export const NETWORK_REASON = "Bash mit Netzabruf";
+export const SCRIPT_REASON = "Bash mit Skript oder App-Zugriff";
 export const GH_REASON = "gh mit fremdem oder unklarem Repo";
 
 /** GitHub-Konten aus TYBO_TRUSTED_GITHUB_OWNERS (durch Komma oder Leerzeichen getrennt), klein geschrieben */
@@ -441,6 +442,8 @@ interface ShellScan {
   safe: boolean;
   foreign: boolean;
   network: boolean;
+  script: boolean;
+  trustedScript: boolean;
 }
 
 /** Nur zur vorsichtigen Erkennung, nie zur Freigabe eines Aufrufs. */
@@ -451,16 +454,28 @@ function mentionsGh(text: string): boolean {
 /** Diese Programme führen ihre Argumente nicht als weitere Befehle aus. */
 const LOCAL_PROGRAMS = new Set(["cat", "head", "tail", "wc", "ls", "echo", "true", "false", "pwd", "grep", "cut", "tr", "uniq"]);
 const SHELL_PROGRAMS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+const INTERPRETER = /^(?:python(?:[23](?:\.\d+)?)?|node(?:js)?|bun|bunx|npx|npm|deno|ruby|perl)$/;
+const OWN_BUN_SCRIPTS = new Set(["notify", "job", "nachschlagen", "check"]);
+const SCRIPT_FILE = /\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|mts|cts|rb|pl)$/i;
+
+/** Nur die fest benannten Formen, keine Analyse oder Ausführung des Skriptinhalts. */
+function scriptProgram(text: string): boolean {
+  const name = baseName(text);
+  return name === "osascript" || INTERPRETER.test(name) || SHELL_PROGRAMS.has(name)
+    || name === "source" || name === "." || name === "eval" || SCRIPT_FILE.test(text);
+}
 
 function scanShell(text: string, owners: ReadonlySet<string>, depth: number): ShellScan {
-  const scan: ShellScan = { gh: false, safe: true, foreign: false, network: NETWORK_COMMAND.test(text) };
+  const scan: ShellScan = { gh: false, safe: true, foreign: false, network: NETWORK_COMMAND.test(text), script: false, trustedScript: false };
   const merge = (other: ShellScan) => {
     scan.gh ||= other.gh;
     scan.safe &&= other.safe;
     scan.foreign ||= other.foreign;
     scan.network ||= other.network;
+    scan.script ||= other.script;
+    scan.trustedScript ||= other.trustedScript;
   };
-  if (depth > MAX_DEPTH) return { ...scan, gh: mentionsGh(text), safe: false };
+  if (depth > MAX_DEPTH) return { ...scan, gh: mentionsGh(text), safe: false, script: true };
   const lexed = lexShell(text);
   scan.safe = !lexed.broken && !lexed.pattern && !lexed.unsupported;
   const words = [...lexed.commands.flat(), ...lexed.redirects];
@@ -470,8 +485,11 @@ function scanShell(text: string, owners: ReadonlySet<string>, depth: number): Sh
   if (lexed.redirects.some(word => !literal(word) || /^\/dev\/(tcp|udp)\//.test(word.text))) scan.safe = false;
 
   const command = (args: ShellWord[], level: number, assignments = false): ShellScan => {
-    const opaque: ShellScan = { gh: args.some(word => mentionsGh(word.text)), safe: false, foreign: false, network: false };
-    const local: ShellScan = { gh: false, safe: true, foreign: false, network: false };
+    // Punkt und source lesen nur an Programmposition ein Skript, nicht als gewöhnliche Argumente.
+    const opaque: ShellScan = { gh: args.some(word => mentionsGh(word.text)), safe: false, foreign: false, network: false,
+      script: args.some((word, index) => scriptProgram(word.text)
+        && (index === 0 || (!SCRIPT_FILE.test(word.text) && ![".", "source"].includes(baseName(word.text))))), trustedScript: false };
+    const local: ShellScan = { gh: false, safe: true, foreign: false, network: false, script: false, trustedScript: false };
     if (level > MAX_DEPTH || args.length === 0) return opaque;
     const program = args[0]!;
     if (!literal(program)) return { ...opaque, gh: opaque.gh || !!program.glob };
@@ -496,13 +514,22 @@ function scanShell(text: string, owners: ReadonlySet<string>, depth: number): Sh
       return command(rest, level + 1, name === "env");
     }
     if (SHELL_PROGRAMS.has(name)) {
-      if (args.length !== 3 || !literal(args[1]) || args[1].text !== "-c" || !literal(args[2])) return opaque;
+      if (args.length === 2 && literal(args[1]) && ["--version", "--help"].includes(args[1].text)) return local;
+      if (args.length !== 3 || !literal(args[1]) || !["-c", "-lc", "-cl"].includes(args[1].text) || !literal(args[2])) return { ...opaque, script: true };
       return scanShell(args[2].text, owners, level + 1);
     }
     if (name === "eval") {
       if (!args.slice(1).every(literal)) return opaque;
       return scanShell(args.slice(1).map(word => word.text).join(" "), owners, level + 1);
     }
+    if (INTERPRETER.test(name)) {
+      if (args.length === 2 && literal(args[1]) && ["--version", "-V", "-v", "--help", "-h"].includes(args[1].text)) return local;
+      if (name === "bun" && literal(args[1]) && args[1].text === "run" && literal(args[2]) && OWN_BUN_SCRIPTS.has(args[2].text)) {
+        return { ...local, trustedScript: true };
+      }
+      return { ...opaque, script: true };
+    }
+    if (name === "osascript" || name === "source" || name === "." || SCRIPT_FILE.test(program.text)) return { ...opaque, script: true };
     if (LOCAL_PROGRAMS.has(name) && args.slice(1).every(word => !word.unclear)) return local;
     // Nur die hier benannten lesenden Git-Formen, keine Konfiguration,
     // Aliase oder Unterbefehle, die Programme aus Argumenten starten.
@@ -517,10 +544,11 @@ function scanShell(text: string, owners: ReadonlySet<string>, depth: number): Sh
   return scan;
 }
 
-/** Grund für fremde Inhalte; null, wenn kein Netzabruf oder vollständig belegte gh-Ausnahme. */
+/** Grund für fremde Inhalte; null, wenn weder Netzabruf noch riskanter Skriptaufruf erkennbar ist. */
 export function bashNetworkReason(command: string, owners: readonly string[] = trustedGithubOwners()): string | null {
   const scan = scanShell(command, new Set(owners.map(owner => owner.toLowerCase())), 0);
   if (scan.network) return NETWORK_REASON;
   if (scan.foreign || (scan.gh && !scan.safe)) return GH_REASON;
+  if (scan.script || (scan.trustedScript && !scan.safe)) return SCRIPT_REASON;
   return null;
 }

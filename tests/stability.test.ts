@@ -7,7 +7,6 @@ import { reserveBudget, settleBudget, remainingBudget } from "../src/lib/daily-b
 import { McpManager } from "../src/lib/mcp/manager";
 import { fakeFactory, localSpecs } from "./mcp-fixture";
 import { registerBuiltinTool, setToolApprovalHandler } from "../src/lib/tools/registry";
-import { handleGroupCommand } from "../src/lib/whatsapp-groups";
 import { terminateProcessTree } from "../src/lib/process-tree";
 
 test("unclassified MCP writes use the same denial gate", async () => {
@@ -28,18 +27,6 @@ test("unclassified MCP writes use the same denial gate", async () => {
     expect(executions).toBe(0);
     expect(fake.transports.synthetic[0].calls.length).toBe(0);
   } finally { await manager.shutdown(); }
-});
-
-test("WhatsApp guest cannot add, remove, rename or create groups", () => {
-  const previous = process.env.WHATSAPP_OWNER_NUMBER;
-  process.env.WHATSAPP_OWNER_NUMBER = "+490000001";
-  try {
-    for (const command of ["add +490000003 Person", "remove +490000003", "rename +490000003 Owner", "create test"])
-      expect(handleGroupCommand("+490000002", `/group ${command}`)).toContain("Nur der Owner");
-  } finally {
-    if (previous === undefined) delete process.env.WHATSAPP_OWNER_NUMBER;
-    else process.env.WHATSAPP_OWNER_NUMBER = previous;
-  }
 });
 
 test("budget reservations survive reopen and exclude competing allocations", async () => {

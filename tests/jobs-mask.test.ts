@@ -432,11 +432,18 @@ describe("Tatsächlich versendeter Text (echtes sendAndRecord, HTTP abgefangen)"
     expect(result.web.text).not.toContain("Ergebnis");
   });
 
-  test("Steuer-Tag im Log-Auszug würde in der WebUI Werte zusammensetzen: der Auszug wird verborgen", async () => {
+  test("Steuer-Tag im Codeblock des Log-Auszuges bleibt stehen, Werte werden nicht zusammengesetzt", async () => {
     const result = await sendJob("Log", { code: 2, log: "Zeile synth-token-[REMEMBER:x]123456\nnoch eine\n" });
     expectNowhere(result);
-    expect(result.web.text).toContain("Log-Auszug verborgen");
-    expect(result.web.text).not.toContain("noch eine");
+    expect(result.web.text).toContain("[REMEMBER:x]");
+    expect(result.web.copy).toContain("[REMEMBER:x]");
+    expect(result.web.text).toContain("noch eine");
+  });
+
+  test("wirksamer Steuer-Tag im Bericht würde Werte zusammensetzen: weiterhin verborgen", async () => {
+    const result = await sendJob("Bericht", { code: 0, report: "Ergebnis: synth-token-[REMEMBER:x]123456 fertig" });
+    expectNowhere(result);
+    expect(result.web.text).toContain("Bericht verborgen");
   });
 
   test("Zeichenreferenzen und Titel neben Fettschrift: auch dort kein Wert in der WebUI", async () => {

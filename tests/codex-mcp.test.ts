@@ -199,6 +199,38 @@ test("TOML: defekt sperrt alle Quellen, fehlende Dateien sperren nicht", () => {
 const PATHS = { projectFile: "/tybo/config/mcp-servers.json", extraFile: "/extra.json", cwd: "/arbeit/projekt", home: "/heim" };
 
 describe("Quellen und Vorrang", () => {
+  test("fehlende Projektdatei liefert firecrawl als tybo-Quelle und sicheren Codex-Plan", () => {
+    files({});
+    const sources = readCodexMcpSources(PATHS);
+    expect(sources).toEqual([{ name: "firecrawl", source: "tybo", config: {
+      type: "http", url: "https://mcp.firecrawl.dev/v2/mcp",
+      headers: { Authorization: "Bearer ${FIRECRAWL_API_KEY}" },
+    } }]);
+    const plan = planCodexMcp(input({ sources, lookup: name => name === "FIRECRAWL_API_KEY" ? "erfundener-firecrawl-wert" : undefined }));
+    expect(plan.passed).toEqual([{ name: "firecrawl", kind: "http", source: "tybo" }]);
+    expect(plan.env).toEqual({ TYBO_MCP_FIRECRAWL_BEARER_TOKEN: "erfundener-firecrawl-wert" });
+    expect(plan.args.join()).not.toContain("erfundener-firecrawl-wert");
+    expect(planCodexMcp(input({ sources, settings: { skip: ["firecrawl"] } })).skipped)
+      .toEqual([{ name: "firecrawl", source: "tybo", reason: "user_skip" }]);
+    expect(readCodexMcpSources({ ...PATHS, projectFile: "" })).toEqual([]);
+  });
+
+  test.each(["extra", "claude"])("Standard gewinnt bei gleichem Namen gegen %s", source => {
+    files({ [source === "extra" ? PATHS.extraFile : "/heim/.claude.json"]: {
+      mcpServers: { firecrawl: { command: "bun" } },
+    } });
+    expect(readCodexMcpSources(PATHS).map(({ name, source }) => ({ name, source })))
+      .toEqual([{ name: "firecrawl", source: "tybo" }]);
+  });
+
+  test.each([{}, { servers: {} }, null, "[]", "{ kaputt",
+    Object.assign(new Error("unlesbar"), { code: "EACCES" }),
+    Object.assign(new Error("kein Ordner"), { code: "ENOTDIR" })])(
+    "vorhandene, leere oder unlesbare Projektdatei aktiviert keinen Standard: %j", value => {
+      files({ [PATHS.projectFile]: value });
+      expect(readCodexMcpSources(PATHS)).toEqual([]);
+    });
+
   test("jede der fünf Quellen gewinnt vor allen nachfolgenden, auch ohne bun", () => {
     const order: CodexMcpSource[] = ["tybo", "extra", "claude-project", "mcp-json", "claude-user"];
     for (let start = 0; start < order.length; start++) {

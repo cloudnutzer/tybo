@@ -30,6 +30,16 @@ Datum: 25.09.2026. Entschieden von: Maintainer, Umsetzungsdetails Plan-Session.
 - Bleiben bei Claude: VPS-Modus (`src/vps-gateway.ts`, Agent SDK),
   Hintergrund-Jobs, Check-in, Aux-Modelle, WhatsApp.
 
+## Nachtrag 10.11.2026: Rechte im Chat (Issue #608)
+
+Entschieden von: Maintainer.
+
+Der Vorgabewert bleibt `full` („Voller Zugriff“, ohne Sandbox). Die
+Bestätigung ändert weder die Befehlszeile noch die wählbaren Stufen
+`workspace-write` und `read-only`. `tybo pruefen` zeigt die Rechte im Chat
+mit Warnung bei vollem Zugriff; die Doku erklärt die Grenze der
+Werkzeug-Freigaben per Knopf.
+
 ## Nachtrag 16.11.2026 (Entscheidung 0027)
 
 Zwei Punkte gelten so nicht mehr. Erstens: „MCP-Server und Skills kommen aus

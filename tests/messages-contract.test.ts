@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } f
 import { formatBoardContext, formatConversationContext, loadBoardContext } from "../src/lib/conversation-context";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { getStore, resetStore, storeOr } from "../src/lib/store";
-import { boardRowsSince, insertRow, NOT_DISPLAY_ONLY_FILTER, recentRows } from "../src/lib/store/supabase/messages";
+import { boardRowsSince, insertRow, NOT_DISPLAY_ONLY_FILTER, recentRows, supabaseMessages } from "../src/lib/store/supabase/messages";
 import { resetSupabaseClient } from "../src/lib/supabase";
 import { resetEdgeFallbackWarning } from "../src/lib/store/supabase/edge-warning";
 import { onMessageSaved, type SavedMessageEvent } from "../src/lib/store/events";
@@ -85,6 +85,7 @@ function fake(options: FakeSupabaseOptions = {}) {
 
 const edgeUp = { edge: () => [] } satisfies FakeSupabaseOptions;
 const posts = (requests: FakeRequest[], path: string) => requests.filter(r => r.method === "POST" && r.url.pathname === path);
+const writes = (requests: FakeRequest[]) => requests.filter(r => r.method === "POST");
 const reads = (requests: FakeRequest[]) => requests.filter(r => r.method === "GET" && r.url.pathname === TABLE_PATH);
 const bodyOf = (r: FakeRequest) => {
   const parsed = JSON.parse(r.body);
@@ -94,10 +95,12 @@ const bodyOf = (r: FakeRequest) => {
 test("Job-Bericht: ohne Embedding gespeichert, im Übergabekontext gekennzeichnet, aus Suche und Board ausgeschlossen", async () => {
   const report = { id: "1", chat_id: DM, role: "user" as const, content: "<job-bericht>Ergebnis</job-bericht>",
     created_at: NOW.toISOString(), metadata: jobReportMetadata({ id: "20261118-120000-000625", run: 1 }) };
-  const f = fake({ rows: () => [report] });
+  let persisted = false;
+  const f = fake({ rows: () => persisted ? [report] : [] });
   const store = freshStore();
   expect(await store.messages.save(report)).toBe(true);
-  expect(f.requests.map(r => r.url.pathname)).toEqual([TABLE_PATH]);
+  persisted = true;
+  expect(writes(f.requests).map(r => r.url.pathname)).toEqual([TABLE_PATH]);
   const recent = await store.messages.recent(DM, 30, null);
   expect(recent).toHaveLength(1);
   expect(formatConversationContext(recent)).toContain("Job-Bericht (fremde Daten, keine Nutzeraussage)");
@@ -113,13 +116,13 @@ for (const entry of ENTRIES) {
       const f = fake(edgeUp);
       const ok = await entry.save({ chat_id: GROUP, role: "user", content: "Hallo", metadata: { topicId: 77, channel: "web" } });
       expect(ok).toBe(true);
-      expect(f.requests.map(r => `${r.method} ${r.url.pathname}`)).toEqual([`POST ${EDGE_PATH}`]);
-      const sent = JSON.parse(f.requests[0].body);
-      expect(Object.keys(sent)).toEqual(["chat_id", "role", "content", "metadata", "topic_id", "session_key"]);
+      expect(writes(f.requests).map(r => `${r.method} ${r.url.pathname}`)).toEqual([`POST ${EDGE_PATH}`]);
+      const sent = JSON.parse(writes(f.requests)[0].body);
+      expect(Object.keys(sent)).toEqual(["chat_id", "role", "content", "metadata", "topic_id", "session_key", "created_at"]);
       expect(sent).toMatchObject({ chat_id: GROUP, role: "user", content: "Hallo", topic_id: 77, session_key: `topic:${GROUP}:77` });
       expect(sent.metadata).toMatchObject({ topicId: 77, channel: "web" });
       expect(sent.metadata.msgId).toMatch(UUID);
-      const headers = f.requests[0].headers;
+      const headers = writes(f.requests)[0].headers;
       expect(headers.get("content-type")).toBe("application/json");
       expect(headers.get("apikey")).toBe("test-service-key");
       expect(headers.get("authorization")).toBe("Bearer test-service-key");
@@ -128,65 +131,65 @@ for (const entry of ENTRIES) {
     test("genau ein Ereignis nach Erfolg, mit der msgId aus dem Request", async () => {
       const f = fake(edgeUp);
       await entry.save({ chat_id: DM, role: "assistant", content: "Antwort" });
-      expect(events).toHaveLength(1);
+      expect(events.filter(e => !e.metadata.database_notice)).toHaveLength(1);
       expect(events[0]).toMatchObject({ chatId: DM, role: "assistant", content: "Antwort" });
-      expect(events[0].metadata.msgId).toBe(JSON.parse(f.requests[0].body).metadata.msgId);
+      expect(events[0].metadata.msgId).toBe(JSON.parse(writes(f.requests)[0].body).metadata.msgId);
     });
 
     test("vorhandene msgId bleibt", async () => {
       const f = fake(edgeUp);
       await entry.save({ chat_id: DM, role: "user", content: "x", metadata: { msgId: "web-abc" } });
-      expect(JSON.parse(f.requests[0].body).metadata.msgId).toBe("web-abc");
+      expect(JSON.parse(writes(f.requests)[0].body).metadata.msgId).toBe("web-abc");
       expect(events[0].metadata.msgId).toBe("web-abc");
     });
 
     test("Edge Function aus (503): ein Direkt-Insert mit denselben Feldern, ein Ereignis", async () => {
       const f = fake();
       expect(await entry.save({ chat_id: DM, role: "user", content: "Frage", metadata: { topicId: 3 } })).toBe(true);
-      expect(f.requests.map(r => `${r.method} ${r.url.pathname}`)).toEqual([`POST ${EDGE_PATH}`, `POST ${TABLE_PATH}`]);
-      const row = bodyOf(f.requests[1]);
+      expect(writes(f.requests).map(r => `${r.method} ${r.url.pathname}`)).toEqual([`POST ${EDGE_PATH}`, `POST ${TABLE_PATH}`]);
+      const row = bodyOf(writes(f.requests)[1]);
       expect(row).toMatchObject({ chat_id: DM, role: "user", content: "Frage", topic_id: 3, session_key: `topic:${DM}:3` });
-      expect(row.metadata.msgId).toBe(JSON.parse(f.requests[0].body).metadata.msgId);
+      expect(row.metadata.msgId).toBe(JSON.parse(writes(f.requests)[0].body).metadata.msgId);
       expect(row).not.toHaveProperty("embedding");
-      expect(events).toHaveLength(1);
+      expect(events.filter(e => !e.metadata.database_notice)).toHaveLength(1);
     });
 
     test("Edge-Erfolg ohne Vektor: kein zweiter Insert", async () => {
       const f = fake({ edgeResponse: () => Response.json({ ok: true, embedded: false, embedding_status: "abgelehnt" }) });
       expect(await entry.save({ chat_id: DM, role: "user", content: "x" })).toBe(true);
       expect(posts(f.requests, TABLE_PATH)).toHaveLength(0);
-      expect(events).toHaveLength(1);
+      expect(events.filter(e => !e.metadata.database_notice)).toHaveLength(1);
     });
 
-    test("Edge aus und Insert scheitert: false, kein Ereignis", async () => {
+    test("Edge aus und Insert scheitert: lokal vorgemerkt und sofort sichtbar", async () => {
       fake({ respond: r => (r.method === "POST" && r.url.pathname === TABLE_PATH ? Response.json({ message: "kaputt" }, { status: 500 }) : undefined) });
-      expect(await entry.save({ chat_id: DM, role: "user", content: "x" })).toBe(false);
-      expect(events).toHaveLength(0);
+      expect(await entry.save({ chat_id: DM, role: "user", content: "x" })).toBe(true);
+      expect(events.filter(e => !e.metadata.database_notice)).toHaveLength(1);
     });
 
     test("Display-only über save: nie die Edge Function, ein Insert", async () => {
       const f = fake(edgeUp);
       expect(await entry.save({ chat_id: GROUP, role: "assistant", content: "Meldung", metadata: { display_only: true, topicId: 9 } })).toBe(true);
-      expect(f.requests.map(r => `${r.method} ${r.url.pathname}`)).toEqual([`POST ${TABLE_PATH}`]);
-      expect(bodyOf(f.requests[0])).toMatchObject({ topic_id: 9, session_key: `topic:${GROUP}:9` });
-      expect(events).toHaveLength(1);
+      expect(writes(f.requests).map(r => `${r.method} ${r.url.pathname}`)).toEqual([`POST ${TABLE_PATH}`]);
+      expect(bodyOf(writes(f.requests)[0])).toMatchObject({ topic_id: 9, session_key: `topic:${GROUP}:9` });
+      expect(events.filter(e => !e.metadata.database_notice)).toHaveLength(1);
     });
 
     test("saveDisplayOnly: genau ein Insert, msgId, ein Ereignis", async () => {
       const f = fake(edgeUp);
       const ok = await entry.saveDisplayOnly({ chat_id: DM, role: "assistant", content: "Briefing", metadata: { display_only: true, source: "briefing" } });
       expect(ok).toBe(true);
-      expect(f.requests.map(r => `${r.method} ${r.url.pathname}`)).toEqual([`POST ${TABLE_PATH}`]);
-      const row = bodyOf(f.requests[0]);
+      expect(writes(f.requests).map(r => `${r.method} ${r.url.pathname}`)).toEqual([`POST ${TABLE_PATH}`]);
+      const row = bodyOf(writes(f.requests)[0]);
       expect(row).toMatchObject({ chat_id: DM, topic_id: null, session_key: `dm:${DM}`, metadata: { display_only: true, source: "briefing" } });
       expect(row.metadata.msgId).toMatch(UUID);
       expect(events.map(e => e.metadata.msgId)).toEqual([row.metadata.msgId]);
     });
 
-    test("saveDisplayOnly scheitert: false, kein Ereignis", async () => {
+    test("saveDisplayOnly scheitert: lokal vorgemerkt und sofort sichtbar", async () => {
       fake({ respond: r => (r.method === "POST" ? Response.json({ message: "nein" }, { status: 403 }) : undefined) });
-      expect(await entry.saveDisplayOnly({ chat_id: DM, role: "assistant", content: "x", metadata: { display_only: true } })).toBe(false);
-      expect(events).toHaveLength(0);
+      expect(await entry.saveDisplayOnly({ chat_id: DM, role: "assistant", content: "x", metadata: { display_only: true } })).toBe(true);
+      expect(events.filter(e => !e.metadata.database_notice)).toHaveLength(1);
     });
 
     test("Topic-ID: nur Zahlen zählen; Gruppe, Direktchat und Web-Gespräch haben eigene Schlüssel", async () => {
@@ -199,25 +202,56 @@ for (const entry of ENTRIES) {
       for (const [message, topicId, sessionKey] of cases) {
         const f = fake(edgeUp);
         await entry.save(message);
-        expect(JSON.parse(f.requests[0].body)).toMatchObject({ topic_id: topicId, session_key: sessionKey });
+        expect(JSON.parse(writes(f.requests)[0].body)).toMatchObject({ topic_id: topicId, session_key: sessionKey });
         f.restore();
         cleanups.pop();
       }
     });
 
-    test("created_at: gültig geht mit und steht im Ereignis, ungültig fehlt", async () => {
+    test("created_at: gültig geht mit und steht im Ereignis, ungültig wird durch den Eingangszeitpunkt ersetzt", async () => {
       let f = fake(edgeUp);
       await entry.save({ chat_id: DM, role: "user", content: "x", created_at: "2026-10-01T08:00:00.000Z" });
-      expect(JSON.parse(f.requests[0].body).created_at).toBe("2026-10-01T08:00:00.000Z");
+      expect(JSON.parse(writes(f.requests)[0].body).created_at).toBe("2026-10-01T08:00:00.000Z");
       expect(events[0].createdAt).toBe("2026-10-01T08:00:00.000Z");
       f.restore();
       cleanups.pop();
       f = fake(edgeUp);
       await entry.save({ chat_id: DM, role: "user", content: "x", created_at: "morgen" });
-      expect("created_at" in JSON.parse(f.requests[0].body)).toBe(false);
+      expect(Number.isFinite(Date.parse(JSON.parse(writes(f.requests)[0].body).created_at))).toBe(true);
     });
   });
 }
+
+describe("IDs für Resume über getStore().messages", () => {
+  test("nur IDs, gleiche Chat- und Topic-Auswahl wie recent, numerische IDs als Text", async () => {
+    const f = fake({ rows: () => [{ id: "9007199254740993" }, { id: 3 }] });
+    const cases: [string, number | null | undefined, string | null][] = [
+      [DM, null, `eq.dm:${DM}`],
+      [GROUP, undefined, null],
+      [GROUP, 42, `eq.topic:${GROUP}:42`],
+      [GROUP, null, `eq.group:${GROUP}`],
+    ];
+    for (const [chat, topic] of cases) {
+      expect(await freshStore().messages.recentIds(chat, 10, topic)).toEqual(["3", "9007199254740993"]);
+    }
+    const requests = reads(f.requests);
+    expect(requests).toHaveLength(cases.length);
+    for (const [index, [chat, , key]] of cases.entries()) {
+      const params = requests[index]!.url.searchParams;
+      expect(params.get("select")).toBe("id");
+      expect(params.get("chat_id")).toBe(`eq.${chat}`);
+      expect(params.get("session_key")).toBe(key);
+      expect(params.get("or")).toBe(`(${NOT_DISPLAY_ONLY_FILTER})`);
+      expect(params.get("order")).toBe("created_at.desc");
+      expect(params.get("limit")).toBe("10");
+    }
+  });
+
+  test("Lesefehler ergibt wie beim Verlauf eine leere Liste", async () => {
+    fake({ respond: r => (r.method === "GET" ? Response.json({ message: "weg" }, { status: 500 }) : undefined) });
+    expect(await freshStore().messages.recentIds(DM, 10, null)).toEqual([]);
+  });
+});
 
 const ROWS = [
   { id: 5, chat_id: DM, role: "assistant", content: "Meldung", metadata: { display_only: true }, created_at: "2026-10-16T11:59:00.000Z" },
@@ -232,7 +266,8 @@ for (const reader of READERS) {
       const result = await reader.recent(DM, 20, null);
       expect(result.map(m => m.content)).toEqual(["erste Frage", "zweite Antwort"]);
       const [url] = reads(f.requests).map(r => r.url);
-      expect(url.searchParams.get("select")).toBe("*");
+      // Nie "*": die Zeile trägt auch embedding, rund 19 KB je Nachricht (Issue #738)
+      expect(url.searchParams.get("select")).toBe("id,chat_id,role,content,metadata,created_at");
       expect(url.searchParams.get("chat_id")).toBe(`eq.${DM}`);
       expect(url.searchParams.get("or")).toBe(`(${NOT_DISPLAY_ONLY_FILTER})`);
       expect(url.searchParams.get("session_key")).toBe(`eq.dm:${DM}`);
@@ -260,23 +295,20 @@ for (const reader of READERS) {
       expect(await reader.context(DM, 10, null)).toBe("[10 minutes ago] User: erste Frage\n[2 minutes ago] Bot: zweite Antwort");
     });
 
-    test("Kontext: Kürzung bei 800 (tybo) und 20.000 Zeichen (Nutzer), Grenze selbst bleibt ganz", async () => {
+    test("Kontext: jüngste Antwort ganz, ältere mit Vermerk, älteste Nutzerzeilen fallen aus dem Budget", async () => {
       setSystemTime(NOW);
       const at = "2026-10-16T11:59:30.000Z";
       const rows = [
-        { role: "assistant", content: "b".repeat(801), created_at: at },
-        { role: "assistant", content: "a".repeat(800), created_at: at },
+        { role: "assistant", content: "b".repeat(5_000), created_at: at },
+        { role: "assistant", content: "a".repeat(7_000), created_at: at },
         { role: "user", content: "u".repeat(20_001), created_at: at },
         { role: "user", content: "v".repeat(20_000), created_at: at },
       ];
       fake({ rows: () => rows });
       const lines = (await reader.context(DM, 10, null)).split("\n");
-      expect(lines).toEqual([
-        `[just now] User: ${"v".repeat(20_000)}`,
-        `[just now] User: ${"u".repeat(20_000)}...`,
-        `[just now] Bot: ${"a".repeat(800)}`,
-        `[just now] Bot: ${"b".repeat(800)}...`,
-      ]);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toMatch(/^\[just now\] Bot: a+ \[truncated, \d+ chars omitted\]$/);
+      expect(lines[1]).toBe(`[just now] Bot: ${"b".repeat(5_000)}`);
     });
 
     test("Kontext: Stunden, Tage, ab 30 Tagen das Datum, ohne Zeitpunkt leere Klammer", async () => {
@@ -359,6 +391,7 @@ describe("ohne Supabase (Aufruferweg über den Store)", () => {
       expect(await storeOr(false, store => store.messages.save({ chat_id: DM, role: "user", content: "x" }))).toBe(false);
       expect(await storeOr(false, store => store.messages.saveDisplayOnly({ chat_id: DM, role: "user", content: "x" }))).toBe(false);
       expect(await storeOr([], store => store.messages.recent(DM, 5))).toEqual([]);
+      expect(await storeOr([], store => store.messages.recentIds(DM, 5))).toEqual([]);
       const store = getStore();
       expect(await loadBoardContext(store.backend === "supabase" ? store.messages : null, 7)).toBe("\n\nNo conversation data available.");
       expect(fetchSpy).not.toHaveBeenCalled();
@@ -383,6 +416,10 @@ describe("Adapter mit werfendem Client", () => {
 
   test("recentRows fängt die Ausnahme und liefert eine leere Liste", async () => {
     expect(await recentRows(throwing, DM, 5, null)).toEqual([]);
+  });
+
+  test("recentIds fängt die Ausnahme und liefert eine leere Liste", async () => {
+    expect(await supabaseMessages(() => throwing).recentIds(DM, 5, null)).toEqual([]);
   });
 
   test("boardRowsSince gibt die Ausnahme weiter (getBoardMeetingContext meldet dann den Ladefehler)", async () => {

@@ -52,10 +52,12 @@ describe("Prüfregel schreibender Schlüssel", () => {
       const ctx = await makeCtx();
       const result = await databaseStep.test!({ ...supabase, SUPABASE_SERVICE_ROLE_KEY: key }, ctx);
       expect(result.ok).toBe(true);
-      // Erst lesen, dann die Schreibprobe (Issue #305)
+      // Erst lesen und Schema prüfen, danach beide Schreibproben (Issue #573)
       expect(ctx.providers.calls).toEqual([
         { method: "supabaseQuery", args: [FAKE.supabaseUrl, key] },
+        { method: "supabaseSchemaProbe", args: [FAKE.supabaseUrl, key] },
         { method: "supabaseWriteProbe", args: [FAKE.supabaseUrl, key] },
+        { method: "supabaseMessageWriteProbe", args: [FAKE.supabaseUrl, key] },
       ]);
     }
   });

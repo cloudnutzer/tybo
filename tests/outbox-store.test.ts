@@ -85,9 +85,9 @@ test("saveDisplayOnlyMessage: ein direkter Insert, kein Embedding, msgId und Zuh
   });
   expect(ok).toBe(true);
 
-  // Genau eine Anfrage: POST auf die Tabelle, keine Edge-Function, kein OpenAI
-  expect(f.requests.map(r => `${r.method} ${r.url.pathname}`)).toEqual(["POST /rest/v1/messages"]);
-  const row = JSON.parse(f.requests[0].body);
+  // Vorprüfung der Kennung, dann ein POST auf die Tabelle, keine Edge-Function.
+  expect(f.requests.map(r => `${r.method} ${r.url.pathname}`)).toEqual(["GET /rest/v1/messages", "POST /rest/v1/messages"]);
+  const row = JSON.parse(f.requests[1].body);
   expect(row).toMatchObject({
     chat_id: "4711",
     role: "assistant",
@@ -129,5 +129,5 @@ test("CONVEX_URL neben Supabase zählt nicht (Issue #314): die Meldung landet in
   cleanups.push(() => delete process.env.CONVEX_URL);
   const ok = await saveDisplayOnlyMessage({ chat_id: "4711", role: "assistant", content: "x", metadata: { display_only: true } });
   expect(ok).toBe(true);
-  expect(f.requests.map(r => `${r.method} ${r.url.pathname}`)).toEqual(["POST /rest/v1/messages"]);
+  expect(f.requests.map(r => `${r.method} ${r.url.pathname}`)).toEqual(["GET /rest/v1/messages", "POST /rest/v1/messages"]);
 });

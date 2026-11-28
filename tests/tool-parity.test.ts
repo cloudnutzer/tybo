@@ -43,6 +43,7 @@ beforeEach(() => {
   base = resolve(mkdtempSync(join(tmpdir(), "tybo-parity-")));
   root = join(base, "projekt"); home = join(base, "heim");
   mkdirSync(root); mkdirSync(home);
+  file(join(root, "config", "mcp-servers.json"), { servers: {} });
   settings = {}; sandbox = "full"; reads = [];
   input = {
     skills: { root, home, codexHome: join(base, "codex-eigen"), enabled: true },
@@ -67,6 +68,29 @@ afterEach(() => {
   setCodexMcpInputsForTests(null); setToolParityReadersForTests(null);
   logs.forEach(log => log.mockRestore());
   rmSync(base, { recursive: true, force: true });
+});
+
+test("fehlende Projektdatei: Standard bei API und Codex, Claude bleibt unabhängig", () => {
+  const projectFile = join(root, "config", "mcp-servers.json");
+  rmSync(projectFile);
+  const snapshot = createToolParitySnapshot(input);
+  expect(snapshot.inventory("api").mcp).toEqual([item("firecrawl", "tybo")]);
+  expect(snapshot.inventory("claude").mcp).toEqual([]);
+  // Ohne Schlüssel bleibt der Eintrag sichtbar als begründeter Hinweis.
+  expect(snapshot.gaps("codex").hints).toEqual([{ name: "firecrawl", reason: "placeholder_unresolved" }]);
+  expect(reads.filter(path => path === projectFile)).toHaveLength(1);
+  expect(existsSync(projectFile)).toBe(false);
+  expect(logs.every(log => log.mock.calls.length === 0)).toBe(true);
+});
+
+test.each(["{ kaputt", "null", "[]"])("beschädigte Projektquelle aktiviert in der Bestandsanzeige keinen Standard: %s", value => {
+  file(join(root, "config", "mcp-servers.json"), value);
+  const snapshot = createToolParitySnapshot(input);
+  for (const engine of ["api", "codex"] as const) {
+    expect(snapshot.inventory(engine).mcp).toEqual([]);
+    expect(snapshot.inventory(engine).state).toBe("unknown");
+    expect(snapshot.gaps(engine).hints).toEqual([]);
+  }
 });
 
 test("Claude: drei unabhängige Quellen, Zustimmung und Abschaltung, trotz Namensvetter bei tybo", () => {

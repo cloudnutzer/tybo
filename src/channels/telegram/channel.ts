@@ -15,6 +15,7 @@ import { logErrorMasked } from "../../lib/telegram-token-mask";
 import { installCallbackChain, type CallbackChain } from "./callbacks";
 import { handleTelegramMedia, type MediaInboxDeps } from "./media-inbox";
 import { createTelegramTextInbox, type TextInboxDeps } from "./text-inbox";
+import { telegramCommandText } from "./command-address";
 
 export const MEDIA_UPDATES = ["message:voice", "message:photo", "message:document", "message:video", "message:video_note"] as const;
 export const TOPIC_SERVICE_UPDATES = ["message:forum_topic_created", "message:forum_topic_edited"] as const;
@@ -22,7 +23,9 @@ export const TOPIC_SERVICE_UPDATES = ["message:forum_topic_created", "message:fo
 export interface TelegramChannelDeps {
   /** Telegram-ID des Besitzers; alles andere wird still verworfen */
   owner: string;
-  scope(ctx: Context, run: () => Promise<void>): Promise<void>;
+  scope(ctx: Context, run: () => Promise<void>, commandText?: string): Promise<void>;
+  /** Namen der angemeldeten, aktiven Agenten-Bots; Haupt-Bot erst aus ctx.me lesen */
+  agentBotUsernames(): readonly string[];
   text: TextInboxDeps<Context>;
   media: MediaInboxDeps;
   callbacks: Omit<CallbackChain, "owner" | "scope">;
@@ -55,7 +58,9 @@ export function createTelegramChannel(deps: TelegramChannelDeps): TelegramChanne
 
   const handleText = createTelegramTextInbox(deps.text);
   handlers.on("message:text", ctx => {
-    deps.scope(ctx, () => handleText(ctx)).catch(error => logError("Text handler error:", error));
+    const commandText = telegramCommandText(ctx.message.text, [ctx.me.username, ...deps.agentBotUsernames()]);
+    if (commandText === null) return;
+    deps.scope(ctx, () => handleText(ctx, commandText), commandText).catch(error => logError("Text handler error:", error));
   });
 
   handlers.on([...MEDIA_UPDATES], ctx => {

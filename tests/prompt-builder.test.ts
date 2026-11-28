@@ -10,6 +10,7 @@ import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgent, deleteAgent, getAgent, setPrompt } from "../src/agents/catalog";
+import general from "../src/agents/general";
 import type { AgentConfig } from "../src/agents/types";
 import {
   CHANNEL_HEADING,
@@ -19,6 +20,7 @@ import {
   formatChannelRules,
   formatPromptTime,
   IMAGE_TAG_SECTION,
+  MEMORY_RULES,
   MEMORY_TAGS_SECTION,
   NO_CONSULTATION_RULES,
   STATIC_CONSULTATION_HEADING,
@@ -39,6 +41,7 @@ import { getSettings, setSettingsPath } from "../src/lib/settings";
 import type { Message } from "../src/lib/store/types";
 import { TELEGRAM_FORMAT_RULES } from "../src/lib/telegram";
 import { QUESTION_TAG_SECTION } from "../src/lib/turn-questions";
+import { formatConversationContext } from "../src/lib/conversation-context";
 import { webConsultRunner } from "../src/web/bot-turn";
 import { isolateAgentCatalog } from "./catalog-fixture";
 import { notesFixture } from "./claude-notes-fixture";
@@ -52,8 +55,9 @@ const minutesAgo = (m: number) => new Date(NOW.getTime() - m * 60_000).toISOStri
 const msg = (role: Message["role"], content: string, created_at?: string): Message => ({ chat_id: "100", role, content, created_at });
 
 function fakeSources(over: Partial<PromptSources> = {}): { sources: PromptSources; seen: Record<string, unknown[]> } {
-  const seen: Record<string, unknown[]> = { recent: [], similar: [], memorySince: [] };
+  const seen: Record<string, unknown[]> = { recent: [], recentIds: [], similar: [], memorySince: [] };
   const sources: PromptSources = {
+    searchScope: () => "chat", ownChatIds: () => [], topicName: async () => undefined,
     agent: name => (name === "general" ? ({ name: "General", systemPrompt: "SYSTEM-GENERAL", model: "m" } as AgentConfig) : undefined),
     overrides: () => "",
     consultation: name => `${CONSULTATION_HEADING}\nfür ${name}`,
@@ -61,10 +65,15 @@ function fakeSources(over: Partial<PromptSources> = {}): { sources: PromptSource
     core: async () => "",
     memory: async () => "FACTS:\n- mag Tee",
     knowledge: async () => "- [howto] Drucker",
+    followUpKnowledge: async () => [],
     claudeNotes: async () => "",
     recent: async (chatId, limit, topicId) => {
       seen.recent.push({ chatId, limit, topicId });
       return [msg("user", "Hallo", minutesAgo(30)), msg("assistant", "Hi", minutesAgo(29))];
+    },
+    recentIds: async (chatId, limit, topicId) => {
+      seen.recentIds.push({ chatId, limit, topicId });
+      return [];
     },
     similar: async (chatId, query, limit) => {
       seen.similar.push({ chatId, query, limit });
@@ -208,7 +217,7 @@ describe("Übergabe-Verlauf (Issue #658)", () => {
     expect(fullPrompt).toContain("Nur hier: 7319");
   });
 
-  test("kurze alte Session: mindestens letzte zehn, davor bisherige Kürzung", async () => {
+  test("kurze alte Session: mindestens normaler Verlauf, ältere Antwort über 800 bleibt ganz", async () => {
     const messages = history(14);
     messages[11]!.content = "a".repeat(1000);
     const { sources } = source(messages);
@@ -216,11 +225,12 @@ describe("Übergabe-Verlauf (Issue #658)", () => {
     const recent = conversation(fullPrompt);
     expect(recent).toContain("Nachricht-4!");
     expect(recent).not.toContain("Nachricht-3!");
-    expect(recent).toContain("a".repeat(800) + "...");
-    expect(recent).not.toContain("a".repeat(801));
+    expect(recent).toContain("a".repeat(1000));
+    const normal = await buildPromptContext(opts, sources);
+    expect(recent).toContain(conversation(normal.fullPrompt).replace("## RECENT CONVERSATION\n", ""));
   });
 
-  test("jüngste vier bis 6000, ältere Antworten bis 800 und Nutzerbeiträge bis 20000", async () => {
+  test("dieselben Grenzen für Übergabe und normalen Verlauf, auch bei langen Nutzerbeiträgen", async () => {
     const messages = history(8);
     messages[0]!.content = "u".repeat(20_100);
     messages[1]!.content = "a".repeat(900);
@@ -230,23 +240,43 @@ describe("Übergabe-Verlauf (Issue #658)", () => {
     const recent = conversation(fullPrompt);
     // Die älteste lange Nachricht passt nicht mehr ins Budget, die übrigen bleiben.
     expect(recent).not.toContain("u".repeat(100));
-    expect(recent).toContain("a".repeat(800) + "...");
+    expect(recent).toContain("a".repeat(900));
     for (let i = 4; i < 8; i++) expect(recent).toContain(String(i).repeat(1000));
     const short = source([msg("user", "u".repeat(20_100), minutesAgo(8)), ...history(5)]);
-    expect(conversation((await buildPromptContext({ ...opts, handover }, short.sources)).fullPrompt)).toContain("u".repeat(20_000) + "...");
+    const normal = await buildPromptContext(opts, short.sources);
+    const moved = await buildPromptContext({ ...opts, handover }, short.sources);
+    expect(conversation(moved.fullPrompt)).toContain(conversation(normal.fullPrompt).replace("## RECENT CONVERSATION\n", ""));
+    expect(moved.fullPrompt).toContain("chars omitted]");
   });
 
-  test("24000 Zeichen samt Zeiten und Sprechern: älteste zuerst weg, jüngste gekappt", async () => {
+  test("24000 Zeichen samt Zeiten und Sprechern: älteste zuerst weg, jüngste Antwort ganz", async () => {
     const messages = history(8).map((message, i) => ({ ...message, content: String(i).repeat(7000) }));
     const { sources } = source(messages);
     const { fullPrompt } = await buildPromptContext({ ...opts, handover }, sources);
     const recent = conversation(fullPrompt).split("\n").filter(line => line.startsWith("[")).join("\n");
     expect(recent.length).toBeLessThanOrEqual(HANDOVER_MAX_CHARS);
     expect(recent).not.toContain("4".repeat(100));
-    for (const i of [5, 6, 7]) {
-      expect(recent).toContain(String(i).repeat(5997) + "...");
-      expect(recent).not.toContain(String(i).repeat(5998));
+    expect(recent).toContain(formatConversationContext([messages[5]!], NOW, { preserveLatestAssistant: false }));
+    for (const i of [6, 7]) expect(recent).toContain(String(i).repeat(7000));
+  });
+
+  test("die Folgenachricht enthält die ganze 5000-Zeichen-Antwort samt Satz an Stelle 3000", async () => {
+    const sentence = "Punkt 4 erklärt die blaue Tür.";
+    const answer = "a".repeat(3000) + sentence + "b".repeat(2000 - sentence.length);
+    const { sources } = source([msg("assistant", answer, minutesAgo(1)), msg("user", "Zusatz", minutesAgo(0))]);
+    for (const move of [undefined, handover]) {
+      const { fullPrompt } = await buildPromptContext({ ...opts, userMessage: "Erklär Punkt 4 genauer", handover: move }, sources);
+      expect(conversation(fullPrompt)).toContain(answer);
     }
+  });
+
+  test("eine Antwort außerhalb der letzten zehn verdrängt beim Übergang keine neueren Nutzerzeilen", async () => {
+    const messages = [msg("assistant", "a".repeat(10_000), minutesAgo(12)),
+      ...Array.from({ length: 10 }, (_, i) => msg("user", `${i}:` + "u".repeat(1_998), minutesAgo(10 - i)))];
+    const { sources } = source(messages);
+    const normal = await buildPromptContext(opts, sources);
+    const moved = await buildPromptContext({ ...opts, handover }, sources);
+    expect(conversation(moved.fullPrompt)).toContain(conversation(normal.fullPrompt).replace("## RECENT CONVERSATION\n", ""));
   });
 
   test("kein passender Zeitpunkt oder kein Speicher: normaler Prompt ohne Übergabe", async () => {
@@ -307,15 +337,29 @@ describe("fester Kern (Issue #522)", () => {
 });
 
 describe("frischer Prompt", () => {
-  test("ohne Motorwechsel bleiben voller Prompt, Fallback und Resume bytegleich zum Stand vor #658", async () => {
-    // Gegen buildPromptContext/buildResumePrompt des Basis-Branches webui ermittelt.
+  test.each(["claude", "codex", "opencode", "api"] as const)("%s bekommt die Hilfe-Regeln im frischen Prompt, die Ersatzkette nicht", async engine => {
+    const { sources } = fakeSources({ agent: () => general });
+    const prompt = await buildPromptContext({ userMessage: "Hilfe beim WLAN", chatId: "100", agentName: "general", engine }, sources);
+    for (const text of [prompt.fullPrompt, prompt.apiSystem!]) {
+      // General enthält MEMORY_RULES selbst und ein zweites Mal über MEMORY_TAGS_SECTION.
+      expect(text.split(MEMORY_RULES)).toHaveLength(3);
+      expect(text).toContain("look up once via the same route if this prompt has no prior state");
+    }
+    expect(prompt.fallbackContext).not.toContain("When the user refutes a help step");
+    expect(prompt.fallbackContext).not.toContain("look up once via the same route");
+  });
+
+  test("ohne Motorwechsel: feste Prompt-Fassungen mit neutraler Suche (#576)", async () => {
+    // #823 ergänzt nur den frischen Prompt; Fallback und Resume bleiben wortgleich.
     const { sources } = fakeSources();
     const full = await buildPromptContext({ userMessage: "Frage?", chatId: "100", agentName: "general", topicId: 7 }, sources);
     const resume = await buildResumePrompt({ userMessage: "weiter", chatId: "100", sinceMs: NOW.getTime() - 3_600_000, channel: "web" }, sources);
     const hash = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
-    expect(hash(full.fullPrompt)).toBe("949ebd4f47b31b5c4fe510657be772ba57710e3798a93449e6d1289c02163999");
-    expect(hash(full.fallbackContext)).toBe("23242ba5ecd4c7c18c25ee98f615fc7d39289f935b500c302ce3b43f5d3157fd");
-    expect(hash(resume)).toBe("5e6e5d9400d993f55b76bfb840569e82ce448a26a9b50896baab750b0dfb2dde");
+    expect([hash(full.fullPrompt), hash(full.fallbackContext), hash(resume)]).toEqual([
+      "02232ed5c652c0b77e99234c0f82a6982ebc192ab49a2a27cd40f88656ffa6a9",
+      "f7aa4d19f72d62c5465cbd992f217d0fc9c2f27288fe163d9d1c7164d259abb4",
+      "d45ed9499e5a652d5712caf7b59166802402e2589b2d2397686d9def16391639",
+    ]);
   });
 
   test("Reihenfolge der Abschnitte, Kanal Telegram ohne Angabe", async () => {
@@ -466,6 +510,8 @@ describe("fortgesetzter Prompt", () => {
     expect(prompt).toContain(formatChannelRules("web"));
     expect(prompt).toContain("- [fact] wohnt in Leipzig");
     expect(seen.memorySince).toEqual([since]);
+    expect(seen.recent).toEqual([]);
+    expect(seen.recentIds).toEqual([{ chatId: "1", limit: 10, topicId: null }]);
     // Kein System-Prompt, kein Profil, keine Tags: die Session hat sie schon
     for (const absent of ["SYSTEM-GENERAL", "## USER PROFILE", "## MEMORY TAGS", CONSULTATION_HEADING]) expect(prompt).not.toContain(absent);
   });
@@ -486,6 +532,90 @@ describe("fortgesetzter Prompt", () => {
       },
     }).sources;
     expect(heads(await buildResumePrompt({ userMessage: "w", chatId: "1", sinceMs: 1 }, failing))).not.toContain("## MEMORY UPDATES");
+  });
+});
+
+describe("Wissensbasis bei Folgenachrichten (#822)", () => {
+  const entry = { id: "k-notizen", category: "learning" as const, title: "Notizprogramm Version 4",
+    content: "Die Suchleiste kann in Version 4 nicht abgeschaltet werden.", match: "semantic" as const };
+  const opts = { userMessage: "Wie schalte ich die Suchleiste im Notizprogramm ab?", chatId: "1", sinceMs: 1 };
+
+  test("neutraler Fall nach #818: passendes Wissen kommt einmal in die laufende Session", async () => {
+    const queries: string[] = [];
+    const { sources } = fakeSources({ followUpKnowledge: async query => { queries.push(query); return [entry]; } });
+    let shown: string[] = [];
+    const first = await buildResumePrompt({ ...opts, shownKnowledgeIds: shown, onKnowledgeShown: ids => { shown = ids; } }, sources);
+    expect(first).toContain(`## RELEVANT KNOWLEDGE\nStored knowledge that may fit this message and was not shown earlier in this session:\n- [learning] ${entry.title}: ${entry.content}`);
+    expect(first).not.toContain("## KNOWLEDGE BASE");
+    expect(shown).toEqual([entry.id]);
+    const next = await buildResumePrompt({ ...opts, shownKnowledgeIds: shown, onKnowledgeShown: ids => { shown = ids; } }, sources);
+    expect(queries).toEqual([opts.userMessage, opts.userMessage]);
+    expect(next).not.toContain("## RELEVANT KNOWLEDGE");
+    expect(next).not.toContain(entry.content);
+    expect(shown).toEqual([entry.id]);
+    const without = await buildResumePrompt(opts, { ...sources, followUpKnowledge: async () => [] });
+    expect(next).toBe(without);
+  });
+
+  test("neue Session: Text und IDs gehen mit, im nächsten Prompt kein doppelter Eintrag", async () => {
+    const { sources } = fakeSources({
+      knowledge: async () => ({ context: "Wissen im ersten Prompt", knowledgeIds: [entry.id] }),
+      followUpKnowledge: async () => [entry],
+    });
+    const fresh = await buildPromptContext({ ...opts, agentName: "general" }, sources);
+    expect(fresh.shownKnowledgeIds).toEqual([entry.id]);
+    for (const prompt of [fresh.fullPrompt, fresh.apiPrompt!, fresh.fallbackContext]) {
+      expect(prompt).toContain("## KNOWLEDGE BASE\nWissen im ersten Prompt");
+    }
+    expect(await buildResumePrompt({ ...opts, shownKnowledgeIds: fresh.shownKnowledgeIds }, sources)).not.toContain("## RELEVANT KNOWLEDGE");
+    // Bestehende Fakes mit reinem Text behalten ihre Prompt-Fassung.
+    const textOnly = await buildPromptContext({ ...opts, agentName: "general" }, { ...sources, knowledge: async () => "Wissen im ersten Prompt" });
+    expect(textOnly.fullPrompt).toBe(fresh.fullPrompt);
+    expect(textOnly.shownKnowledgeIds).toEqual([]);
+  });
+
+  test("zwei schon gezeigte Kandidaten blockieren den dritten nicht; höchstens zwei neue", async () => {
+    const entries = Array.from({ length: 5 }, (_, i) => ({ ...entry, id: `k-${i}`, title: `Wissen ${i}` }));
+    const { sources } = fakeSources({ followUpKnowledge: async () => entries });
+    const known = ["k-0", "k-1"];
+    let shown: string[] = [];
+    const prompt = await buildResumePrompt({ ...opts, shownKnowledgeIds: known, onKnowledgeShown: ids => { shown = ids; } }, sources);
+    expect(prompt).toContain("Wissen 2");
+    expect(prompt).toContain("Wissen 3");
+    for (const index of [0, 1, 4]) expect(prompt).not.toContain(`Wissen ${index}`);
+    expect(known).toEqual(["k-0", "k-1"]);
+    expect(shown).toEqual(["k-0", "k-1", "k-2", "k-3"]);
+  });
+
+  test("doppelte und fehlende IDs werden nicht gezeigt; Inhalt bleibt auf 200 Zeichen begrenzt", async () => {
+    const long = { ...entry, content: "a".repeat(200) + "Späterer Inhalt" };
+    const { sources } = fakeSources({ followUpKnowledge: async () => [{ ...entry, id: undefined }, long, long] });
+    let shown: string[] = [];
+    const prompt = await buildResumePrompt({ ...opts, onKnowledgeShown: ids => { shown = ids; } }, sources);
+    expect(prompt.split(entry.title)).toHaveLength(2);
+    expect(prompt).toContain("a".repeat(200));
+    expect(prompt).not.toContain("Späterer Inhalt");
+    expect(shown).toEqual([entry.id]);
+  });
+
+  test("Fehler der Wissensquelle: Prompt unverändert und keine neue ID", async () => {
+    const { sources } = fakeSources();
+    const normal = await buildResumePrompt(opts, sources);
+    let shown: string[] = [];
+    const failed = await buildResumePrompt({ ...opts, shownKnowledgeIds: ["alt"], onKnowledgeShown: ids => { shown = ids; } }, {
+      ...sources, followUpKnowledge: async () => { throw new Error("synthetisch"); },
+    });
+    expect(failed).toBe(normal);
+    expect(shown).toEqual(["alt"]);
+  });
+
+  test("Wissensabfrage läuft parallel zur Nachrichten- und Faktensuche", async () => {
+    const started = Promise.withResolvers<void>();
+    const { sources } = fakeSources({
+      followUp: async () => { await started.promise; return { messages: [], facts: [] }; },
+      followUpKnowledge: async () => { started.resolve(); return [entry]; },
+    });
+    expect(await buildResumePrompt(opts, sources)).toContain(entry.content);
   });
 });
 
@@ -746,15 +876,42 @@ describe("Kanal im Chat-Kern", () => {
     expect(requests[0]!.prompt.startsWith("SYSTEM-GENERAL")).toBe(true);
   });
 
+  test.each([false, true])("aktuelle Kennung erreicht den vollen Prompt, Session-Modus %s", async sessionMode => {
+    const d = deps({ recent: async () => [
+      { ...msg("user", "Nur-diese-Frage"), metadata: { msgId: "aktuell" } },
+    ], similar: async () => [] });
+    d.isSessionModeEnabled = () => sessionMode;
+    await turn(d, { userMessage: "Nur-diese-Frage", currentMessageId: "aktuell" });
+    expect(requests[0]!.prompt.split("Nur-diese-Frage")).toHaveLength(2);
+    expect(requests[0]!.prompt).not.toContain("RECENT CONVERSATION");
+  });
+
+  test("kein Motor frei: Kennung erreicht auch den direkt gebauten Ersatz-Kontext", async () => {
+    const d = deps({ recent: async () => [{ ...msg("user", "aktuelle Frage"), metadata: { msgId: "aktuell" } }], similar: async () => [] });
+    d.resolveEngine = async () => ({ kind: "none", requested: "claude", source: "default", order: [], skipped: [] });
+    let context: string | undefined;
+    d.runFallbackChain = async request => {
+      context = request.context;
+      expect(request.question).toBe("aktuelle Frage");
+      return { text: "ersatz", source: "ollama" };
+    };
+    await turn(d, { userMessage: "aktuelle Frage", currentMessageId: "aktuell" });
+    expect(requests).toEqual([]);
+    expect(context).toBeString();
+    expect(context).not.toContain("aktuelle Frage");
+  });
+
   test("Neuversuch nach gescheiterter Fortsetzung: frischer Prompt mit demselben Kanal", async () => {
-    const d = deps();
+    const d = deps({ recent: async () => [{ ...msg("user", "Frage"), metadata: { msgId: "aktuell" } }], similar: async () => [] });
     await turn(d);
     failNextResume = true;
-    await turn(d, { channel: "web" });
+    await turn(d, { channel: "web", currentMessageId: "aktuell" });
     expect(requests.map(r => !!r.resumeSessionId)).toEqual([false, true, false]);
     expect(isWeb(requests[1]!.prompt)).toBe(true);
     expect(isWeb(requests[2]!.prompt)).toBe(true);
     expect(requests[2]!.prompt.startsWith("SYSTEM-GENERAL")).toBe(true);
+    expect(requests[2]!.prompt.split("Frage")).toHaveLength(2);
+    expect(requests[2]!.prompt).not.toContain("RECENT CONVERSATION");
   });
 
   test("Konsultation aus dem Browser läuft mit den Kanalregeln der WebUI", async () => {
@@ -773,5 +930,31 @@ describe("Kanal im Chat-Kern", () => {
     );
     await runner({ targetAgent: "critic", question: "Hält der Plan?" }, async () => true);
     expect(seen.map(o => [o.agentName, o.channel])).toEqual([["critic", "web"]]);
+    expect(seen[0]!.currentMessageId).toBeUndefined();
   });
+});
+
+
+test("API-System bleibt bei Zeit-, Kanal- und Kontextwechsel gleich; alle veränderlichen Angaben sind Nachricht", async () => {
+  const { sources } = fakeSources({ overrides: () => "ZUSATZ" });
+  const opts = { userMessage: "Erste Frage", chatId: "100", agentName: "general" };
+  const first = await buildPromptContext(opts, sources);
+  const next = await buildPromptContext({ ...opts, userMessage: "Zweite Frage", channel: "web" }, {
+    ...sources, now: () => new Date(NOW.getTime() + 60_000), memory: async () => "NEUE FAKTEN",
+    similar: async () => [msg("user", "NEUER TREFFER")], profile: async () => "NEUES PROFIL",
+  });
+  expect(first.apiSystem).toBe(next.apiSystem);
+  for (const text of ["SYSTEM-GENERAL", "ZUSATZ", CONSULTATION_HEADING, MEMORY_TAGS_SECTION, QUESTION_TAG_SECTION, IMAGE_TAG_SECTION]) {
+    expect(first.apiSystem).toContain(text);
+    expect(first.apiPrompt).not.toContain(text);
+  }
+  for (const text of ["CURRENT TIME", CHANNEL_HEADING, "USER PROFILE", "MEMORY", "SEMANTIC SEARCH RESULTS", "USER MESSAGE"]) {
+    expect(first.apiPrompt).toContain(text);
+    expect(first.apiSystem).not.toContain(`## ${text}\n`);
+  }
+  expect(next.apiPrompt).toContain("NEUE FAKTEN");
+  expect(next.apiPrompt).toContain("NEUER TREFFER");
+  expect(next.apiPrompt).toContain("NEUES PROFIL");
+  expect(next.apiPrompt).toContain(formatChannelRules("web"));
+  expect(next.apiPrompt).not.toBe(first.apiPrompt);
 });

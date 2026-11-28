@@ -32,7 +32,7 @@
  *  Gespräch. Während der Synthese nimmt der Stopp-Knopf wieder an
  *  (CommandExecution.followUp) und verwirft nur die Sprachnachricht.
  *
- * Ältere reine Web-Gespräche haben kein Telegram-Ziel: nichts wird
+ * Reine Web-Gespräche haben kein Telegram-Ziel: nichts wird
  * gespiegelt, Antworten landen als Meldung im eigenen Verlauf.
  */
 

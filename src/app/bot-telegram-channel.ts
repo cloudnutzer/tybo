@@ -47,6 +47,7 @@ import { downloadTelegramFile, type MediaInboxDeps } from "../channels/telegram/
 import { createTelegramReply } from "../channels/telegram/reply-turn";
 import { createTypingIndicator, sendResponse } from "../channels/telegram/send";
 import { createUpdateScope } from "../channels/telegram/update-scope";
+import { telegramCommandHint } from "../channels/telegram/command-hint";
 import { logErrorMasked } from "../lib/telegram-token-mask";
 
 type Env = Record<string, string | undefined>;
@@ -120,6 +121,7 @@ export function wireTelegramChannel(deps: BotTelegramChannelDeps) {
         onSessionId: collector.onSessionId,
         onSessionMeta: collector.onSessionMeta,
         turnHint: run.turnHint,
+        currentMessageId: run.currentMessageId,
         onQuestion: run.onQuestion,
       }),
     typing,
@@ -180,11 +182,13 @@ export function wireTelegramChannel(deps: BotTelegramChannelDeps) {
   const channel = createTelegramChannel({
     owner,
     scope,
+    agentBotUsernames: () => agents.usernames(),
     text: {
       jobReply: deps.choices.jobReply,
       captureTopicName: parts.captureTopicName,
       saveMessage,
       matchCommand: text => commandRegistry.match(text, "telegram"),
+      commandHint: text => telegramCommandHint(text, commandRegistry.list("telegram")),
       runCommand,
       agentForMention: text => agents.agentForMention(text),
       isActiveAgent,
@@ -202,8 +206,8 @@ export function wireTelegramChannel(deps: BotTelegramChannelDeps) {
       saveMessage,
       agentFor,
       turnHint: threadHint,
-      runTurn: (ctx, prompt, chatId, agent, topicId, turn, hint, onQuestion) =>
-        turns.askWithProgress(ctx, prompt, chatId, agent, topicId, { onInfo: turn.onInfo, onTools: turn.onTools, turnHint: hint, onQuestion }),
+      runTurn: (ctx, prompt, chatId, agent, topicId, turn, hint, onQuestion, foreignInput, currentMessageId) =>
+        turns.askWithProgress(ctx, prompt, chatId, agent, topicId, { onInfo: turn.onInfo, onTools: turn.onTools, turnHint: hint, onQuestion, foreignInput, currentMessageId }),
       newTurn: turnInfoCollector,
       finishTurn,
       send: (ctx, response) => sendResponse(ctx, response),

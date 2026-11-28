@@ -24,6 +24,7 @@ import type { SendAndRecordInput, SendAndRecordResult } from "../src/lib/outbox"
 import { runTybo } from "../scripts/tybo";
 import { pgAvailable, respondViaPg, startPg, type PgServer } from "./pg-harness";
 import { FAKE_SUPABASE_URL, useFakeSupabase } from "./supabase-fixture";
+import { PROTECTED_TAG_CONTEXTS } from "./fixtures/protected-tags";
 
 const available = pgAvailable();
 
@@ -37,6 +38,14 @@ const ZONE = "Europe/Berlin";
 
 describe("Ziele in alten Antworten erkennen", () => {
   const reply = (id: number, content: string, created_at = "2026-03-10T10:00:00.000Z") => ({ id, content, created_at });
+
+  test("Beispiele in gespeicherten Antworten werden nicht als Ziele nachgeholt", () => {
+    const tag = "[GOAL: Buch schreiben]";
+    for (const { wrap } of PROTECTED_TAG_CONTEXTS) {
+      expect(goalCandidates([reply(1, wrap(tag))], ZONE)).toEqual([]);
+    }
+    expect(goalCandidates([reply(1, `> ${tag}\n\n[GOAL: Rad putzen]`)], ZONE).map(g => g.text)).toEqual(["Rad putzen"]);
+  });
 
   test("relative Frist gilt ab der alten Antwort, nicht ab heute", () => {
     const [goal] = goalCandidates([reply(1, "[GOAL: Antrag abgeben | DEADLINE: morgen]")], ZONE);

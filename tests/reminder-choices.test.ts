@@ -48,7 +48,8 @@ import {
   tomorrowAtNine,
 } from "../src/lib/reminder-choices";
 import { fileScheduleStore } from "../src/lib/schedule/file";
-import { createReminderPlanner, MAX_SEND_ATTEMPTS, PLANNER_ERRORS } from "../src/lib/schedule/planner";
+import { createReminderPlanner, MAX_SEND_ATTEMPTS, NOT_SENT_RETRY_MS, PLANNER_INTERVAL_MS, PLANNER_ERRORS } from "../src/lib/schedule/planner";
+import { deliveryNoticeId } from "../src/lib/schedule/delivery-notice";
 import { webOnlyChatId } from "../src/lib/schedule/remind";
 import type { PostWeb, WebPost } from "../src/lib/review-choices";
 import type { ScheduledTask, ScheduleStore } from "../src/lib/schedule/store";
@@ -183,6 +184,15 @@ describe("Ziel und Termin", () => {
 });
 
 describe("Zustellung mit Knöpfen", () => {
+  test("fehlende Verbindung wird von fetch bis zum Erinnerungssender durchgereicht, Rückfrage läuft ab", async () => {
+    const o = outbox({ telegram: true, telegramReply: () => { throw Object.assign(new Error("Unable to connect"), { code: "ConnectionRefused" }); } });
+    const send = createReminderSender({ deliver: o.deliver, telegram: () => true, log: () => {} });
+    expect(await send(task(), "⏰ Erinnerung: x")).toBe("not-sent");
+    expect(o.calls).toHaveLength(1);
+    expect(o.recorded).toEqual([]);
+    expect((await listChoices())[0].state).toBe("expired");
+  });
+
   test("Telegram: eine Nachricht mit drei Knöpfen, ein Eintrag mit choiceId, Nachricht am Register gemerkt", async () => {
     const o = outbox({ telegram: true });
     const send = createReminderSender({ deliver: o.deliver, telegram: () => true, log: () => {} });
@@ -363,6 +373,58 @@ for (const adapter of ADAPTERS) {
       unregister = onChoiceDecided("reminder", choices.handler);
     });
     afterEach(() => cleanup());
+
+    test("echte Outbox mit fetch-Attrappe: sechs Stunden ohne Verbindung, dann genau eine Erinnerung", async () => {
+      let offline = true;
+      const o = outbox({ telegram: true, telegramReply: () => {
+        if (offline) throw Object.assign(new Error("Unable to connect"), { code: "ConnectionRefused" });
+        return Response.json({ ok: true, result: { message_id: 99 } });
+      } });
+      const p = createReminderPlanner({ store: () => store, now: () => clock, timeZone: () => ZONE, log: () => {},
+        send: createReminderSender({ deliver: o.deliver, telegram: () => true, log: () => {} }) });
+      const added = (await store.add({ chatId: USER, text: "Test", dueAt: new Date(clock) }))!;
+      for (let i = 0; i < 6 * 120; i++) {
+        await p.tick();
+        advance(PLANNER_INTERVAL_MS);
+      }
+      expect(await store.byId(added.id)).toMatchObject({ status: "pending", attempts: 0 });
+      expect(o.recorded).toHaveLength(0);
+      expect(o.calls).toHaveLength(6 * HOUR / NOT_SENT_RETRY_MS);
+      expect(await listChoices()).toHaveLength(o.calls.length);
+      expect((await listChoices()).every(c => c.state === "expired")).toBe(true);
+      offline = false;
+      await p.tick();
+      await p.tick();
+      expect(o.recorded).toHaveLength(1);
+      expect(o.recorded[0].content).toContain("verspätet, fällig war 18.10. 12:00");
+      expect(o.calls.at(-1)!.body.reply_markup.inline_keyboard).toHaveLength(1);
+      expect(await store.byId(added.id)).toMatchObject({ status: "done" });
+    });
+
+    test("Timeout nach dem Absenden: Original done, genau eine Nachmeldung ohne Knöpfe", async () => {
+      let attempts = 0;
+      const o = outbox({ telegram: true, telegramReply: () => {
+        if (++attempts === 1) throw new DOMException("Antwort verloren", "TimeoutError");
+        return Response.json({ ok: true, result: { message_id: 99 } });
+      } });
+      const p = createReminderPlanner({ store: () => store, now: () => clock, timeZone: () => ZONE, log: () => {},
+        send: createReminderSender({ deliver: o.deliver, telegram: () => true, log: () => {} }) });
+      const added = (await store.add({ chatId: GROUP, topicId: 7, text: "Test", dueAt: new Date(clock) }))!;
+      await p.tick();
+      expect(await store.byId(added.id)).toMatchObject({ status: "done", lastError: PLANNER_ERRORS.unclear });
+      advance(PLANNER_INTERVAL_MS);
+      await Promise.all([p.tick(), p.tick()]);
+      advance(NOT_SENT_RETRY_MS);
+      await p.tick();
+      expect(o.calls).toHaveLength(2);
+      expect(o.calls[1].body).toMatchObject({ chat_id: GROUP, message_thread_id: 7 });
+      expect(o.calls[1].body.text).toBe("Die Erinnerung von 12:00 kam möglicherweise nicht an: Test\n(Fällig am 18.10.2026)");
+      expect(o.calls[1].body.reply_markup).toBeUndefined();
+      expect(o.recorded).toHaveLength(1);
+      expect(o.recorded[0].metadata?.choiceId).toBeUndefined();
+      expect(await listChoices()).toHaveLength(1);
+      expect(await store.byId(deliveryNoticeId(added))).toMatchObject({ status: "done" });
+    });
 
     /** Zugestellte einmalige Erinnerung samt offener Rückfrage */
     async function delivered(over: Partial<Parameters<ScheduleStore["add"]>[0]> = {}): Promise<{ task: ScheduledTask; choice: Choice }> {
@@ -636,7 +698,7 @@ for (const adapter of ADAPTERS) {
     const OLD_GROUP = "-1009876543210";
     const rejection = (code: number) => new GrammyError("abgelehnt", { ok: false, error_code: code, description: "Bad Request" }, "sendMessage", {});
 
-    test("Telegram-Rückfall: Nachricht angenommen, Antwort verloren: genau ein Versand, unklar, kein neuer Versand", async () => {
+    test("Telegram-Rückfall: Nachricht angenommen, Antwort verloren: kein zweiter Erinnerungsversand, eine Nachmeldung", async () => {
       const f = fallbackPlanner(() => {
         throw new HttpError("Network request for 'sendMessage' failed!", new Error("socket hang up"));
       });
@@ -651,11 +713,16 @@ for (const adapter of ADAPTERS) {
       expect(await store.byId(added.id)).toMatchObject({ status: "done", lastError: PLANNER_ERRORS.unclear });
       advance(5 * MIN);
       await f.planner.tick();
-      expect(f.direct).toHaveLength(1);
+      advance(5 * MIN);
+      await f.planner.tick();
+      expect(f.direct).toHaveLength(2);
+      expect(f.direct.filter(d => d.text.startsWith("⏰ Erinnerung:"))).toHaveLength(1);
+      expect(f.direct[1].text).toContain("Die Erinnerung von 12:00 kam möglicherweise nicht an: Test");
+      expect(f.direct[1].options.reply_markup).toBeUndefined();
       expect(f.o.calls).toEqual([]);
     });
 
-    test("Telegram-Rückfall: HTML mit 400 abgelehnt, ohne Auszeichnung Netzfehler: unklar, kein dritter Versand", async () => {
+    test("Telegram-Rückfall: HTML mit 400 abgelehnt, danach Netzfehler: unklar, kein dritter Erinnerungsversand", async () => {
       const f = fallbackPlanner(call => {
         throw call === 1 ? rejection(400) : new HttpError("Network request for 'sendMessage' failed!", new Error("timeout"));
       });
@@ -663,7 +730,12 @@ for (const adapter of ADAPTERS) {
       await f.planner.tick();
       advance(5 * MIN);
       await f.planner.tick();
-      expect(f.direct.map(d => d.options.parse_mode)).toEqual(["HTML", undefined]);
+      expect(f.direct.filter(d => d.text.startsWith("⏰ Erinnerung:")).map(d => d.options.parse_mode)).toEqual(["HTML", undefined]);
+      expect(f.direct).toHaveLength(3);
+      expect(f.direct[2].text).toContain("Die Erinnerung von 12:00 kam möglicherweise nicht an: Test");
+      advance(5 * MIN);
+      await f.planner.tick();
+      expect(f.direct).toHaveLength(3);
       expect(await store.byId(added.id)).toMatchObject({ status: "done", lastError: PLANNER_ERRORS.unclear });
     });
 

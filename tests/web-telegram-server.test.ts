@@ -122,7 +122,7 @@ describe("GET /api/conversations mit Telegram", () => {
     const res = await api(ctx, "/api/conversations");
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(Object.keys(body).sort()).toEqual(["conversations", "telegram"]);
+    expect(Object.keys(body).sort()).toEqual(["conversations", "storeBackend", "telegram", "telegramConfigured"]);
     expect(body.conversations).toEqual([created.conversation]);
     expect(body.telegram.dm).toEqual({ id: "dm", title: "Direktchat", agent: "general", lastActivity: null });
     expect(body.telegram.topics).toEqual([
@@ -145,7 +145,7 @@ describe("GET /api/conversations mit Telegram", () => {
   test("ohne Telegram-Quelle: leere Telegram-Liste", async () => {
     const ctx = await start(null);
     const body = await (await api(ctx, "/api/conversations")).json();
-    expect(body).toEqual({ conversations: [], telegram: { dm: null, topics: [] } });
+    expect(body).toEqual({ conversations: [], storeBackend: "file", telegramConfigured: false, telegram: { dm: null, topics: [] } });
   });
 
   test("Quelle wirft: leere Telegram-Liste, Log-Zeile ohne Details, kein 500", async () => {

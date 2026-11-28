@@ -357,14 +357,14 @@ describe("Denkauftrag (noTelegram) und Rückfragen", () => {
     const before = readFileSync(sessionFile, "utf8");
     fake.respond(textReply("Gedanke fertig."));
     expect(await thinkTurn("Denk über Farben nach")).toBe("Gedanke fertig.");
-    // Der Denkauftrag sieht die Frage als offen, beantwortet sie nicht und bekommt kein ask_user
+    // Der Denkauftrag sieht die Frage als offen, beantwortet sie nicht und darf mit ask_user nicht pausieren
     const body = fake.lastBody();
     expect(body.messages.at(-1).content).toEqual([
       { type: "tool_result", tool_use_id: "l1", content: "Wetter: sonnig" },
       { type: "tool_result", tool_use_id: "q1", content: API_TEXT.questionOpen },
       { type: "text", text: "weiter: Denk über Farben nach" },
     ]);
-    expect(body.tools.map((t: any) => t.name)).not.toContain("ask_user");
+    expect(body.tools.map((t: any) => t.name)).toContain("ask_user");
     // Rückfrage, Auftrag, Sitzung und Zeiger unverändert
     expect((await getChoice(paused.choice.id))?.state).toBe("open");
     expect(taskRow()).toMatchObject({ status: "needs_input", session_id: asked });
@@ -403,11 +403,11 @@ describe("Denkauftrag (noTelegram) und Rückfragen", () => {
     expect(realAnswersToQ1()).toHaveLength(1);
   });
 
-  test("ask_user im Denkauftrag: nicht angeboten, ein Aufruf trotzdem ergibt Fehlerergebnis, keine Pause und keine Rückfrage", async () => {
+  test("ask_user im Denkauftrag: angeboten, ein Aufruf ohne Register ergibt Fehlerergebnis, keine Pause und keine Rückfrage", async () => {
     fake.respond(toolReply([{ id: "q1", name: "ask_user", input: { question: "Welche Farbe?" } }]));
     fake.respond(textReply("Ohne Rückfrage: Blau."));
     expect(await thinkTurn("Denk über Farben nach")).toBe("Ohne Rückfrage: Blau.");
-    expect(fake.bodies()[0].tools.map((t: any) => t.name)).not.toContain("ask_user");
+    expect(fake.bodies()[0].tools.map((t: any) => t.name)).toContain("ask_user");
     expect(fake.bodies()[1].messages.at(-1).content).toEqual([
       { type: "tool_result", tool_use_id: "q1", content: expect.stringContaining("keine Rückfragen"), is_error: true },
     ]);

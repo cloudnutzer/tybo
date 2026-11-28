@@ -38,7 +38,8 @@ export const SHARE_FILES_FIELD = "dateien";
 /**
  * Dateitypen, die das Teilen-Menü anbietet: dieselben Arten wie die
  * Büroklammer (media-check.ts). Sprachdateien einzeln statt audio/*, weil der
- * Server nur diese Formate erkennt. Gleiche Liste wie SHARE_TYPES in sw.js.
+ * Server nur diese Formate erkennt. Typen wie SHARE_TYPES in sw.js;
+ * Office/Text dazu nach Endung, auch bei fehlendem MIME-Typ.
  */
 export const SHARE_ACCEPT = [
   "image/png",
@@ -46,6 +47,13 @@ export const SHARE_ACCEPT = [
   "image/gif",
   "image/webp",
   "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "text/csv",
+  "text/plain",
+  "application/vnd.ms-excel",
+  ".docx", ".xlsx", ".pptx", ".csv", ".txt",
   "audio/ogg",
   "audio/opus",
   "audio/mp4",

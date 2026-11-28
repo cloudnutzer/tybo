@@ -7,6 +7,29 @@
  *
  * Ohne Abhängigkeiten, damit der Nachtcheck nichts vom Bot-Code lädt.
  */
+import type { EngineErrorKind } from "./engines/types";
+
+export const CLAUDE_FAILURE_PREFIX = "[ClaudeFailure]";
+
+// Nur bekannte Diagnoseformulierungen am Anfang, ohne angehängte Inhalte.
+// Auch ein Limit-Ereignis kann mit error_max_turns und Modelltext enden.
+const CLAUDE_DIAGNOSTIC = /^(?:invalid api key(?:[ \t]*·[ \t]*please run \/login)?|not logged in(?:[ \t]*·[ \t]*please run \/login)?|please run \/login|authentication_error|api error: (?:401|403|429|5\d\d)|oauth token has expired|failed to authenticate|invalid_api_key|overloaded_error|rate_limit_error|insufficient_quota|payment_required|you['’]re out of usage credits|you['’]ve (?:hit|reached) your (?:(?:weekly|session|usage|5[- ]hour) )?limit|Claude Code konnte nicht gestartet werden|Claude Code soll mit eigenem API-Schlüssel laufen)\b/i;
+
+/**
+ * Eine Zeile je gescheitertem Claude-Lauf. Nur der erkannte Diagnoseanfang
+ * darf hinein, maskiert vor dem Kürzen. Ohne lesbare Geheimnisquelle oder
+ * bei unbekanntem Text bleiben ausschließlich Fehlerart und Länge.
+ */
+export function claudeFailureLogLine(kind: EngineErrorKind | undefined, text: string,
+  mask?: (text: string) => string): string {
+  let message: string | undefined;
+  const diagnostic = CLAUDE_DIAGNOSTIC.exec(text.trimStart())?.[0];
+  if (diagnostic && mask) {
+    try { message = mask(diagnostic).slice(0, 120); } catch { /* Keine Textausgabe ohne sichere Maskierung. */ }
+  }
+  return `${CLAUDE_FAILURE_PREFIX} errorKind=${kind ?? "unknown"} textLength=${text.length}`
+    + (message ? ` message=${JSON.stringify(message)}` : "");
+}
 
 /** Zusatz der Zeile, wenn ein Motor ins Zeitlimit lief: dann springt kein Ersatzmodell ein (chat-turn.ts) */
 export const TIMEOUT_NO_FALLBACK = "kein Fallback";
@@ -38,6 +61,10 @@ const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  * („2x Ersatzmodell OpenRouter“). Eine Zeile zählt höchstens einmal.
  */
 export const LOG_PATTERNS: readonly { pattern: RegExp; label(match: RegExpExecArray): string }[] = [
+  {
+    pattern: new RegExp(`${escape(CLAUDE_FAILURE_PREFIX)} errorKind=([a-z_]+) textLength=\\d+`),
+    label: m => `Claude Code (${m[1]})`,
+  },
   {
     pattern: new RegExp(` timeout(?:/([a-z-]+))?, ${escape(TIMEOUT_NO_FALLBACK)} \\(`),
     label: m => (m[1] ? `Zeitlimit (${m[1]})` : "Zeitlimit"),

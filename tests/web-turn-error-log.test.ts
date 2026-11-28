@@ -46,6 +46,7 @@ describe("Logzeile bei einem geworfenen Startfehler", () => {
     expect(logs).toEqual([`Turn in Gespräch ${conv.id} fehlgeschlagen (Error, code=ENOENT, syscall=posix_spawn)`]);
     expect(logs.join("\n")).not.toContain(SECRET);
     expect((await store.getMessages(conv.id)).at(-1)).toMatchObject({ role: "error", text: TURN_FAILED_TEXT });
+    expect(TURN_FAILED_TEXT).toBe("Bei der Antwort ist ein Fehler aufgetreten. Versuch es noch einmal. Kommt das öfter: in der WebUI Einstellungen, Status oder im Terminal tybo pruefen.");
   });
 });
 

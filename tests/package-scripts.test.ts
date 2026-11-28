@@ -14,13 +14,13 @@ describe("package.json-Skripte", () => {
   test("Reihenfolge nach Gruppen, keine Namen verloren", () => {
     expect(Object.keys(scripts)).toEqual([
       // Betrieb
-      "tybo", "start", "vps", "whatsapp", "voice",
+      "tybo", "start", "vps", "voice",
       // Aufgaben und Routinen
       "restart:request", "notify", "nachschlagen", "job", "limits", "checkin", "briefing", "health", "sip-zustand", "updates",
       // Einrichtung
       "setup", "setup:launchd", "setup:services", "setup:verify", "setup:google", "uninstall", "test:tools",
       // Entwicklung
-      "web:dev", "typecheck", "test", "check",
+      "web:dev", "typecheck", "typecheck:tests", "typecheck:browser", "test", "test:rauch", "check:lint", "check:quality", "check:schnell", "check",
     ]);
   });
 

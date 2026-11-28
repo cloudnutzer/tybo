@@ -188,6 +188,7 @@ export async function putHandoff(
 }
 
 export interface Options {
+  telegramConfigured?: boolean;
   stored?: string;
   hash?: string;
   caches?: ReturnType<typeof fakeCaches>;
@@ -361,6 +362,7 @@ export function setup(options: Options = {}) {
       if (options.expired) return Response.json({ error: "Nicht angemeldet" }, { status: 401 });
       return Response.json({
         conversations: options.conversations ?? [{ id: WEB, agent: "general", title: "Betrieb" }],
+        telegramConfigured: !!options.telegramConfigured,
         telegram: { dm: null, topics: options.topics ?? TOPICS },
       });
     }
@@ -423,7 +425,7 @@ export function setup(options: Options = {}) {
   };
   return {
     elements, input, server, caches, session, location, history, nav, fire, chipNames, note, shareLine, entry, title, submit,
-    drawerOpen, back, swipe, setViewport, rootStyle, windowListeners, setVisibility,
+    drawerOpen, back, swipe, setViewport, rootStyle, windowListeners, setVisibility, visualViewport,
   };
 }
 

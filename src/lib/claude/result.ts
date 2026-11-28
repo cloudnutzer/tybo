@@ -37,10 +37,21 @@ export function isCliResultError(fields: CliErrorSignal | null | undefined): boo
   return present(fields.api_error_status);
 }
 
-/** Immer ein Fehler, egal wie lang die Antwort ist */
+/** Technische Anmeldefehler, keine allgemeinen Wörter wie „authentication“. */
+const AUTH_MARKERS = [
+  "authentication_error", "api error: 401", "oauth token has expired",
+  "failed to authenticate", "invalid_api_key",
+];
+
+/** Nur zur Klassifikation eines bereits als Fehler beurteilten Laufs. */
+export function claudeAuthError(text: string, signal?: CliErrorSignal): boolean {
+  return signal?.api_error_status === 401 || AUTH_MARKERS.some(marker => text.toLowerCase().includes(marker))
+    || claudeAuthText(text);
+}
+
+/** Immer ein Fehler ohne Erfolgssignal der CLI, egal wie lang die Antwort ist */
 const HARD_MARKERS = [
-  "authentication_error", "api error: 401", "api error: 403", "api error: 429",
-  "oauth token has expired", "failed to authenticate", "invalid_api_key",
+  ...AUTH_MARKERS, "api error: 403", "api error: 429",
   "overloaded_error", "rate_limit_error", "insufficient_quota", "payment_required",
 ];
 
@@ -57,6 +68,12 @@ const SHORT_REPLY_MARKERS = [
 
 /** Unterhalb dieser Länge gelten auch die weichen Marker */
 const SHORT_REPLY_CHARS = 500;
+
+/** Alltägliche Anmeldeformulierungen: nur kurze Texte und nur am Meldungsanfang. */
+function claudeAuthText(text: string): boolean {
+  const message = text.trimStart();
+  return message.length < SHORT_REPLY_CHARS && /^(?:invalid api key|not logged in|please run \/login)\b/i.test(message);
+}
 
 type ClaudeLimitKind = Extract<EngineErrorKind, "usage_limit" | "quota">;
 type ClaudeLimitSignal = Pick<EngineRateLimit, "status" | "errorCode">;
@@ -82,7 +99,7 @@ export function claudeLimitError(text: string, rateLimit?: ClaudeLimitSignal): C
 export function isClaudeErrorResponse(text: string): boolean {
   const haystack = text.toLowerCase();
   const hit = (markers: string[]) => markers.some((m) => haystack.includes(m));
-  return hit(HARD_MARKERS) || (text.length < SHORT_REPLY_CHARS && hit(SHORT_REPLY_MARKERS));
+  return hit(HARD_MARKERS) || claudeAuthText(text) || (text.length < SHORT_REPLY_CHARS && hit(SHORT_REPLY_MARKERS));
 }
 
 /**

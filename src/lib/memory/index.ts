@@ -6,6 +6,7 @@ export {
   addFact,
   addGoal,
   applyToEntry,
+  applyToEntryWithContent,
   cancelGoal,
   completeGoal,
   deleteFact,
@@ -18,7 +19,9 @@ export {
   openGoals,
   processIntents,
   reportMemoryFailures,
+  reportMemoryNotice,
+  resolveSearch,
   setMemoryAsker,
   setMemoryFailureNotice,
 } from "./service";
-export type { AmbiguousMatch, IntentConversation, MemoryAsker, MemoryFailureNotice, OpenGoals, ProcessedIntents, SearchAction } from "./service";
+export type { AmbiguousMatch, IntentConversation, MemoryAsker, MemoryFailureNotice, OpenGoals, ProcessedIntents, SearchAction, SearchOutcome } from "./service";

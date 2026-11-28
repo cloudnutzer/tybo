@@ -37,6 +37,7 @@ import {
 import { getSettings, setSettingsPath, type Settings } from "../src/lib/settings";
 import { SPEECH_TURN_HINT } from "../src/lib/speech/spoken-turn";
 import { createBotChat, createTelegramChat, type WebSavedMessage } from "../src/web/bot-turn";
+import { toApiMessage } from "../src/web/chat";
 import { subprocessEnv } from "../src/lib/subprocess-env";
 import { codexEnv } from "../src/lib/engines/codex";
 import { opencodeEnv } from "../src/lib/engines/opencode";
@@ -299,6 +300,26 @@ function chats(s: ReturnType<typeof setup>) {
 }
 
 describe("Sprech-Turn über die Chat-Wege", () => {
+  test.each(["web", "topic"])("%s: Ersatzhinweis bleibt in Verlauf, Anzeige und Vorlesetext", async channel => {
+    const s = setup();
+    replies.claude = [{ text: "", isError: true }];
+    const c = chats(s);
+    const chat = channel === "web" ? c.web : c.telegram;
+    const result = await chat.runTurn({ conversationId: channel === "web" ? WEB_ID : "topic-7",
+      agent: "general", text: "erinnere mich um 17 Uhr", sink: c.sink, speech: true });
+    const notice = "Hinweis: Das Ersatzmodell hat nichts gespeichert.";
+    expect(result.text).toBe(`ersatz-antwort\n\n${notice}\n\n_(Antwort über openrouter)_`);
+    const saved = c.saved.find(m => m.role === "assistant")!;
+    expect(saved.content).toBe(result.text);
+    expect(saved.metadata?.speech).toBe(true);
+    const shown = toApiMessage({ id: "antwort", role: "assistant", text: saved.content,
+      createdAt: "2026-11-20T10:00:00Z", speech: saved.metadata?.speech });
+    expect(shown.html).toContain(`<p>${notice}</p>`);
+    expect(shown.copyText).toContain(notice);
+    expect(shown.speakable).toContain(notice);
+    if (channel === "topic") expect(c.sent).toEqual([result.text]);
+  });
+
   for (const engine of ["claude", "codex", "opencode"] as const) {
     test(`Web-Gespräch mit ${engine}: der Motor sieht den Sprech-Hinweis, der Verlauf nicht`, async () => {
       if (engine !== "claude") await putSettings({ engine: { default: engine } });

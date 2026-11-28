@@ -181,9 +181,9 @@ describe("Werkzeugschleife", () => {
     expect(names).toContain("t348_lesen");
     expect(names).toContain("notiz_lesen");
     expect(names).not.toContain("t348_weg");
-    // ask_user des Servers ist verdeckt: genau einmal, als eigenes Werkzeug am Ende
+    // ask_user des Servers ist verdeckt: genau einmal, als eigenes Werkzeug in der sortierten Liste
     expect(names.filter((n) => n === "ask_user")).toHaveLength(1);
-    expect(names.at(-1)).toBe("ask_user");
+    expect(names).toEqual([...names].sort());
     expect(names).toEqual(expect.arrayContaining(["schedule_task", "list_scheduled_tasks", "cancel_scheduled_task"]));
   });
 
@@ -191,7 +191,7 @@ describe("Werkzeugschleife", () => {
     fake.respond(toolReply([{ id: "w1", name: "t348_schreiben" }, { id: "l1", name: "t348_lesen", input: { n: 7 } }]));
     fake.respond(textReply("ok"));
     const r = await run({ allowedTools: ["t348_lesen"] });
-    expect(fake.bodies()[0].tools.map((t: any) => t.name)).toEqual(["t348_lesen", "ask_user"]);
+    expect(fake.bodies()[0].tools.map((t: any) => t.name)).toEqual(["ask_user", "t348_lesen"]);
     const results = lastUser(fake.bodies()[1]).content;
     expect(results[0]).toMatchObject({ tool_use_id: "w1", is_error: true });
     expect(writes).toHaveLength(0);

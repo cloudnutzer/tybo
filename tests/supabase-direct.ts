@@ -24,12 +24,12 @@ export function reads(client?: SupabaseClient | null) {
 /** Edge Function, sonst direkter Insert; Meldungen nur direkt. Ohne Client false */
 export async function saveDirect(message: Message): Promise<boolean> {
   const client = getSupabase();
-  return client ? writeMessage(message, client) : false;
+  return client ? (await writeMessage(message, client)) === true : false;
 }
 
 /** Direkter Insert ohne Edge Function (Weg der Meldungen). Ohne Client false */
 export async function insertDirect(message: Message, client: InsertClient | null = getSupabase()): Promise<boolean> {
-  return client ? insertRow(message, client) : false;
+  return client ? (await insertRow(message, client)) === true : false;
 }
 
 /** Letzte Nachrichten ohne Meldungen, älteste zuerst */

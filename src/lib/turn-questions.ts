@@ -35,7 +35,9 @@
  * (src/web/question-tags.ts).
  */
 
-import { QUESTION_OPTIONS_MAX, findTags, maskProtected, sameAnswer, type ParsedTag, type TagSpot } from "../web/question-tags";
+import { QUESTION_OPTIONS_MAX, findTags, sameAnswer, type ParsedTag, type TagSpot } from "../web/question-tags";
+
+import { maskProtected } from "./tag-protocol";
 
 export { QUESTION_OPTIONS_MAX };
 

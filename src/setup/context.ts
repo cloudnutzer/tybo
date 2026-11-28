@@ -9,7 +9,7 @@
 import { spawn } from "node:child_process";
 import { closeSync, openSync, statSync } from "node:fs";
 import { mkdir, statfs } from "node:fs/promises";
-import { homedir, totalmem, userInfo } from "node:os";
+import { homedir, networkInterfaces, totalmem, userInfo } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import type { EnvFileIo } from "../lib/env-file";
 import type { Artifact } from "../lib/speech/parakeet";
@@ -71,6 +71,10 @@ export interface SetupContext {
   settingsPath: string;
   home: string;
   platform: NodeJS.Platform;
+  /** Login-Shell für kopierbare PATH-Hinweise; Tests setzen sie unabhängig von der Umgebung. */
+  shell?: string;
+  /** Adressen der Netzschnittstellen; Tests liefern feste Listen, Lesefehler werfen */
+  networkAddresses(): string[];
   /**
    * Bestandsaufnahme für lokale Sprachmodelle (Issue #251). Fehlen sie (etwa
    * in Tests mit eigenem Kontext), gelten process.arch, os.totalmem,
@@ -356,6 +360,8 @@ export function createSetupContext(overrides: Partial<SetupContext> = {}): Setup
     settingsPath: join(root, "config", "settings.json"),
     home,
     platform: process.platform,
+    shell: process.env.SHELL,
+    networkAddresses: () => Object.values(networkInterfaces()).flatMap(list => (list ?? []).map(info => info.address)),
     arch: process.arch,
     totalMem: totalmem,
     freeDisk: defaultFreeDisk,

@@ -5,7 +5,7 @@
  * verschickt. Der Versand (createTelegramVoiceSender, in src/bot.ts
  * verdrahtet) läuft über eine echte grammY-Api ohne Netz.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { Api, InputFile } from "grammy";
 import { detectAudioType } from "../src/lib/audio-type";
 import { convertWavWithFfmpeg, createTelegramVoiceSender, createVoiceSynthesis } from "../src/lib/voice-message";
@@ -71,6 +71,21 @@ describe("createVoiceSynthesis", () => {
 });
 
 describe("convertWavWithFfmpeg", () => {
+  test("asynchron gescheiterter Schreibvorgang wird abgefangen", async () => {
+    let ended = false;
+    // Nur die von convertWavWithFfmpeg verwendeten Prozessfelder nachbilden.
+    const process = {
+      stdin: { write: () => Promise.reject(new Error("Schreibfehler")), end: () => { ended = true; } },
+      stdout: new ReadableStream({ start(controller) { controller.close(); } }),
+      exited: Promise.resolve(0), kill: () => {},
+    } as unknown as ReturnType<typeof Bun.spawn>;
+    const spawn = spyOn(Bun, "spawn").mockReturnValue(process);
+    try {
+      expect(await convertWavWithFfmpeg(wavFixture())).toBeNull();
+      expect(ended).toBe(false);
+    } finally { spawn.mockRestore(); }
+  });
+
   test.skipIf(!Bun.which("ffmpeg"))("wandelt WAV im Speicher nach Ogg/Opus (nur mit installiertem ffmpeg)", async () => {
     const ogg = await convertWavWithFfmpeg(wavFixture());
     expect(detectAudioType(ogg)).toEqual({ mime: "audio/ogg", ext: ".ogg" });

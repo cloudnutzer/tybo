@@ -15,7 +15,7 @@ import { buildPromptContext, type PromptSources } from "../src/lib/prompt-builde
 import { fileMemory } from "../src/lib/store/file/memory";
 import type { MemoryItem } from "../src/lib/store/types";
 import { createHistorySearchHandler, type HistorySearchDeps } from "../src/lib/tools/history-search";
-import { EXIT_FAILED, EXIT_OK, EXIT_USAGE, parseArgs, runLookup } from "../scripts/nachschlagen";
+import { EXIT_FAILED, EXIT_OK, EXIT_USAGE, USAGE, parseArgs, runLookup } from "../scripts/nachschlagen";
 
 const REPO = resolve(import.meta.dir, "..");
 
@@ -118,6 +118,16 @@ describe("bun run nachschlagen", () => {
       rmSync(dir, { recursive: true, force: true });
     });
 
+    test.each([{ args: [] }, { args: ["--help"] }])("falsche Eingabe %p zeigt den Hilfetext auf stderr mit Exit 2", ({ args }) => {
+      const run = Bun.spawnSync([process.execPath, "--no-env-file", join(REPO, "scripts", "nachschlagen.ts"), ...args], {
+        cwd: dir,
+        env: { PATH: process.env.PATH ?? "", HOME: dir, TYBO_SUBPROCESS: "1" },
+      });
+      expect(run.exitCode).toBe(EXIT_USAGE);
+      expect(run.stdout.toString()).toBe("");
+      expect(run.stderr.toString().trim()).toBe(USAGE);
+    });
+
     test("findet einen Fakt der Ablage, ohne Geheimnisse in der Umgebung, die .env reicht", async () => {
       const path = join(dir, "memory.json");
       await fileMemory(() => path).addFact("Der Hund von Mia heißt Bruno");
@@ -167,6 +177,20 @@ describe("Anweisung im Prompt", () => {
   test("Der Befehl ist in package.json eingetragen und zeigt auf das Skript", async () => {
     const pkg = await Bun.file(join(REPO, "package.json")).json();
     expect(pkg.scripts.nachschlagen).toBe("bun run scripts/nachschlagen.ts");
+  });
+
+  test("Hilfe ohne früheren Stand: vor dem ersten Weg genau einmal über den erlaubten Weg nachschlagen", async () => {
+    for (const tools of [undefined, ["Bash"], ["history_search"]]) {
+      const prompt = await promptFor(tools);
+      expect(prompt).toContain("Before suggesting steps for device, app or setting help");
+      expect(prompt).toContain("look up once via the same route if this prompt has no prior state");
+      expect(prompt).toContain("then answer without further searches");
+    }
+    expect(await promptFor(["Read"])).not.toContain("look up once via the same route");
+  });
+
+  test("Hilfe mit früherem Stand: Antwort knüpft daran an und beginnt nie mit einem widerlegten Weg", () => {
+    expect(factLookupSection()).toContain("With a prior state, start there, never with a refuted step");
   });
 
   test("Werkzeugrechte: Der Agent bekommt nur den Weg, den er gehen darf", async () => {

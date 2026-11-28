@@ -22,19 +22,25 @@
  * Geprüft: Direktchat ohne Topics und ohne Spiegeln, neues Gespräch mit
  * Agentenwahl (Web-Gespräch statt Topic), Meldung von notify im Direktchat
  * und im Web-Gespräch, Goal-„Weiter?"-Frage mit Knöpfen, im Browser
- * entschieden. Nie ein Aufruf an api.telegram.org.
+ * entschieden, außerdem zwei Web-Gespräche mit Neu-Punkt und /goal samt Karte.
+ * Nie ein Aufruf an api.telegram.org.
  */
 
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runNotify } from "./notify";
-import { isWebChatId } from "../src/lib/channels";
+import { createGoalOutput } from "../src/app/bot-goal-output";
+import { createBotCommandServices } from "../src/app/command-services";
+import { createBotNotices } from "../src/lib/bot-notices";
+import { commandRegistry } from "../src/lib/commands/builtin";
+import { createBotCommands } from "../src/web/bot-commands";
+import { createBotGoals } from "../src/web/bot-goals";
 import { onChoiceDecided, setChoicesFileForTests } from "../src/lib/choices";
 import type { SavedMessageEvent } from "../src/lib/store/events";
-import { createTelegramGoalStatus, GOAL_NOTICE_SOURCE } from "../src/lib/goal-actions";
+import { runGoalAction } from "../src/lib/goal-actions";
 import { createGoalChoices, GOAL_NO_BUTTONS_HINT } from "../src/lib/goal-choices";
-import { clearGoal, configureGoalStore, getGoal, initGoalEngine, isGoalLoopRunning, onGoalChange, setGoal, startGoalWork, updateGoal } from "../src/lib/goal-engine";
+import { clearGoal, configureGoalStore, getGoal, initGoalEngine, isGoalLoopRunning, onGoalChange, pauseGoal, setGoal, startGoalWork, updateGoal } from "../src/lib/goal-engine";
 import { sendAndRecord, type OutboxDeps } from "../src/lib/outbox";
 import type { HistoryRow, Message } from "../src/lib/store/types";
 import { createTelegramChoices } from "../src/lib/telegram-choices";
@@ -43,7 +49,7 @@ import { createTelegramChat } from "../src/web/bot-turn";
 import { createChoicePort } from "../src/web/choices";
 import { register } from "../tests/choices-fixture";
 import { createFakeChat } from "../src/web/fake-chat";
-import { createWebServer } from "../src/web/server";
+import { createWebServer, type WebServer } from "../src/web/server";
 import { ConversationStore } from "../src/web/store";
 import type { WebNoticeRow } from "../src/web/web-notices";
 
@@ -137,6 +143,12 @@ const offDecided = onChoiceDecided("goal", goalChoices.handler);
 const offGoal = onGoalChange(goalChoices.listener);
 let pendingTurn: ((r: { text: string; aborted: boolean }) => void) | null = null;
 let goalTurns = 0;
+let server: WebServer;
+const notices = createBotNotices({
+  telegram: () => false, dmChatId: () => "web", send: input => sendAndRecord(input, outboxDeps),
+  sendStatusMessage: async (...args) => void mirrored.push(args), log: () => {},
+});
+const goalOutput = createGoalOutput({ web: () => server ?? null, sendTelegram: async (...args) => void mirrored.push(args) });
 initGoalEngine({
   callAgent: () => {
     goalTurns++;
@@ -144,21 +156,24 @@ initGoalEngine({
       pendingTurn = resolve;
     });
   },
-  sendAsAgent: async () => {},
-  // Wie in bot.ts: Web-Chat-IDs gehen nie an Telegram, Statusmeldungen hält record für die WebUI fest
-  sendStatus: createTelegramGoalStatus({
-    send: async (...args) => void (isWebChatId(args[0]) || mirrored.push(args)),
-    ask: (target, text) => goalChoices.ask(target, text),
-    noButtonsHint: GOAL_NO_BUTTONS_HINT,
-    record: (target, message) =>
-      saveRow({ chat_id: target.chatId, role: "assistant", content: message.text, metadata: { display_only: true, source: GOAL_NOTICE_SOURCE } }),
-  }),
+  sendAsAgent: goalOutput,
+  saveMessage: m => saveRow(m as any),
+  sendStatus: notices.goalStatus({ ask: goalChoices.ask, noButtonsHint: GOAL_NO_BUTTONS_HINT }),
 });
 
 // --- Web-Server ---------------------------------------------------------------
 const store = new ConversationStore({ dir: join(dir, "web") });
 await store.load();
-const server = await createWebServer(
+const target = { userId: "web", groupId: () => null, agentForTopic: () => undefined };
+const commands = createBotCommands({
+  ...target, registry: commandRegistry, services: createBotCommandServices({ routineMenu: async () => false }),
+  sendPlain: async (...args) => void mirrored.push(args), sendAsAgent: async (...args) => void mirrored.push(args),
+  sendAndRecord: input => sendAndRecord(input, outboxDeps), saveMessage: m => saveRow(m as any),
+  resetConversation: async () => ({ status: "unavailable" }), runStreamingTurn: async () => REPLY,
+  processIntents: async () => {},
+  log: () => {},
+});
+server = await createWebServer(
   { host: "127.0.0.1", port: 0, password: PASSWORD, allowedHosts: [] },
   {
     sessionFile: join(dir, "sessions.json"),
@@ -166,6 +181,11 @@ const server = await createWebServer(
     conversationStore: store,
     chat: createFakeChat({ delayMs: 600, stepMs: 200 }),
     telegram: source,
+    telegramConfigured: false,
+    commands,
+    goals: createBotGoals({ ...target, get: getGoal, isRunning: isGoalLoopRunning, onChange: onGoalChange,
+      action: (key, action, goalId, onlyIf) => runGoalAction(key, action, { goalId, onlyIf, abort: () => 0 }),
+      decideBudget: goalChoices.decideFromCard, log: () => {} }),
     telegramChat,
     telegramLive: live,
     choices,
@@ -180,7 +200,7 @@ const base = server.url.replace(/\/$/, "");
 const debugPort = 9950 + Math.floor(Math.random() * 40);
 const chrome = Bun.spawn(
   [CHROME, "--headless=new", `--remote-debugging-port=${debugPort}`, `--user-data-dir=${join(dir, "chrome")}`,
-    "--no-first-run", "--no-default-browser-check", "--window-size=1280,900", "about:blank"],
+    "--no-first-run", "--no-default-browser-check", "--window-size=1440,900", "about:blank"],
   { stdout: "ignore", stderr: "ignore" }
 );
 
@@ -279,9 +299,9 @@ async function shoot(name: string) {
   await Bun.write(join(OUT, `${name}.png`), Buffer.from(data, "base64"));
   console.log(`Bild ${name}.png`);
 }
-/** Jede Größe und jedes Farbschema einmal: 1280/390, hell/dunkel; prepare stellt den Zustand her */
+/** Jede Größe und jedes Farbschema einmal: 1440/390, hell/dunkel; prepare stellt den Zustand her */
 async function shootAll(name: string, prepare: (width: number) => Promise<void>) {
-  for (const width of [1280, 390]) {
+  for (const width of [1440, 390]) {
     for (const s of ["light", "dark"] as const) {
       await viewport(width);
       await scheme(s);
@@ -290,7 +310,7 @@ async function shootAll(name: string, prepare: (width: number) => Promise<void>)
       await shoot(`${name}-${width}${s === "dark" ? "-dunkel" : ""}`);
     }
   }
-  await viewport(1280);
+  await viewport(1440);
   await scheme("light");
 }
 
@@ -299,16 +319,19 @@ async function apiCookie(): Promise<string> {
   return login.headers.get("set-cookie")!.split(";")[0];
 }
 
+let webGoalKey: string | undefined;
 try {
   await cdp("Runtime.enable");
   await cdp("Log.enable");
-  await viewport(1280);
+  await viewport(1440);
   await scheme("light");
   const cookie = await apiCookie();
 
   // --- Anmelden ------------------------------------------------------------------
   await goto(`${base}/login`);
   await waitFor(`document.getElementById("password")`);
+  check("Anmeldezeile neutral", await js(`document.querySelector(".login-lead").textContent === "Dein Assistent im Browser."`));
+  await shootAll("ohne-telegram-anmeldung", async () => {});
   await js(`document.getElementById("password").value = ${JSON.stringify(PASSWORD)}`);
   await js(`document.getElementById("login-form").requestSubmit()`);
   check("Anmeldung führt zum Chat", await waitFor(`location.pathname === "/" && document.getElementById("input")`, 10000));
@@ -316,10 +339,11 @@ try {
   // --- Direktchat ohne Telegram ----------------------------------------------------
   const list = await (await fetch(`${base}/api/conversations`, { headers: { cookie } })).json();
   check("Server: Direktchat dm, keine Topics, keine Gruppe",
-    list.telegram?.dm?.id === "dm" && list.telegram.topics.length === 0 && list.telegram.chatId === undefined, JSON.stringify(list.telegram));
+    list.telegramConfigured === false && list.telegram?.dm?.id === "dm" && list.telegram.topics.length === 0 && list.telegram.chatId === undefined, JSON.stringify(list.telegram));
   check("Seitenleiste: Direktchat da, keine Topics", (await waitFor(`document.querySelector('.conversation[data-id="dm"]')`)) && (await count('.conversation[data-id^="topic-"]')) === 0);
   await openEntry("dm");
   check("Direktchat offen mit General", await waitFor(`document.getElementById("agent-name").textContent === "General"`));
+  check("Leerer Direktchat ohne Telegram-Zusage", await js(`!document.getElementById("empty-text").textContent.includes("Telegram")`));
   await typeAndEnter("Hallo, geht das ohne Telegram?");
   check("Antwort im Direktchat", await waitFor(`[...document.querySelectorAll(".msg-assistant")].some(m => m.textContent.includes(${JSON.stringify(REPLY)}))`, 10000));
   await waitFor(`document.getElementById("activity").hidden`, 10000);
@@ -352,9 +376,9 @@ try {
     await Bun.sleep(200);
     await openPicker(width);
   });
-  await viewport(1280);
+  await viewport(1440);
   await pressKey("Escape", "Escape", 27);
-  await openPicker(1280);
+  await openPicker(1440);
   check("Neues Gespräch: Agentenauswahl offen, alle Agenten", (await count("#agent-options .agent-option")) === 8);
   await pressKey("ArrowDown", "ArrowDown", 40);
   check("Pfeil runter markiert Research", await waitFor(`document.activeElement?.dataset.agentOption === "research"`));
@@ -364,6 +388,7 @@ try {
   const conversations = (await (await fetch(`${base}/api/conversations`, { headers: { cookie } })).json()).conversations as any[];
   const created = conversations.find(c => c.agent === "research");
   check("Server: ein Web-Gespräch mehr, Agent research", conversations.length === before + 1 && !!created, JSON.stringify(conversations));
+  check("Leeres Web-Gespräch ohne Telegram-Zusage", await js(`!document.getElementById("empty-text").textContent.includes("Telegram")`));
   await typeAndEnter("Recherchiere bitte die Bahnpreise.");
   check("Antwort im Web-Gespräch", await waitFor(`document.querySelectorAll(".msg-assistant").length >= 1 && document.getElementById("activity").hidden`, 10000));
 
@@ -382,6 +407,29 @@ try {
     await js(`document.getElementById("chat-log").scrollTop = 1e6`);
   });
 
+  // --- Antwort in einem anderen Web-Gespräch: Neu-Punkt, Zeit, Neuladen ------------
+  await openPicker(1440);
+  await pressKey("Enter", "Enter", 13, "\r");
+  check("Zweites Web-Gespräch offen", await waitFor(`document.getElementById("agent-name").textContent === "General" && !${shown("agent-picker")}`));
+  const second = (await (await fetch(`${base}/api/conversations`, { headers: { cookie } })).json()).conversations.find((c: any) => c.id !== created.id);
+  await openEntry(created.id);
+  await typeAndEnter("Prüfe bitte auch die Rückfahrt.");
+  await openEntry(second.id);
+  const unread = `.conversation[data-id="${created.id}"] .unread-dot`;
+  check("Verzögerte Antwort setzt Neu-Punkt im anderen Web-Gespräch", await waitFor(`document.querySelector(${JSON.stringify(unread)})`));
+  check("Web-Gespräch zeigt Zeitpunkt", await js(`!!document.querySelector('.conversation[data-id="${created.id}"] .conversation-time')?.textContent`));
+  await goto(`${base}/`);
+  check("Neu-Punkt bleibt nach Neuladen", await waitFor(`document.querySelector(${JSON.stringify(unread)})`));
+  await shootAll("ohne-telegram-neu-punkt", async width => {
+    if (width < 600) {
+      await js(`${drawerOpen} || document.getElementById("menu").click()`);
+      await Bun.sleep(300);
+    }
+  });
+  await openEntry(created.id);
+  check("Öffnen entfernt Neu-Punkt", await waitFor(`!document.querySelector(${JSON.stringify(unread)})`));
+  await closeDrawer();
+
   // --- Goal-„Weiter?“ als Rückfrage im Direktchat ------------------------------------
   const key = "dm:web";
   await setGoal({ sessionKey: key, chatId: "web", agentName: "general", goal: "Umzugs-Checkliste fertig machen" });
@@ -398,7 +446,7 @@ try {
     await closeDrawer();
     await js(`${box}.scrollIntoView({ block: "center" })`);
   });
-  await viewport(1280);
+  await viewport(1440);
   await js(`${box}.querySelector(".choice-button").click()`);
   check("Weiter im Browser: Rückfrage erledigt",
     await waitFor(`(${box}.querySelector(".choice-status")?.textContent || "").startsWith("Erledigt: Weiter") && !${box}.querySelector(".choice-button")`));
@@ -416,6 +464,43 @@ try {
     await js(`${box}.scrollIntoView({ block: "center" })`);
   });
 
+  // --- /goal im neuen Web-Gespräch, Karte, Ziel-Meldung und Budget-Frage ------------
+  await clearGoal(key);
+  (pendingTurn as ((r: { text: string; aborted: boolean }) => void) | null)?.({ text: "", aborted: true });
+  while (isGoalLoopRunning(key)) await Bun.sleep(20);
+  pendingTurn = null;
+  await openEntry(second.id);
+  await typeAndEnter("/goal Vergleiche die Bahnpreise für die Rückfahrt");
+  webGoalKey = `web:${second.id}`;
+  check("/goal: Statuskarte im Web-Gespräch", await waitFor(`${shown("goal-card")} && document.getElementById("goal-card").textContent.includes("Bahnpreise")`));
+  const card = await (await fetch(`${base}/api/conversations/${second.id}/goal`, { headers: { cookie } })).json();
+  check("/goal: GET liefert laufendes Ziel", card.card?.running === true);
+  await shootAll("ohne-telegram-web-ziel", async () => { await closeDrawer(); });
+
+  // Der Modell-Turn ist angehalten. Seine Antwort und die Pause setzen wir hier
+  // als Attrappe; der vollständige Lauf samt Judge ist in web-goal-web.test.ts geprüft.
+  const webGoal = (await getGoal(webGoalKey))!;
+  await goalOutput(webGoal, "Für die Rückfahrt ist Dienstag am günstigsten. Es fehlt noch der Vergleich der Umstiege.");
+  await notices.notifyUser("Die Bahnpreise sind verglichen, der nächste Schritt prüft die Umstiege.", { chatId: webGoalKey, source: "ziel" });
+  await pauseGoal(webGoalKey, "Attrappe bis zur Budget-Frage");
+  (pendingTurn as ((r: { text: string; aborted: boolean }) => void) | null)?.({ text: "", aborted: true });
+  while (isGoalLoopRunning(webGoalKey)) await Bun.sleep(20);
+  pendingTurn = null;
+  await updateGoal(webGoalKey, { status: "active", turnsUsed: 3, maxTurns: 3, lastNote: "Vergleich der Umstiege steht noch aus." });
+  await startGoalWork(webGoalKey);
+  await goalChoices.settled();
+  check("Ziel-Antwort im Web-Verlauf", await waitFor(`[...document.querySelectorAll(".msg-assistant")].some(m => m.textContent.includes("Dienstag am günstigsten"))`));
+  check("Statusmeldung mit Absender Ziel", await waitFor(`[...document.querySelectorAll(".msg-notice")].some(m => m.textContent.includes("nächste Schritt") && m.querySelector(".notice-source")?.textContent.includes("Ziel"))`));
+  check("Budget-Frage mit zwei Knöpfen im Web-Gespräch", await waitFor(`${box}?.querySelectorAll(".choice-button").length === 2`));
+  await shootAll("ohne-telegram-web-budget", async () => {
+    await closeDrawer();
+    await js(`${box}.scrollIntoView({ block: "center" })`);
+  });
+  await goto(`${base}/`);
+  check("Ziel-Antwort und Budget-Frage bleiben nach Neuladen", await waitFor(`${box}?.querySelectorAll(".choice-button").length === 2 && document.getElementById("chat-log").textContent.includes("Dienstag am günstigsten")`));
+  await js(`${box}.querySelectorAll(".choice-button")[1].click()`);
+  check("Stopp beendet Ziel und Rückfrage", await waitFor(`!${shown("goal-card")} && !${box}?.querySelector(".choice-button")`));
+
   // --- Abschluss ---------------------------------------------------------------------
   check("nie ein Aufruf an api.telegram.org", telegramCalls.length === 0, telegramCalls.join(" | "));
   check("nie nach Telegram gespiegelt", mirrored.length === 0);
@@ -428,8 +513,9 @@ try {
   console.log(`FEHL Abbruch: ${e instanceof Error ? e.message : String(e)}`);
 } finally {
   await clearGoal("dm:web").catch(() => {});
+  if (webGoalKey) await clearGoal(webGoalKey).catch(() => {});
   (pendingTurn as ((r: { text: string; aborted: boolean }) => void) | null)?.({ text: "", aborted: true });
-  for (let i = 0; i < 100 && isGoalLoopRunning("dm:web"); i++) await Bun.sleep(20);
+  for (let i = 0; i < 100 && (isGoalLoopRunning("dm:web") || (webGoalKey && isGoalLoopRunning(webGoalKey))); i++) await Bun.sleep(20);
   offDecided();
   offGoal();
   ws.close();

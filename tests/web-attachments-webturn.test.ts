@@ -4,7 +4,7 @@
 // Claude, Gedächtnis, Asset-Speicher und Transkription sind Attrappen. Es
 // gibt keinen Weg nach Telegram: der Turn kennt weder sendPlain noch sendFile.
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { readdir, stat } from "node:fs/promises";
+import { readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TurnOptions } from "../src/lib/chat-turn";
 import { abortAllExecutions, abortExecutions } from "../src/lib/execution-context";
@@ -18,6 +18,7 @@ import {
 import type { WebServer } from "../src/web/server";
 import { makeRoot, startAttachmentServer, waitUntil, type AttachmentCtx } from "./attachments-fixture";
 import { OGG_OPUS, PDF, PNG } from "./media-fixture";
+import { DOCUMENTS, officeDocument } from "./document-fixture";
 
 const root = await makeRoot("tybo-web-attach-webturn-");
 afterAll(() => root.cleanup());
@@ -63,6 +64,8 @@ async function start() {
     webChat: uploads =>
       createBotChat({
         runStreamingTurn: async opts => {
+          expect(opts.currentMessageId).toBeString();
+          expect(opts.currentMessageId).toBe(rec.saved.find(m => m.role === "user")?.metadata?.msgId as string);
           rec.turns.push(opts);
           return rec.core(opts);
         },
@@ -126,6 +129,46 @@ async function exists(path: string): Promise<boolean> {
 }
 
 describe("Web-Turn mit Anhängen", () => {
+  for (const doc of DOCUMENTS) {
+    test(`${doc.ext}: Pfad beim Motor, fremder Inhalt am Merk-Tor, Download im Verlauf`, async () => {
+      const { ctx, rec, mediaDir } = await start();
+      const id = ctx.webConversationId;
+      rec.core = async () => "Gelesen. [REMEMBER: Prüfangebot kostet 20 Euro]";
+      const attachment = await upload(ctx, id, doc.bytes, doc.name);
+      const messages = await sendAndWait(ctx, id, { text: "Prüfe die Datei", attachments: [attachment] });
+      expect(rec.turns).toHaveLength(1);
+      const [file] = await readdir(join(mediaDir, id));
+      expect(file).toEndWith(`.${doc.ext}`);
+      const localPath = join(mediaDir, id, file);
+      expect(new Uint8Array(await readFile(localPath))).toEqual(doc.bytes);
+      expect(rec.turns[0].userMessage).toBe(`[User sent a document saved at: ${localPath}, filename: ${doc.name}]\n\nPrüfe die Datei`);
+      expect(rec.turns[0].foreignInput).toBe("hochgeladene Datei");
+      expect(rec.intents[0].turn.foreignInput).toBe("hochgeladene Datei");
+      expect(rec.intents[0].text).toContain("[REMEMBER:");
+      expect(rec.saved.find(m => m.role === "user")?.content).toBe(`Prüfe die Datei\n[Document: ${doc.name}]`);
+      const expected = { id: attachment, name: doc.name, size: doc.bytes.length, mime: doc.mime, kind: "document", url: `/api/conversations/${id}/attachments/${attachment}` };
+      expect(messages.find(m => m.role === "user").attachments).toEqual([expected]);
+      const history = await (await ctx.api(`/api/conversations/${id}/messages`)).json();
+      expect(history.messages.find((m: any) => m.role === "user").attachments).toEqual([expected]);
+      expect((await ctx.uploads.find(id, attachment))?.state).toBe("sent");
+      expect(rec.assets).toEqual([]);
+      expect(rec.transcribed).toEqual([]);
+      expect(rec.unlinked).toEqual([]);
+    });
+  }
+
+  test("zweite Typprüfung vor dem Turn lehnt ausgetauschten Inhalt unter .docx ab", async () => {
+    const { ctx, rec, mediaDir } = await start();
+    const id = ctx.webConversationId;
+    const attachment = await upload(ctx, id, officeDocument("docx"), "angebot.docx");
+    await writeFile(join(ctx.uploadsDir, id, attachment, "file.docx"), officeDocument("xlsx"));
+    const messages = await sendAndWait(ctx, id, { text: "", attachments: [attachment] });
+    expect(rec.turns).toEqual([]);
+    expect(rec.transcribed).toEqual([]);
+    expect(await readdir(join(mediaDir, id)).catch(() => [])).toEqual([]);
+    expect(messages.some(m => m.text?.includes("Dateiname und Inhalt passen nicht zusammen"))).toBe(true);
+  });
+
   test("Bild: Pfad und Asset im Prompt, Beschreibung nachgetragen, Tag entfernt, foreignInput Foto", async () => {
     const { ctx, rec, mediaDir } = await start();
     const id = ctx.webConversationId;

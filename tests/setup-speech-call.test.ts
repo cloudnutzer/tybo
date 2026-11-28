@@ -142,7 +142,7 @@ describe("Probe und Einordnung", () => {
     expect(result.ok).toBe(true);
     expect(w.callSetup.probes.map((p: CallWay) => [p.id, p.model, p.claudeVia])).toEqual([["cli", "claude:claude-sonnet-5-5", "cli"]]);
     expect(settingsOf(w.ctx).speech).toEqual({ stt: "parakeet", call: { model: "claude:claude-sonnet-5-5", claudeVia: "cli" } });
-    expect(result.message).toContain("Zählt gegen das Agent-SDK-Guthaben deines Abos.");
+    expect(result.message).toContain("Zählt gegen die Limits deines Abos.");
     expect(result.message).toContain(CALL_HTTPS_HINT);
   });
 
@@ -401,7 +401,7 @@ describe("tybo pruefen und .env.example", () => {
     } finally {
       spawn.mockRestore();
     }
-    expect(rec[0]).toEqual(["Telefonhörer", "pass", "bereit über cli mit claude-sonnet-5-5, zählt gegen das Guthaben des Abos"]);
+    expect(rec[0]).toEqual(["Telefonhörer", "pass", "bereit über cli mit claude-sonnet-5-5, zählt gegen die Limits des Abos"]);
     expect(rec[1]).toEqual(["Telefonhörer", "skip", "kein Modellweg bereit, es bleibt beim Sprechmodus (tybo setup sprache, Weg Telefonhörer)"]);
     expect(rec[2]![1]).toBe("warn");
     expect(rec[2]![2]).toContain("OPENROUTER_API_KEY fehlt");

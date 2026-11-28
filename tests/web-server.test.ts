@@ -240,6 +240,36 @@ describe("Anmeldung", () => {
 });
 
 describe("Sessions über Neustarts", () => {
+  test("Passwortwechsel sperrt altes Cookie auch nach Rückwechsel und protokolliert nur die Anzahl", async () => {
+    const file = join(dir, "password-restart", "web-sessions.json");
+    const first = await start(file);
+    let cookie: string;
+    try {
+      const res = await fetch(`${first.url}/api/login`, {
+        method: "POST", headers: { origin: first.url }, body: JSON.stringify({ password: PASSWORD }),
+      });
+      cookie = res.headers.get("set-cookie")!.split(";")[0];
+    } finally { await first.stop(); }
+    const changedLogs: string[] = [];
+    for (const password of ["anderes-test-passwort", PASSWORD]) {
+      const next = await createWebServer(
+        { host: "127.0.0.1", port: 0, password, allowedHosts: [] },
+        { sessionFile: file, publicDir, dataDir: join(dir, "password-restart", "web"), now: () => now, log: m => changedLogs.push(m) },
+      );
+      try {
+        expect((await fetch(`${next.url}/api/me`, { headers: { cookie } })).status).toBe(401);
+      } finally { await next.stop(); }
+    }
+    expect(changedLogs.filter(line => line.includes("Fingerabdruck"))).toEqual([
+      "Passwort-Fingerabdruck geändert: 1 WebUI-Sitzungen verworfen",
+      "Passwort-Fingerabdruck geändert: 0 WebUI-Sitzungen verworfen",
+    ]);
+    const raw = await readFile(file, "utf8");
+    for (const secret of [PASSWORD, "anderes-test-passwort", cookie.split("=")[1], JSON.parse(raw).passwordFingerprint.hash]) {
+      expect(changedLogs.join("\n")).not.toContain(secret);
+    }
+  });
+
   test("gespeicherte Session gilt nach Neustart, Datei 0600 nur mit Hashes, Ablauf nach 30 Tagen", async () => {
     const file = join(dir, "restart", "web-sessions.json");
     const first = await start(file);

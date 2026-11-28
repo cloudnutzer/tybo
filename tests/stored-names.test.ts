@@ -1,13 +1,12 @@
 /**
- * Issue #141: gespeicherte Namen heißen nach tybo. Name bei MCP-Servern,
- * Erwähnung in WhatsApp-Gruppen und .gitignore. Den Feedback-Loop samt
+ * Issue #141: gespeicherte Namen heißen nach tybo, bei MCP-Servern und
+ * in .gitignore. Den Feedback-Loop samt
  * Muster-Datei und Session-Schwerpunkt gibt es seit Issue #374 nicht mehr (E7).
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { mcpClientName } from "../src/lib/mcp/manager";
-import { shouldBotRespond } from "../src/lib/whatsapp-groups";
 
 const root = join(import.meta.dir, "..");
 
@@ -28,16 +27,4 @@ describe("Feedback-Loop entfernt (E7)", () => {
 
 test("MCP-Client meldet sich als tybo-<server>", () => {
   expect(mcpClientName("notion")).toBe("tybo-notion");
-});
-
-describe("WhatsApp-Gruppen", () => {
-  test("@tybo und @bot rufen den Bot auf", () => {
-    expect(shouldBotRespond("@tybo wie spät ist es?")).toEqual({ question: "wie spät ist es?" });
-    expect(shouldBotRespond("@Tybo hallo")).toEqual({ question: "hallo" });
-    expect(shouldBotRespond("@bot hallo")).toEqual({ question: "hallo" });
-  });
-
-  test("andere Erwähnungen nicht", () => {
-    expect(shouldBotRespond("@alex hallo")).toBeNull();
-  });
 });

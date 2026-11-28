@@ -11,15 +11,20 @@
  * Telegram-Schreibweisen ohne Schrägstrich prüft memory-commands-telegram.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { commandRegistry, HELP_TEXT } from "../src/lib/commands/builtin";
 import { MEMORY_COMMAND_TEXT as T, RECALL_LIMIT } from "../src/lib/commands/memory";
 import type { CommandServices, MemoryCommandServices } from "../src/lib/commands/types";
-import { addFact, addGoal, cancelGoal, completeGoal, deleteFact } from "../src/lib/memory";
+import { addFact, addGoal, listGoals, resolveSearch, setMemoryAsker } from "../src/lib/memory";
+import { listChoices } from "../src/lib/choices";
+import { memoryCommandChoices } from "./memory-command-choices-fixture";
+import { MEMORY_QUOTE_CHARS } from "../src/lib/memory/format";
 import { getStore, resetStore } from "../src/lib/store";
 import type { Message } from "../src/lib/store/types";
 import type { SendAndRecordInput } from "../src/lib/outbox";
 import { createBotCommands } from "../src/web/bot-commands";
+import { createChoicePort } from "../src/web/choices";
+import { register } from "./choices-fixture";
 import { webChatId } from "../src/web/bot-turn";
 import type { CommandOutcome } from "../src/web/commands";
 
@@ -57,14 +62,12 @@ interface SearchCall {
   limit: number;
 }
 
-/** Wie in src/bot.ts: Gedächtnis-Dienst und eine Such-Attrappe */
+/** Wie in src/app/command-services.ts: Gedächtnis-Dienst und eine Such-Attrappe */
 function realMemory(hits: Message[] = [], calls: SearchCall[] = []): MemoryCommandServices {
   return {
     addFact,
-    deleteFact,
+    resolveSearch,
     addGoal,
-    completeGoal,
-    cancelGoal,
     facts: () => getStore().memory.facts(),
     searchMessages: async (chatId, query, limit) => (calls.push({ chatId, query, limit }), hits),
   };
@@ -202,7 +205,7 @@ describe.each(CHANNELS)("%s: Schreiben", source => {
     await addFact("Mia spielt Cello");
     expect((await run(source, "/forget kein Treffer")).replies).toEqual([T.noFact("kein Treffer")]);
     expect(await facts()).toEqual(["Alex trinkt morgens Tee", "Mia spielt Cello"]);
-    expect((await run(source, "/forget cello")).replies).toEqual([T.forgotten]);
+    expect((await run(source, "/forget cello")).replies).toEqual([T.forgotten("Mia spielt Cello")]);
     expect(await facts()).toEqual(["Alex trinkt morgens Tee"]);
   });
 
@@ -229,9 +232,9 @@ describe.each(CHANNELS)("%s: Schreiben", source => {
     await addGoal("Buch fertig schreiben");
     await addGoal("Steuer abgeben");
     expect((await run(source, "/done Urlaub")).replies).toEqual([T.noGoal("Urlaub")]);
-    expect((await run(source, "/done buch")).replies).toEqual([T.completed]);
+    expect((await run(source, "/done buch")).replies).toEqual([T.completed("Buch fertig schreiben")]);
     expect((await run(source, "/cancel buch")).replies).toEqual([T.noGoal("buch")]);
-    expect((await run(source, "/cancel steuer")).replies).toEqual([T.cancelled]);
+    expect((await run(source, "/cancel steuer")).replies).toEqual([T.cancelled("Steuer abgeben")]);
     expect(await goals()).toEqual([]);
   });
 
@@ -254,14 +257,225 @@ describe.each(CHANNELS)("%s: Schreiben", source => {
   });
 
   test("Speichern scheitert: Fehlertext, nie ein falscher Erfolg", async () => {
-    const memory = { ...realMemory(), addFact: async () => false, completeGoal: async () => Promise.reject(new Error("weg")) };
+    const memory = { ...realMemory(), addFact: async () => false, resolveSearch: async () => Promise.reject(new Error("weg")) };
     expect((await run(source, "/remember x", { memory })).replies).toEqual([T.failed]);
-    expect((await run(source, "/done x", { memory })).replies).toEqual([T.failed]);
+    expect((await run(source, "/done Buch", { memory })).replies).toEqual([T.failed]);
   });
 
   test("ohne Gedächtnis-Dienst: deutscher Hinweis", async () => {
     const r = await run(source, "/remember x", { services: { memory: undefined } });
     expect(r.replies).toEqual([T.unavailable]);
+  });
+});
+
+describe.each(CHANNELS)("%s: sichere Suchbefehle (#578)", source => {
+  let choices: ReturnType<typeof memoryCommandChoices>;
+  beforeEach(() => {
+    choices = memoryCommandChoices();
+    restores.push(() => choices.restore());
+  });
+
+  for (const action of ["forget", "done", "cancel"] as const) {
+    const add = action === "forget" ? addFact : addGoal;
+    const contents = async () => action === "forget" ? facts() : (await goals()).map(g => g.content);
+    const title = { forget: "Vergessen", done: "Ziel erledigt", cancel: "Ziel gestrichen" }[action];
+
+    test(`/${action}: Bestätigung nennt den gespeicherten Text wörtlich`, async () => {
+      const content = "Auto im Winter prüfen, dann  Reifen wechseln.\nAnschließend den Termin notieren.";
+      await add(content);
+      expect((await run(source, `/${action} Winter`)).replies).toEqual([`${title}: „${content}".`]);
+    });
+
+    test(`/${action}: Auswahl bestätigt den ganzen Text statt des gekürzten Knopftexts`, async () => {
+      const content = "Auto im Winter prüfen, dann  Reifen wechseln.\nAnschließend den Termin notieren.";
+      await add("Auto bleibt");
+      await add(content);
+      await run(source, `/${action} Auto`);
+      const [choice] = await listChoices();
+      expect(choice.options[1].label).toEndWith("…");
+      const port = createChoicePort({ register, userId: USER, groupId: () => GROUP, every: () => () => {}, log: () => {} });
+      await port.decide("dm", choice.id, "e1", source);
+      expect(choices.notes.map(n => n.text)).toEqual([`${title}: „${content}".`]);
+      expect(await contents()).toEqual(["Auto bleibt"]);
+    });
+
+    test.each([false, true])(`/${action}: Altbestand mit Geheimnis wird maskiert bestätigt (Auswahl: %s)`, async selection => {
+      const key = `ghp_${"Ab3dE6gH9k".repeat(4)}`;
+      const content = `Auto Zugang ${key}`;
+      const entries = [...(selection ? ["Auto bleibt"] : []), content];
+      // Alter JSON-Bestand, weil /remember solche Werte seit #524 ablehnt.
+      writeFileSync(FILE, JSON.stringify({ facts: action === "forget" ? entries : [], goals: action === "forget" ? [] : entries.map(text => ({ text })), completedGoals: [] }));
+      const answer = await run(source, `/${action} Auto`);
+      if (selection) {
+        const [choice] = await listChoices();
+        expect(JSON.stringify(choice)).not.toContain(key);
+        const port = createChoicePort({ register, userId: USER, groupId: () => GROUP, every: () => () => {}, log: () => {} });
+        await port.decide("dm", choice.id, "e1", source);
+      }
+      expect(selection ? choices.notes.map(n => n.text) : answer.replies).toEqual([`${title}: „Auto Zugang [maskiert]".`]);
+      expect(await contents()).toEqual(selection ? ["Auto bleibt"] : []);
+    });
+
+    test.each([false, true])(`/${action}: lange Bestätigung bleibt unter Telegrams Grenze (Auswahl: %s)`, async selection => {
+      const prefix = "Auto " + "a".repeat(MEMORY_QUOTE_CHARS - 7);
+      const content = `${prefix}🚗${" rest".repeat(200)}`;
+      if (selection) await add("Auto bleibt");
+      await add(content);
+      const answer = await run(source, `/${action} Auto`);
+      if (selection) {
+        const [choice] = await listChoices();
+        const port = createChoicePort({ register, userId: USER, groupId: () => GROUP, every: () => () => {}, log: () => {} });
+        await port.decide("dm", choice.id, "e1", source);
+      }
+      const reply = selection ? choices.notes[0].text : answer.replies[0];
+      expect(reply).toBe(`${title}: „${prefix}…".`);
+      expect(reply.length).toBeLessThan(4096);
+    });
+
+    test(`/${action}: kein Treffer nennt den Suchtext maskiert und gekürzt`, async () => {
+      const key = `ghp_${"Ab3dE6gH9k".repeat(4)}`;
+      const query = "a".repeat(MEMORY_QUOTE_CHARS - 12) + ` ${key} danach`;
+      const [reply] = (await run(source, `/${action} ${query}`)).replies;
+      expect(reply).toContain("[maskiert]");
+      expect(reply).not.toContain("Ab3d");
+      expect(reply).toEndWith('…".');
+      expect(reply.length).toBeLessThan(4096);
+    });
+
+    test(`/${action}: Auswahl liest den Eintrag nicht, kein Ändern und keine Erfolgsmeldung`, async () => {
+      await add("Auto A");
+      await add("Auto B");
+      await run(source, `/${action} Auto`);
+      const [choice] = await listChoices();
+      const spy = spyOn(getStore().memory, "entryById").mockRejectedValue(new Error("Lesen gescheitert"));
+      restores.push(() => spy.mockRestore());
+      const port = createChoicePort({ register, userId: USER, groupId: () => GROUP, every: () => () => {}, log: () => {} });
+      await port.decide("dm", choice.id, "e1", source);
+      expect(await contents()).toEqual(["Auto A", "Auto B"]);
+      expect(choices.notes.map(n => n.text)).toEqual(["Das hat nicht geklappt, nichts geändert."]);
+    });
+
+    test(`/${action}: zu kurzer Suchtext fragt genauer nach, ohne Änderung oder Knöpfe`, async () => {
+      await add("Auto behalten");
+      for (const query of ["A", "  Au  "]) {
+        expect((await run(source, `/${action} ${query}`)).replies).toEqual([T.tooShort]);
+      }
+      expect(await contents()).toEqual(["Auto behalten"]);
+      expect(await listChoices()).toEqual([]);
+    });
+
+    test(`/${action}: drei Zeichen reichen bei genau einem Treffer`, async () => {
+      await add("Tee besorgen");
+      await run(source, `/${action} Tee`);
+      expect(await contents()).toEqual([]);
+      expect(await listChoices()).toEqual([]);
+    });
+
+    test(`/${action}: mehrere Treffer, Auswahl ändert genau den gewählten Eintrag`, async () => {
+      const first = "Rechnungen automatisch an Steuerberater";
+      const second = "Ich fahre ein altes Auto";
+      await add(first);
+      await add(second);
+      expect((await run(source, `/${action} Auto`)).replies).toEqual([T.asked]);
+      expect(await contents()).toEqual([first, second]);
+      const [choice] = await listChoices();
+      expect(choice.options.map(o => o.label)).toEqual([`1. ${first}`, `2. ${second}`, "Keins davon"]);
+      expect(choice.action).toBe(action);
+      const port = createChoicePort({ register, userId: USER, groupId: () => GROUP, every: () => () => {}, log: () => {} });
+      expect((await port.decide("dm", choice.id, "e1", source)).status).toBe("decided");
+      expect(await contents()).toEqual([first]);
+      expect(choices.notes).toHaveLength(1);
+      expect(choices.notes[0].text).toContain(second);
+      expect((await port.decide("dm", choice.id, "e0", source)).status).toBe("already");
+      expect(await contents()).toEqual([first]);
+    });
+
+    test(`/${action}: kein Treffer bleibt von mehreren ohne Zustellweg unterscheidbar`, async () => {
+      await add("Auto A");
+      await add("Auto B");
+      const noMatch = action === "forget" ? T.noFact("Fahrrad") : T.noGoal("Fahrrad");
+      expect((await run(source, `/${action} Fahrrad`)).replies).toEqual([noMatch]);
+      setMemoryAsker(null);
+      expect((await run(source, `/${action} Auto`)).replies).toEqual([T.choiceUnavailable]);
+      setMemoryAsker(async () => { throw new Error("Zustellung gescheitert"); });
+      expect((await run(source, `/${action} Auto`)).replies).toEqual([T.choiceUnavailable]);
+      expect(await contents()).toEqual(["Auto A", "Auto B"]);
+      expect(await listChoices()).toEqual([]);
+    });
+
+    test(`/${action}: nicht zugestellte Auswahl läuft ab und ändert nichts`, async () => {
+      await add("Auto A");
+      await add("Auto B");
+      choices.world.delivered = false;
+      expect((await run(source, `/${action} Auto`)).replies).toEqual([T.choiceUnavailable]);
+      expect((await listChoices()).map(c => c.state)).toEqual(["expired"]);
+      expect(await contents()).toEqual(["Auto A", "Auto B"]);
+    });
+
+    test(`/${action}: verschwunden zwischen Suche und Änderung, keine Erfolgsmeldung`, async () => {
+      await add("Auto behalten");
+      const memory = getStore().memory;
+      const method = action === "forget" ? "deleteFactById" : action === "done" ? "completeGoalById" : "cancelGoalById";
+      const apply = memory[method].bind(memory);
+      const spy = spyOn(memory, method).mockImplementation(async id => {
+        await apply(id);
+        return apply(id);
+      });
+      restores.push(() => spy.mockRestore());
+      expect((await run(source, `/${action} Auto`)).replies).toEqual([T.gone]);
+      expect(choices.notes).toEqual([]);
+    });
+
+    test.each(["Suche", "Änderung"])(`/${action}: %s scheitert, Fehlertext ohne Erfolg`, async stage => {
+      await add("Auto behalten");
+      const memory = getStore().memory;
+      const search = action === "forget" ? "matchingFacts" : "matchingGoals";
+      const apply = action === "forget" ? "deleteFactById" : action === "done" ? "completeGoalById" : "cancelGoalById";
+      const fail = async () => { throw new Error("Ablage nicht erreichbar"); };
+      const spy = stage === "Suche" ? spyOn(memory, search).mockImplementation(fail) : spyOn(memory, apply).mockImplementation(fail);
+      const log = spyOn(console, "error").mockImplementation(() => {});
+      restores.push(() => spy.mockRestore(), () => log.mockRestore());
+      expect((await run(source, `/${action} Auto`)).replies).toEqual([T.failed]);
+      expect(await contents()).toEqual(["Auto behalten"]);
+    });
+  }
+
+  test("mehr als zehn Treffer: älteste zehn und Hinweis, nichts gelöscht", async () => {
+    for (let i = 1; i <= 12; i++) await addFact(`Auto ${i}`);
+    expect((await run(source, "/forget Auto")).replies).toEqual([T.asked]);
+    const [choice] = await listChoices();
+    expect(choice.options).toHaveLength(11);
+    expect(choice.options[9].label).toBe("10. Auto 10");
+    expect(choice.text).toContain("Es gibt weitere Treffer, hier die ältesten.");
+    expect(await facts()).toHaveLength(12);
+  });
+
+  test("Rückfrage und Ergebnis im Direktchat, Topic, ohne Telegram und älteren Web-Gespräch", async () => {
+    const cases = [
+      { conversationId: "dm", telegram: true, expected: { type: "telegram", chatId: USER } },
+      { conversationId: "topic-443", telegram: true, expected: { type: "telegram", chatId: GROUP, topicId: 443 } },
+      { conversationId: "dm", telegram: false, expected: { type: "telegram", chatId: "web" } },
+      { conversationId: WEB_ID, telegram: false, expected: { type: "web", conversationId: WEB_ID } },
+    ];
+    for (const [i, c] of cases.entries()) {
+      const query = `Testfall${i}`;
+      await addFact(`${query} A`);
+      await addFact(`${query} B`);
+      expect((await run(source, `/forget ${query}`, c)).replies).toEqual([T.asked]);
+      const choice = (await listChoices()).find(c => c.state === "open")!;
+      expect(choice.conversation).toEqual(c.expected);
+      const port = createChoicePort({ register, userId: c.telegram ? USER : "web", groupId: () => c.telegram ? GROUP : null, every: () => () => {}, log: () => {} });
+      expect((await port.decide(c.conversationId, choice.id, "e1", source)).status).toBe("decided");
+      expect(await facts()).toContain(`${query} A`);
+      expect(await facts()).not.toContain(`${query} B`);
+      if (c.expected.type === "web") {
+        expect(choices.posts.at(-1)?.conversationId).toBe(WEB_ID);
+        expect(choices.posts.at(-1)?.post.text).toContain(`${query} B`);
+      } else {
+        expect(choices.notes.at(-1)?.chatId).toBe(c.expected.chatId);
+        expect(choices.notes.at(-1)?.topicId).toBe(c.expected.topicId);
+      }
+    }
   });
 });
 
@@ -278,10 +492,8 @@ describe.each(CHANNELS)("%s: Stopp", source => {
       const memory: MemoryCommandServices = {
         ...realMemory(),
         addFact: spy("addFact", addFact),
-        deleteFact: spy("deleteFact", deleteFact),
+        resolveSearch: (...args) => (writes.push("resolveSearch"), resolveSearch(...args)),
         addGoal: spy("addGoal", addGoal),
-        completeGoal: spy("completeGoal", completeGoal),
-        cancelGoal: spy("cancelGoal", cancelGoal),
       };
       // Der Befehls-Handler holt den Dienst unmittelbar vor beginWrite; erst dort kommt der Stopp
       let stoppedBeforeHandler: boolean | undefined;
@@ -315,8 +527,17 @@ describe.each(CHANNELS)("%s: Stopp", source => {
 });
 
 describe.each(CHANNELS)("%s: Lesen", source => {
+  test("/goals zeigt deutsche Überschrift und Leertext, danach das gespeicherte Ziel", async () => {
+    const services = { listGoals };
+    expect((await run(source, "/goals", { services })).replies).toEqual(["**Offene Ziele:**\nKeine offenen Ziele."]);
+    await addGoal("Buch fertig schreiben");
+    expect((await run(source, "/goals", { services })).replies).toEqual(["**Offene Ziele:**\n1. Buch fertig schreiben"]);
+  });
+
   test("/memory und /facts listen die Fakten, leer ein deutscher Satz", async () => {
     expect((await run(source, "/memory")).replies).toEqual([T.noFacts]);
+    expect(T.noFacts).toBe("Noch keine Fakten gespeichert. Merken: /remember <fakt>");
+    expect(T.factsTitle).toBe("Gespeicherte Fakten:");
     await addFact("Alex trinkt morgens Tee");
     await addFact("Mia spielt Cello");
     const r = await run(source, "/facts");
@@ -380,10 +601,10 @@ describe.each(CHANNELS)("%s: reine Web-Gespräche ohne Telegram", source => {
   test("älteres Web-Gespräch: alle Befehle wirken", async () => {
     const opts = { conversationId: WEB_ID, telegram: false };
     expect((await run(source, "/track Web-Ziel", opts)).replies).toEqual([T.tracked("Web-Ziel")]);
-    expect((await run(source, "/done web-ziel", opts)).replies).toEqual([T.completed]);
+    expect((await run(source, "/done web-ziel", opts)).replies).toEqual([T.completed("Web-Ziel")]);
     expect((await run(source, "/remember Web-Fakt", opts)).replies).toEqual([T.remembered]);
     expect((await run(source, "/memory", opts)).replies).toEqual([`**${T.factsTitle}**\n- Web-Fakt`]);
-    expect((await run(source, "/forget Web", opts)).replies).toEqual([T.forgotten]);
+    expect((await run(source, "/forget Web", opts)).replies).toEqual([T.forgotten("Web-Fakt")]);
     expect(await facts()).toEqual([]);
   });
 });

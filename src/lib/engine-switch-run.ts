@@ -12,6 +12,7 @@ export const ERROR_KIND_TEXT: Partial<Record<EngineErrorKind, string>> = {
   quota: "Kontingent aufgebraucht",
   capacity: "überlastet",
   context: "Gespräch zu lang",
+  prefix_mismatch: "Anfang der API-Unterhaltung geändert",
 };
 
 export const FAILED_ATTEMPT_MAX_TOOLS = 20;
@@ -53,7 +54,7 @@ export function stageFailureOf(result: EngineResult): SwitchFailure["kind"] | un
   if (!result.isError || result.aborted || result.timedOut) return undefined;
   switch (result.errorKind) {
     case "usage_limit": case "quota": return "limit";
-    case "rate_limit": case "context": return undefined;
+    case "rate_limit": case "context": case "prefix_mismatch": return undefined;
     default: return "outage";
   }
 }

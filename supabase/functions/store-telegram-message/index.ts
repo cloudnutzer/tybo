@@ -70,6 +70,20 @@ Deno.serve(
             .single(),
         );
 
+        // Auch eine alte Function kann nach dem Zeitlimit noch fertig werden.
+        // Der Teilindex verhindert das zweite Exemplar; bestätigt wird nur
+        // dieselbe Kennung im selben Chat, kein anderer Unique-Konflikt.
+        if (error?.code === "23505" && body.metadata && typeof body.metadata === "object") {
+          const msgId = (body.metadata as Record<string, unknown>).msgId;
+          if (msgId !== undefined && msgId !== null && msgId !== "") {
+            const found = await client.from("messages").select("id").eq("chat_id", body.chat_id)
+              .eq("metadata->>msgId", String(msgId)).limit(1);
+            if (!found.error && Array.isArray(found.data) && found.data.length) {
+              return jsonResponse({ ok: true, already_stored: true });
+            }
+          }
+        }
+
         // Abschnitte nur, wenn die Nachricht selbst ein Embedding bekam (sonst
         // sperrt die Datenbank oder es fehlt der Zugang). Im Hintergrund, damit
         // der Bot nicht auf bis zu 40 Embeddings wartet; ohne die Laufzeit-API

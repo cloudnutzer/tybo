@@ -10,7 +10,7 @@ import { createInstructionsApi, InstructionsChanged, instructionsDigest, type In
 import { createRevisionClock } from "../src/web/revision";
 import { createSettingsApi, inheritedAgentValues, SettingsFileInvalid, type SettingsPort } from "../src/web/settings";
 import { conversationEngines, createEnginesApi, type EngineAvailability, type EnginePort } from "../src/web/engines";
-import { DEMO_SPEECH_OPTIONS, DEMO_STATUS_ENGINES, demoLocalMode } from "../src/web/demo";
+import { createDemoSettings, DEMO_SPEECH_OPTIONS, DEMO_STATUS_ENGINES, demoLocalMode } from "../src/web/demo";
 import { apiModel } from "../src/lib/engines/api";
 import { FIXED_SHORT, MOTOR_TOOL_TEXT } from "../src/lib/engines/tool-display";
 import { TOOL_GAP_IDS, type EngineToolsResponse } from "../src/web/tool-parity-types";
@@ -128,6 +128,9 @@ function effectiveFor(settings: any, codeEffort: CodeEffort) {
   for (const p of Object.keys(CODE_AUX)) aux[p] = layer(settings.aux?.[p], (ENV_LAYER.aux as any)[p], (CODE_AUX as any)[p]);
   const fb = settings.fallback ?? {};
   const fallback = {
+    k3: layer(fb.k3, ENV_LAYER.fallback.k3, true),
+    k3Model: layer(undefined, ENV_LAYER.fallback.k3Model, "moonshotai/kimi-k3"),
+    k3Provider: layer(undefined, ENV_LAYER.fallback.k3Provider, "Fireworks"),
     openrouterModel: layer(fb.openrouterModel, ENV_LAYER.fallback.openrouterModel, "minimax/minimax-m2.7"),
     ollamaModel: layer(fb.ollamaModel, ENV_LAYER.fallback.ollamaModel, "qwen3:8b"),
     offlineOnly: layer(fb.offlineOnly, ENV_LAYER.fallback.offlineOnly, false),
@@ -168,6 +171,8 @@ function view(settings: any, extra: Record<string, unknown> = {}, codeEffort: Co
 }
 
 interface Options {
+  /** Issue #597: echtes Demo-Schema und wirksame Werte für Briefing und Check-in. */
+  proactive?: boolean;
   /** Issue #674: Schlüsselanzeige und verzögerte bzw. fehlgeschlagene Abfrage. */
   openrouterKey?: any;
   openrouterOffline?: boolean;
@@ -304,6 +309,7 @@ function setup(options: Options = {}) {
     settingsPatch: null as null | { status: number; body: any } | "offline",
     instructionsWrite: null as null | { status: number; body: any },
     restart: { status: 202, body: { requested: true, supervisor: "launchd", message: "Neustart angefordert." } } as { status: number; body: any },
+    logoutAll: { status: 200, body: { ok: true, loggedOut: false } } as { status: number; body: any } | "offline",
     /** /api/models (Issue #39); modelsFails: HTTP 500, modelsOffline: Netzwerkfehler */
     models: structuredClone(options.models ?? { claude: { models: CLAUDE, custom: true }, openrouter: { models: [] }, ollama: { models: [] } }),
     modelsFails: options.modelsFail ?? false,
@@ -384,12 +390,13 @@ function setup(options: Options = {}) {
       if (server.fileInvalid) throw new SettingsFileInvalid();
       return structuredClone(server.settings);
     },
-    validate: value => ({ ok: true, value: value as any }),
+    validate: value => options.proactive ? createDemoSettings({}).validate(value) : ({ ok: true, value: value as any }),
     write: async value => {
       if (server.holdPatchBeforeWrite) await new Promise<void>(r => { server.patchWriteRelease = r; });
       server.settings = structuredClone(value);
     },
-    effective: settings => ({ ...effectiveFor(settings, options.codeEffort ?? FLAT_EFFORT), speech: speechEffective(settings) }) as any,
+    effective: settings => ({ ...effectiveFor(settings, options.codeEffort ?? FLAT_EFFORT), speech: speechEffective(settings),
+      ...(options.proactive ? { proactive: createDemoSettings({}).effective(settings).proactive } : {}) }) as any,
     engineOptions: options.engineOptions ?? ENGINE_OPTIONS,
     // Hören und Sprechen (Issue #248): Anbieter der Demo, je Stufe verfügbare und nicht verfügbare
     speechOptions: () => structuredClone(DEMO_SPEECH_OPTIONS),
@@ -604,6 +611,10 @@ function setup(options: Options = {}) {
       if ((server as any).restartThrows) throw new TypeError("offline");
       return Response.json(server.restart.body, { status: server.restart.status });
     }
+    if (path === "/api/logout-all") {
+      if (server.logoutAll === "offline") throw new TypeError("offline");
+      return Response.json(server.logoutAll.body, { status: server.logoutAll.status });
+    }
     const inst = path.match(/^\/api\/agents\/([^/]+)\/instructions(\/last)?$/);
     if (inst) {
       const [, name, last] = inst;
@@ -729,10 +740,10 @@ describe("Einstellungsansicht: Einstieg, Adresse, Zurück", () => {
 
     // Reiter: Agenten gewählt, Modelle und Status seit Issue #39 frei, Schlüssel seit #63, Sprechen seit #248, Erinnerungen seit #323
     const tabs = app.elements["settings-tabs"].children;
-    expect(tabs.map((t: Node) => t.textContent)).toEqual(["Agenten", "Modelle", "Sprechen", "Schlüssel", "Status", "Routinen", "Erinnerungen"]);
-    expect(tabs.map((t: Node) => t.attributes["role"])).toEqual(["tab", "tab", "tab", "tab", "tab", "tab", "tab"]);
-    expect(tabs.map((t: Node) => t.attributes["aria-selected"])).toEqual(["true", "false", "false", "false", "false", "false", "false"]);
-    expect(tabs.map((t: Node) => t.disabled)).toEqual([false, false, false, false, false, false, false]);
+    expect(tabs.map((t: Node) => t.textContent)).toEqual(["Agenten", "Modelle", "Sprechen", "Schlüssel", "Status", "Routinen", "Erinnerungen", "Gerät"]);
+    expect(tabs.map((t: Node) => t.attributes["role"])).toEqual(Array(8).fill("tab"));
+    expect(tabs.map((t: Node) => t.attributes["aria-selected"])).toEqual(["true", ...Array(7).fill("false")]);
+    expect(tabs.map((t: Node) => t.disabled)).toEqual(Array(8).fill(false));
 
     app.elements["settings-back"].dispatch("click");
     await settle();
@@ -784,13 +795,13 @@ describe("Einstellungsansicht: Einstieg, Adresse, Zurück", () => {
   });
 
   test("#/einstellungen/modelle, /sprechen und /status öffnen ihren Reiter direkt (Issue #39, #248)", async () => {
-    for (const tab of ["modelle", "sprechen", "status", "routinen", "erinnerungen"]) {
+    for (const tab of ["modelle", "sprechen", "status", "routinen", "erinnerungen", "geraet"]) {
       const app = setup({ hash: "#/einstellungen/" + tab });
       await settle();
       expect(app.nav.replaced).toEqual([]);
       expect(app.elements["settings"].hidden).toBe(false);
       const tabs = app.elements["settings-tabs"].children;
-      expect(tabs.map((t: Node) => t.attributes["aria-selected"])).toEqual(["agenten", "modelle", "sprechen", "schluessel", "status", "routinen", "erinnerungen"].map(id => String(id === tab)));
+      expect(tabs.map((t: Node) => t.attributes["aria-selected"])).toEqual(["agenten", "modelle", "sprechen", "schluessel", "status", "routinen", "erinnerungen", "geraet"].map(id => String(id === tab)));
       expect(app.elements["settings-panel"].attributes["aria-labelledby"]).toBe("settings-tab-" + tab);
     }
   });
@@ -820,6 +831,9 @@ describe("Einstellungsansicht: Einstieg, Adresse, Zurück", () => {
     await settle();
     expect(app.window.location.hash).toBe("#/einstellungen/erinnerungen");
     tab("erinnerungen").dispatch("keydown", { key: "ArrowRight", preventDefault() {} });
+    await settle();
+    expect(app.window.location.hash).toBe("#/einstellungen/geraet");
+    tab("geraet").dispatch("keydown", { key: "ArrowRight", preventDefault() {} });
     await settle();
     expect(app.window.location.hash).toBe("#/einstellungen/agenten");
     expect(app.nav.entries).toHaveLength(1);
@@ -1948,6 +1962,7 @@ describe("Reiter „Modelle\": Hilfsfunktionen", () => {
     const { globalSectionPatch: p, globalFieldState: st } = modelHelpers;
     const lists = { claude: CLAUDE, openrouter: ["x/y"], ollama: ["qwen3:8b"] };
     const fields = (saved: any) => ({
+      k3: st({ key: "k3", kind: "offline" }, saved.k3, lists),
       openrouterModel: st({ key: "openrouterModel", kind: "model", list: "openrouter" }, saved.openrouterModel, lists),
       ollamaModel: st({ key: "ollamaModel", kind: "model", list: "ollama" }, saved.ollamaModel, lists),
       offlineOnly: st({ key: "offlineOnly", kind: "offline" }, saved.offlineOnly, lists),
@@ -2102,6 +2117,61 @@ describe("Reiter „Modelle\"", () => {
     app.click("save:section-fallback");
     await settle();
     expect(patches(app)).toEqual([{ fallback: { openrouterModel: "moonshotai/kimi-k3" } }]);
+  });
+
+  test("Fallback nennt Reihenfolge, K3-Modell, bevorzugten Unteranbieter und Bedingungen", async () => {
+    const app = await openModels();
+    expect(app.texts("actions-hint").join(" ")).toContain("Reihenfolge: Kimi K3, Claude-CLI, OpenRouter-Modell, Ollama.");
+    expect(app.texts("actions-hint").join(" ")).toContain("Modell: moonshotai/kimi-k3. Bevorzugter Unteranbieter: Fireworks. OpenRouter darf davon abweichen.");
+    expect(app.texts("actions-hint").join(" ")).toContain("nur mit OpenRouter-Schlüssel und ohne „Nur offline“");
+    expect(app.texts("actions-hint").join(" ")).toContain("Standard ist zurzeit an (Voreinstellung).");
+    expect(app.byKey("g-k3: standard")!.attributes["aria-checked"]).toBe("true");
+    expect(app.byKey("save:section-fallback")!.disabled).toBe(true);
+    expect(patches(app)).toEqual([]);
+  });
+
+  test("K3 zeigt wirksame Modell- und Anbietervorgaben der API als Text", async () => {
+    ENV_LAYER.fallback.k3Model = "vendor/alternative";
+    ENV_LAYER.fallback.k3Provider = "<b>Anderer Anbieter</b>";
+    try {
+      const app = await openModels();
+      expect(app.texts("actions-hint").join(" ")).toContain("Modell: vendor/alternative. Bevorzugter Unteranbieter: <b>Anderer Anbieter</b>.");
+      expect(app.all().some(n => n.tagName === "B")).toBe(false);
+    } finally {
+      delete ENV_LAYER.fallback.k3Model;
+      delete ENV_LAYER.fallback.k3Provider;
+    }
+  });
+
+  test("K3: An und Aus speichern nur den Schalter, Standard entfernt ihn, Neuladen und Tastatur", async () => {
+    ENV_LAYER.fallback.k3 = false;
+    try {
+      const app = await openModels();
+      expect(app.texts("actions-hint").join(" ")).toContain("Standard ist zurzeit aus (.env).");
+      app.byKey("g-k3: standard")!.dispatch("keydown", { key: "ArrowRight", preventDefault() {} });
+      await settle();
+      expect(app.byKey("g-k3:true")!.attributes["aria-checked"]).toBe("true");
+      app.click("save:section-fallback");
+      await settle();
+      expect(patches(app)).toEqual([{ fallback: { k3: true } }]);
+      const reloaded = await openModels({ settings: app.server.settings });
+      expect(reloaded.byKey("g-k3:true")!.attributes["aria-checked"]).toBe("true");
+      reloaded.click("g-k3:false");
+      await settle();
+      reloaded.click("save:section-fallback");
+      await settle();
+      expect(reloaded.server.settings.fallback).toEqual({ k3: false });
+      const off = await openModels({ settings: reloaded.server.settings });
+      expect(off.byKey("g-k3:false")!.attributes["aria-checked"]).toBe("true");
+      off.byKey("g-k3:false")!.dispatch("keydown", { key: "Home", preventDefault() {} });
+      await settle();
+      off.click("save:section-fallback");
+      await settle();
+      expect(patches(off)).toEqual([{ fallback: { k3: null } }]);
+      expect(off.server.settings.fallback).toBeUndefined();
+    } finally {
+      delete ENV_LAYER.fallback.k3;
+    }
   });
 
   test("Nur offline: Aus speichert false, Standard entfernt (null); nach Neuladen ist Aus gewählt", async () => {
@@ -2341,6 +2411,55 @@ const statusRequests = (app: ReturnType<typeof setup>) => app.requests("GET", "/
 const restartPosts = (app: ReturnType<typeof setup>) => app.requests("POST", "/api/restart").length;
 
 describe("Reiter „Status\"", () => {
+  test("Alle Geräte abmelden: Rückfrage, sichere Vorauswahl, Abbrechen und kein doppelter POST", async () => {
+    const app = await openStatus();
+    app.document.querySelector = (selector: string) => app.byKey(selector.match(/data-focus-key="([^"]+)"/)?.[1] ?? "");
+    app.click("status-logout-all");
+    await settle();
+    expect(app.byKey("status-logout-current")!.value).toBe("keep");
+    expect(app.byKey("status-logout-no")!.focused).toBeGreaterThan(0);
+    expect(app.requests("POST", "/api/logout-all")).toHaveLength(0);
+    app.click("status-logout-no");
+    await settle();
+    expect(app.requests("POST", "/api/logout-all")).toHaveLength(0);
+    app.click("status-logout-all");
+    const yes = app.byKey("status-logout-yes")!;
+    yes.dispatch("click");
+    yes.dispatch("click");
+    await settle();
+    expect(app.requests("POST", "/api/logout-all").map(r => r.body)).toEqual([{ keepCurrent: true }]);
+    expect(app.texts("settings-status")).toContain("Die anderen Geräte sind abgemeldet. Dieses Gerät bleibt angemeldet.");
+    expect(app.window.location.href).toBe("/");
+  });
+
+  test("Alle Geräte abmelden: Selbstabmelden führt zur Anmeldung, Demo bleibt", async () => {
+    for (const loggedOut of [true, false]) {
+      const app = await openStatus();
+      app.server.logoutAll = { status: 200, body: { ok: true, loggedOut } };
+      app.click("status-logout-all");
+      const select = app.byKey("status-logout-current")!;
+      select.value = "logout";
+      select.dispatch("change");
+      app.click("status-logout-yes");
+      await settle();
+      expect(app.requests("POST", "/api/logout-all").map(r => r.body)).toEqual([{ keepCurrent: false }]);
+      expect(app.window.location.href.startsWith("/login")).toBe(loggedOut);
+    }
+  });
+
+  test("Alle Geräte abmelden: Fehler sichtbar, erneuter Versuch und abgelaufene Anmeldung", async () => {
+    for (const reply of ["offline", { status: 500, body: { error: "Speichern fehlgeschlagen" } }, { status: 401, body: {} }] as const) {
+      const app = await openStatus();
+      app.server.logoutAll = reply;
+      app.click("status-logout-all");
+      app.click("status-logout-yes");
+      await settle();
+      expect(app.texts("actions-error").length).toBeGreaterThan(0);
+      expect(app.byKey("status-logout-all")).toBeDefined();
+      expect(app.window.location.href.startsWith("/login")).toBe(typeof reply !== "string" && reply.status === 401);
+    }
+  });
+
   test("Hilfen: Laufzeit und Sessions in Worten, null als unbekannt", () => {
     expect(modelHelpers.formatUptime(30)).toBe("unter einer Minute");
     expect(modelHelpers.formatUptime(42 * 60)).toBe("42 Min");
@@ -3749,7 +3868,7 @@ describe("Reiter „Sprechen\": Telefonhörer", () => {
     const hints = app.texts("actions-hint", s).join("\n");
     expect(app.texts("settings-call-status", s)).toEqual(["Telefonhörer bereit: Claude Sonnet 5.5 über dein Claude-Abo."]);
     expect(hints).toContain("Erwartung: erster Satz nach rund 1,5 Sekunden, bei Überlegfragen bis 5 Sekunden (Messung vom 30.09.2026 auf einem Mac mit Apple M4).");
-    expect(hints).toContain("Zählt gegen das Agent-SDK-Guthaben deines Abos.");
+    expect(hints).toContain("Zählt gegen die Limits deines Abos.");
     expect(hints).toContain("Ins Wort fallen per Stimme geht nur mit einer Stimme vom Server.");
     expect(hints).toContain("Kein Advanced Voice Mode");
     expect(optionsOf(app, "settings-call-model")).toEqual([
@@ -4103,6 +4222,40 @@ const routineRows = (app: ReturnType<typeof setup>) =>
   });
 
 describe("Reiter „Routinen\"", () => {
+  test("Aufbewahrung: ohne Änderung unbegrenzt, Speichern der Frist und Rückwechsel", async () => {
+    const app = await openRoutines();
+    expect(app.select("settings-retention-history").value).toBe("unlimited");
+    expect(app.byKey("save:section-retention")!.disabled).toBe(true);
+    expect(app.requests("PATCH", "/api/settings")).toEqual([]);
+    for (const history of ["90d", "365d", "unlimited"]) {
+      app.choose("settings-retention-history", history);
+      app.click("save:section-retention"); await settle();
+      expect(app.server.settings.retention).toEqual({ history });
+      expect(app.texts("settings-status")).toContain("Gespeichert.");
+      expect(app.byKey("save:section-retention")!.disabled).toBe(true);
+    }
+    const hints = app.texts("actions-hint").join(" ");
+    expect(hints).toContain("Lokale Web-Gespräche und Sitzungen");
+    expect(hints).toContain("auch bei „Unbegrenzt“");
+    expect(hints).toContain("--dry-run");
+  });
+
+  test.each(["paused", "not-loaded", "unknown", "active"])("Frist gewählt, Wartung %s: zutreffender Hinweis", async state => {
+    const app = await openRoutines({ settings: { retention: { history: "90d" } }, routines: routinesBody({ routines: [routine({ id: "ai.tybo.wartung", name: "wartung", state })] }) });
+    const warning = app.texts("actions-error").join(" ");
+    if (state === "active") expect(warning).not.toContain("Frist wird ohne Wartung nicht angewendet");
+    else expect(warning).toContain("Frist wird ohne Wartung nicht angewendet");
+    app.server.routinesCode = 500; app.click("routines-refresh"); await settle();
+    expect(app.texts("actions-error").join(" ")).toContain("Frist wird ohne Wartung nicht angewendet");
+  });
+
+  test("ungültige Einstellungsdatei: Löschen gesperrt und Wahl nicht speicherbar", async () => {
+    const app = await openRoutines({ fileInvalid: true, settings: { retention: { history: "90d" } } });
+    expect(app.select("settings-retention-history").disabled).toBe(true);
+    expect(app.byKey("save:section-retention")!.disabled).toBe(true);
+    expect(app.texts("actions-error").join(" ")).toContain("Verlauf und Uploads werden nicht gelöscht");
+  });
+
   test("zeitgesteuerte Routinen als Liste, Dauerdienste eingeklappt", async () => {
     const app = await openRoutines();
     expect(app.requests("GET", "/api/routines")).toHaveLength(1);
@@ -4264,7 +4417,7 @@ describe("Reiter „Routinen\": Verlauf (Issue #285)", () => {
     const hints = app.texts("actions-hint").join("\n");
     // Issue #288: die Knöpfe sind da, der Hinweis „folgen" ist weg
     expect(hints).not.toContain("folgen");
-    expect(hints).not.toContain("Verlauf");
+    expect(app.texts("actions-hint", app.byClass("settings-routines-hints")[0]).join(" ")).not.toContain("Verlauf");
   });
 
   test("Klick öffnet den Verlauf: Läufe neueste oben, beim Fehler Ausgabe und Log-Pfad; zweiter Klick schließt", async () => {
@@ -4360,6 +4513,22 @@ const reminderRows = (app: ReturnType<typeof setup>) =>
   });
 
 describe("Reiter „Erinnerungen\" (Issue #323)", () => {
+  test("unbestätigte Zustellungen als eigener Abschnitt, auch ohne offene; Klartext ohne Knöpfe", async () => {
+    const unconfirmed = [{ id: "a", text: "Die Erinnerung von 14:00 kam möglicherweise nicht an: <b>Test</b>",
+      place: "Direktchat", reportedText: "18.10. 14:01", stateText: "Nachmeldung zugestellt; ursprüngliche Zustellung bleibt unbestätigt.", lastError: "Intern" }];
+    const app = await openReminders({ reminders: { ...remindersBody([]), unconfirmed } });
+    expect(app.texts("settings-reminders-empty")).toEqual(["Keine offenen Erinnerungen."]);
+    expect(app.texts("settings-label")).toContain("Unbestätigte Zustellungen");
+    const rows = app.byClass("settings-reminders-unconfirmed")[0].children;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].children[0].children.map(n => n.textContent)).toEqual([
+      unconfirmed[0].text, "Direktchat · Stand 18.10. 14:01", unconfirmed[0].stateText,
+    ]);
+    expect(app.byClass("settings-reminders")).toHaveLength(0);
+    expect(app.all().filter(n => n.tagName === "BUTTON" && n.textContent === "Absagen")).toHaveLength(0);
+    expect(htmlWrites).toEqual([]);
+  });
+
   test("Liste mit Zeit, Text, Ort, Wiederholung, Zustand und Kennung; laufende ohne Absage", async () => {
     const app = await openReminders();
     expect(app.requests("GET", "/api/reminders")).toHaveLength(1);
@@ -4958,5 +5127,102 @@ describe("Motor im Agentenformular (M14-28)", () => {
     expect(app.byKey("save:research")!.disabled).toBe(true);
     app.choose("settings-engine-research", "api");
     expect(app.select("settings-custom-research").disabled).toBe(false);
+  });
+});
+
+// Issue #597: Formular und Warnungen mit echter PATCH-Verarbeitung der Demo.
+describe("Briefing und Check-in im Reiter Routinen", () => {
+  const open = (options: Options = {}) => openRoutines({ proactive: true, settings: {}, ...options });
+  const field = (key: string) => "settings-proactive-" + key;
+  function times(app: ReturnType<typeof setup>, key: string, from: string, to: string) {
+    app.choose(field(key), "own");
+    app.choose(field(key) + "-from", from);
+    app.choose(field(key) + "-to", to);
+  }
+
+  test("zeigt Standards, Zeitzone, feste Startzeiten und Vorrang der alten Datei", async () => {
+    const app = await open();
+    expect(app.select("settings-g-title-proactive").textContent).toBe("Briefing und Check-in");
+    expect(app.byKey("save:section-proactive")!.disabled).toBe(true);
+    const hints = app.texts("actions-hint").join(" ");
+    expect(hints).toContain("Zeitzone für Ruhezeit und Zeitfenster: UTC");
+    expect(hints).toContain("10:30, 11:30, 12:30");
+    expect(hints).toContain("Mindestabstand: 90 Minuten");
+    expect(hints).toContain("config/schedule.json");
+    expect(hints).toContain("verschiebt sie aber nicht");
+  });
+
+  test("07:30 bis 09:00 warnt bei Standard-Ruhezeit und speichert nach Anpassung", async () => {
+    const app = await open();
+    times(app, "briefingWindow", "07:30", "09:00");
+    expect(app.texts("proactive-warning").join(" ")).toContain("Kein Morgenbriefing");
+    times(app, "quietHours", "21:00", "07:30");
+    expect(app.texts("proactive-warning")).toEqual([]);
+    expect(app.select(field("briefingWindow") + "-from").attributes.type).toBe("time");
+    expect(app.select(field("briefingWindow") + "-from").attributes.step).toBe("60");
+    app.click("save:section-proactive"); await settle();
+    expect(app.requests("PATCH", "/api/settings").at(-1)!.body).toEqual({ proactive: { briefing: { window: { from: "07:30", to: "09:00" } }, quietHours: { from: "21:00", to: "07:30" } } });
+    expect(app.server.settings.proactive.briefing.window).toEqual({ from: "07:30", to: "09:00" });
+    const notice = app.select("settings-proactive-saved").textContent;
+    expect(notice).toContain("tybo dienste morning-briefing");
+    expect(notice).not.toContain("smart-checkin");
+    expect(notice).toContain("config/schedule.json");
+    expect(app.requests("POST", "/api/restart")).toEqual([]);
+    app.choose(field("briefingWindow") + "-to", "10:00");
+    app.click("save:section-proactive"); await settle();
+    expect(app.select("settings-proactive-saved").textContent).toBe("Zeiten gespeichert. Die Änderungen gelten ab dem nächsten Lauf.");
+  });
+
+  test("7.30 und gleiche Grenzen: zugeordneter Fehler ohne PATCH", async () => {
+    const app = await open();
+    times(app, "briefingWindow", "7.30", "09:00");
+    app.click("save:section-proactive"); await settle();
+    const id = field("briefingWindow");
+    expect(app.select(id + "-error").textContent).toContain("Briefing-Zeitfenster: Uhrzeit als HH:MM");
+    expect(app.select(id + "-from").attributes["aria-invalid"]).toBe("true");
+    expect(app.select(id + "-to").attributes["aria-invalid"]).toBe("false");
+    app.choose(id + "-from", "09:00");
+    app.click("save:section-proactive"); await settle();
+    expect(app.select(id + "-error").textContent).toContain("Beginn und Ende müssen verschieden sein");
+    for (const edge of ["from", "to"]) expect(app.select(id + "-" + edge).attributes["aria-invalid"]).toBe("true");
+    expect(app.requests("PATCH", "/api/settings")).toEqual([]);
+  });
+
+  test("Serverfehler am Zeitraum und am Beginn werden dem Eingabefeld zugeordnet", async () => {
+    const app = await open();
+    times(app, "briefingWindow", "07:30", "09:00");
+    for (const [path, message] of [["proactive.briefing.window.from", "Uhrzeit als HH:MM"], ["proactive.briefing.window", "Beginn und Ende müssen verschieden sein"]]) {
+      app.server.settingsPatch = { status: 400, body: { error: "Ungültige Einstellungen", issues: [{ path, message }] } };
+      app.click("save:section-proactive"); await settle();
+      expect(app.select(field("briefingWindow") + "-error").textContent).toContain(message);
+      expect(app.select(field("briefingWindow") + "-from").attributes["aria-invalid"]).toBe("true");
+      expect(app.select(field("briefingWindow") + "-from").value).toBe("07:30");
+    }
+  });
+
+  test("Fenster ohne wirksame Check-in-Zeit warnt; Mitternacht und Aus werden berücksichtigt", async () => {
+    const app = await open({ settings: { proactive: { checkin: { times: ["23:30"], minGapMinutes: 60 } } } });
+    expect(app.texts("proactive-warning").join(" ")).toContain("Keine wirksame Check-in-Startzeit");
+    times(app, "checkinWindow", "23:00", "02:00");
+    times(app, "quietHours", "03:00", "06:00");
+    expect(app.texts("proactive-warning")).toEqual([]);
+    app.click("save:section-proactive"); await settle();
+    expect(app.server.settings.proactive.checkin.times).toEqual(["23:30"]);
+    expect(app.server.settings.proactive.checkin.minGapMinutes).toBe(60);
+    times(app, "quietHours", "21:00", "08:00");
+    app.choose(field("checkinEnabled"), "false");
+    expect(app.texts("proactive-warning")).toEqual([]);
+  });
+
+  test("Standard setzt Fenster zurück; Datei ungültig sperrt das Formular", async () => {
+    const app = await open({ settings: { proactive: { briefing: { enabled: false, window: { from: "07:30", to: "09:00" } } } } });
+    app.choose(field("briefingWindow"), " standard");
+    app.click("save:section-proactive"); await settle();
+    expect(app.server.settings.proactive.briefing).toEqual({ enabled: false });
+    expect(app.select("settings-proactive-saved").textContent).toContain("tybo dienste morning-briefing");
+    const blocked = await open({ fileInvalid: true });
+    expect(blocked.select(field("briefingEnabled")).disabled).toBe(true);
+    expect(blocked.byKey("save:section-proactive")!.disabled).toBe(true);
+    expect(blocked.elements["settings-notice"].hidden).toBe(false);
   });
 });

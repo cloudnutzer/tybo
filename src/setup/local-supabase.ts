@@ -40,10 +40,10 @@
  */
 
 import { readFileSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, readdir, readFile, rm, stat } from "node:fs/promises";
 import { connect } from "node:net";
 import { networkInterfaces, totalmem } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { BRAND } from "../brand";
 import { assetsBucket } from "../lib/asset-store";
 import { isSecretName } from "../lib/subprocess-env";
@@ -54,6 +54,11 @@ import { isSupabaseCloudUrl } from "./supabase-management";
 import { applyMissingMigrations, type LocalMigrationBlock } from "./local-migrations";
 import { schemaFileLabel } from "../lib/schema-probe";
 import { bucketSql, isValidBucketName, RELOAD_SCHEMA_SQL, stripOuterTransaction } from "./supabase-schema";
+import { atomicBackupFile, backupStamp, claimBackupDir, BACKUP_MANIFEST } from "./backup/common";
+import { runRemoteBackup } from "./backup/remote";
+import { backupFilter, copyLocalFiles, localFileLines } from "./backup/files";
+import { BACKUP_META, markBackup, pruneBackups, readBackupConfig, withBackupLock } from "./backup/retention";
+export { backupStamp, claimBackupDir, BACKUP_MANIFEST } from "./backup/common";
 
 // ---------------------------------------------------------------------------
 // Feste Werte
@@ -854,7 +859,7 @@ export type DatabaseArgs =
   | { command: "start"; studio: boolean }
   | { command: "stop" }
   | { command: "status" }
-  | { command: "sichern"; ziel?: string };
+  | { command: "sichern"; ziel?: string; resume?: string };
 
 /** Liest die Argumente nach „datenbank“; null bei allem Unbekannten */
 export function parseDatabaseArgs(args: string[]): DatabaseArgs | null {
@@ -868,6 +873,7 @@ export function parseDatabaseArgs(args: string[]): DatabaseArgs | null {
   if (command === "sichern") {
     if (rest.length === 0) return { command };
     if (rest.length === 2 && rest[0] === "--ziel" && rest[1].trim()) return { command, ziel: rest[1] };
+    if (rest.length === 2 && rest[0] === "--fortsetzen" && rest[1].trim()) return { command, resume: rest[1] };
     if (rest.length === 1 && rest[0].startsWith("--ziel=") && rest[0].length > "--ziel=".length) return { command, ziel: rest[0].slice("--ziel=".length) };
   }
   return null;
@@ -875,14 +881,15 @@ export function parseDatabaseArgs(args: string[]): DatabaseArgs | null {
 
 export function databaseUsage(): string {
   return [
-    `${DB_CLI}: Supabase auf diesem Rechner (nur wenn SUPABASE_URL auf ${LOCAL_SUPABASE_URL} zeigt)`,
+    `${DB_CLI}: Supabase sichern (Cloud, eigener Server und lokal); start, stop und status nur auf diesem Rechner (${LOCAL_SUPABASE_URL})`,
     "",
     `  ${DB_CLI} start             starten; wartet bis zu 5 Minuten auf Docker`,
     `  ${DB_CLI} start --studio    mit Studio, um die Daten im Browser anzusehen (${LOCAL_STUDIO_URL})`,
     `  ${DB_CLI} stop              anhalten, die Daten bleiben`,
     `  ${DB_CLI} status            läuft es, Adresse, Platz der Docker-Volumes`,
-    `  ${DB_CLI} sichern           Sicherung nach data/backups/supabase-<Datum>`,
+    `  ${DB_CLI} sichern           Sicherung ins eingestellte Ziel (Standard: data/backups/supabase-<Datum>)`,
     `  ${DB_CLI} sichern --ziel <Ordner>   Sicherung nach <Ordner>/supabase-<Datum>`,
+    `  ${DB_CLI} sichern --fortsetzen <Sicherungsordner>   unvollständigen REST-Export fortsetzen`,
   ].join("\n");
 }
 
@@ -900,8 +907,8 @@ export interface DatabaseCommandOptions {
 }
 
 /**
- * Warum tybo datenbank hier nichts tut; null, wenn SUPABASE_URL genau auf
- * das Supabase dieses Projekts zeigt
+ * Warum start, stop und status hier nichts tun; sichern darf auch andere
+ * Supabase-Installationen lesen.
  */
 export function notLocalText(url: string | undefined): string | null {
   if (isLocalSupabaseUrl(url)) return null;
@@ -912,9 +919,9 @@ export function notLocalText(url: string | undefined): string | null {
     host = new URL(url.trim()).hostname;
   } catch {}
   if (isSupabaseCloudUrl(url) || !isLoopbackHost(host)) {
-    return `Diese Installation nutzt Supabase in der Cloud (SUPABASE_URL zeigt nicht auf diesen Rechner). ${DB_CLI} gilt nur für Supabase auf diesem Rechner (${setup}).`;
+    return `Diese Installation nutzt Supabase in der Cloud oder auf einem eigenen Server. start, stop und status gelten nur für Supabase auf diesem Rechner (${setup}). Sichern geht mit ${DB_CLI} sichern.`;
   }
-  return `SUPABASE_URL zeigt auf ein anderes Supabase auf diesem Rechner, nicht auf das von ${BRAND.name} eingerichtete (${LOCAL_SUPABASE_URL}). ${DB_CLI} fasst es nicht an.`;
+  return `SUPABASE_URL zeigt auf ein anderes Supabase auf diesem Rechner, nicht auf das von ${BRAND.name} eingerichtete (${LOCAL_SUPABASE_URL}). start, stop und status fassen es nicht an. Sichern geht mit ${DB_CLI} sichern.`;
 }
 
 /** Namen der laufenden Container des Projekts; null, wenn docker ps scheitert */
@@ -1232,35 +1239,8 @@ async function databaseStatus(o: DatabaseCommandOptions): Promise<number> {
   return up ? 0 : 1;
 }
 
-/** JJJJMMTT-HHMM in Ortszeit */
-export function backupStamp(date: Date): string {
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}`;
-}
-
-/**
- * Legt den Ordner der Sicherung exklusiv an (0700): supabase-<stamp>, ist der
- * Name belegt, supabase-<stamp>-2, -3 … Eine vorhandene Sicherung wird nie
- * überschrieben, auch nicht bei zwei Läufen in derselben Minute.
- */
-export async function claimBackupDir(parent: string, stamp: string): Promise<string> {
-  await mkdir(parent, { recursive: true, mode: 0o700 });
-  for (let i = 1; i <= 99; i++) {
-    const dir = join(parent, i === 1 ? `supabase-${stamp}` : `supabase-${stamp}-${i}`);
-    try {
-      await mkdir(dir, { mode: 0o700 });
-      await chmod(dir, 0o700);
-      return dir;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") throw e;
-    }
-  }
-  throw Object.assign(new Error("Zu viele Sicherungen in dieser Minute"), { code: "EEXIST" });
-}
-
 /** Teile der Sicherung in der Reihenfolge, in der sie entstehen */
 export const BACKUP_PARTS = ["schema.sql", "daten.sql", "storage.sql", "bilder.tar.gz"] as const;
-export const BACKUP_MANIFEST = "sicherung.txt";
 
 const PART_TEXT: Record<(typeof BACKUP_PARTS)[number], string> = {
   "schema.sql": "Tabellen, Funktionen und Rechte von tybo (ohne auth, storage und die anderen Supabase-Schemas)",
@@ -1270,9 +1250,17 @@ const PART_TEXT: Record<(typeof BACKUP_PARTS)[number], string> = {
 };
 
 async function databaseBackup(o: DatabaseCommandOptions, ziel: string | undefined): Promise<number> {
+  let filter;
+  try { filter = await backupFilter(o); }
+  catch { o.err("Die .env ist nicht lesbar; die Sicherung wurde nicht gestartet."); return 1; }
+  const raw = o;
+  o = { ...o, out: line => raw.out(filter.redact(line)), err: line => raw.err(filter.redact(line)) };
   const { ctx, out, err, signal } = o;
   const root = ctx.root;
-  const parent = ziel ? resolve(o.cwd ?? process.cwd(), ziel) : join(root, "data", "backups");
+  let config;
+  try { config = await readBackupConfig(o, ziel); }
+  catch { err("config/sicherung.json ist ungültig oder nicht lesbar. Sicherung nicht gestartet."); return 1; }
+  const parent = config.parent;
 
   if (!(await dockerRunning(ctx))) {
     err(`Docker läuft nicht, so lässt sich nichts sichern. Docker starten, dann ${DB_CLI} start und erneut ${DB_CLI} sichern.`);
@@ -1324,6 +1312,9 @@ async function databaseBackup(o: DatabaseCommandOptions, ziel: string | undefine
     return aborted ? EXIT_ABORTED : 1;
   };
 
+  try { await markBackup(dir, config, ctx.now(), "dump"); }
+  catch { return failed("Die Herkunft der Sicherung ließ sich nicht schreiben."); }
+
   for (const [i, step] of steps.entries()) {
     out(`  ${i + 1}/${steps.length} ${step.label}`);
     for (const cmd of step.cmds) {
@@ -1343,6 +1334,7 @@ async function databaseBackup(o: DatabaseCommandOptions, ziel: string | undefine
 
   // Inhaltsverzeichnis zuletzt: liegt es da, ist die Sicherung vollständig
   let total = 0;
+  let skipped = 0;
   const lines = [
     `${BRAND.name}: Sicherung von Supabase auf diesem Rechner`,
     `Zeit: ${ctx.now().toISOString()}`,
@@ -1357,33 +1349,59 @@ async function databaseBackup(o: DatabaseCommandOptions, ziel: string | undefine
       await chmod(file(name), 0o600);
       lines.push(`${name.padEnd(14)} ${formatBytes(size).padStart(9)}  ${PART_TEXT[name]}`);
     }
-    lines.push("", "Wiederherstellen: docs/einrichtung.md, Abschnitt „Supabase lokal im Alltag“.", "");
-    await writeFile(file(BACKUP_MANIFEST), lines.join("\n"), { mode: 0o600 });
-    const extra = (await readdir(dir)).filter(n => ![...BACKUP_PARTS, BACKUP_MANIFEST].includes(n as any));
+    const local = await copyLocalFiles(o, dir, filter);
+    skipped = local.skipped.length;
+    total += local.bytes;
+    lines.push(...localFileLines(local), "", "Wiederherstellen: docs/einrichtung.md, Abschnitt „Supabase lokal im Alltag“.", "");
+    const extra = (await readdir(dir)).filter(n => ![...BACKUP_PARTS, "lokal", BACKUP_META].includes(n as any));
     if (extra.length) throw new Error("unerwartete Dateien");
+    if (signal?.aborted) return failed("", true);
+    await atomicBackupFile(file(BACKUP_MANIFEST), lines.map(l => filter.redact(l)).join("\n"));
   } catch {
-    return failed("Die Sicherung ließ sich nicht abschließen (Dateien nicht lesbar).");
+    return failed("Die Sicherung ließ sich nicht abschließen (Dateien nicht lesbar).", signal?.aborted);
   }
+  try { out(`Alte Sicherungsordner entfernt: ${await pruneBackups(config, ctx.now(), dir)}.`); }
+  catch { err("Sicherung vollständig, aber alte Sicherungen ließen sich nicht aufräumen."); return 1; }
   out(`Sicherung fertig: ${dir} (${formatBytes(total)})`);
-  out("Die Dateien enthalten alle Gespräche und das Gedächtnis: nur an einem sicheren Ort aufbewahren.");
+  out(`Hinweise zu lokalen Dateien: ${skipped}; Einzelheiten in sicherung.txt.`);
+  out("Die Dateien enthalten Gespräche und Gedächtnis. Die .env ist nicht enthalten und muss getrennt gesichert werden.");
   return 0;
 }
 
 /**
- * tybo datenbank … (Issue #165). Tut nur etwas, wenn SUPABASE_URL genau auf
- * das Supabase dieses Projekts zeigt; sonst ein Hinweis und Exit 1. Gibt nie
- * Ausgaben der CLI weiter (start und status nennen Schlüssel).
+ * Lokale Steuerbefehle aus Issue #165, Sicherung aller Supabase-Wege aus
+ * Issue #611. Gibt nie Rohausgaben der CLI oder REST-Fehler weiter.
  */
 export async function runDatabaseCommand(args: string[], o: DatabaseCommandOptions): Promise<number> {
+  if (args[0] === "sichern") {
+    try {
+      const filter = await backupFilter(o);
+      const raw = o;
+      o = { ...o, out: line => raw.out(filter.redact(line)), err: line => raw.err(filter.redact(line)) };
+    } catch { o.err("Die .env ist nicht lesbar; die Sicherung wurde nicht gestartet."); return 1; }
+  }
   const parsed = parseDatabaseArgs(args);
   if (!parsed) {
-    o.err(`Unbekannter Aufruf: ${DB_CLI} ${args.join(" ")}`);
+    o.err(`Unbekannter Aufruf: ${DB_CLI}${args[0] === "sichern" ? " sichern (ungültige Optionen)" : ` ${args.join(" ")}`}`);
     o.err(databaseUsage());
     return 2;
   }
   if (parsed.command === "help") {
     o.out(databaseUsage());
     return 0;
+  }
+  if (parsed.command === "sichern") {
+    if (parsed.resume && isLocalSupabaseUrl(o.env.SUPABASE_URL)) {
+      o.err("Lokale Dumps werden nicht fortgesetzt. Erneut datenbank sichern aufrufen.");
+      return 2;
+    }
+    try {
+      return await withBackupLock(o, () => isLocalSupabaseUrl(o.env.SUPABASE_URL)
+        ? databaseBackup(o, parsed.ziel) : runRemoteBackup(o, parsed.ziel, parsed.resume));
+    } catch {
+      o.err("Sicherung fehlgeschlagen. Schreibrechte und Sicherungssperre prüfen.");
+      return 1;
+    }
   }
   const notLocal = notLocalText(o.env.SUPABASE_URL);
   if (notLocal) {
@@ -1397,7 +1415,5 @@ export async function runDatabaseCommand(args: string[], o: DatabaseCommandOptio
       return databaseStop(o);
     case "status":
       return databaseStatus(o);
-    case "sichern":
-      return databaseBackup(o, parsed.ziel);
   }
 }

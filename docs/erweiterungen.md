@@ -6,6 +6,30 @@ was es bringt, was du brauchst, wie du es einrichtest und wie du prüfst, ob es
 geht. Werte für die `.env` sind in [`.env.example`](../.env.example) erklärt.
 Nach einer Änderung an der `.env` braucht der Bot einen Neustart.
 
+## Fortlaufende Gespräche und Session-Modus
+
+**Was es bringt:** Mit `SESSION_MODE=resume` führt der gewählte Motor
+(Claude Code, Codex, OpenCode oder API) das Gespräch je Topic, Direktchat
+oder Web-Gespräch fort. Folgenachrichten schicken nur einen schlanken
+Prompt; `/new` beginnt frisch. `/routine` und Merk-Vorschläge beim Ende
+längerer Sessions nutzen diesen Gesprächskontext.
+
+**Einrichten:** `tybo setup modelle` fragt „Fortlaufende Gespräche je Topic?“
+mit Vorschlag Ja und schreibt beim Speichern `SESSION_MODE=resume` in die
+`.env`. Nein schreibt `SESSION_MODE=off`. Wer den optionalen Schritt bei
+der Einrichtung überspringt, bleibt ohne Wert bei aus. Bestehende
+Installationen ohne Wert ändern sich erst, wenn der Schritt erneut
+durchlaufen und gespeichert wird; Enter übernimmt dann ebenfalls Ja.
+Die Wahl gilt nach einem Neustart des Bots.
+
+**Prüfen:** `tybo pruefen` zeigt den Stand aus der Projekt-`.env`, ohne
+etwas zu speichern. An ist bestanden, aus ist übersprungen, ein unbekannter
+Wert eine Warnung und ebenfalls aus. Ungültige Angaben werden im Bot
+einmal je Prozess ohne ihren Wert geloggt; leer und `off` warnen nicht.
+Leerraum am Rand und Groß-/Kleinschreibung werden ignoriert. Die
+Session-Dauer bleibt bei 18 Stunden ohne Aktivität. Details:
+[Sessions pro Topic](topic-sessions.md).
+
 ## Agenten anpassen
 
 **Was es bringt:** Jeder der acht Agenten (General, Research, Content,
@@ -47,6 +71,89 @@ auch als Agentenmotor eine Wahl von Hand und springt niemals automatisch
 als Ersatz ein. Nebenaufgaben, Jobs und Routinen nutzen diese Agentenwahl
 nicht.
 
+## Eigenen Agenten anlegen
+
+**Was es bringt:** Ein eigener Agent mit eigener Aufgabe und eigenem
+System-Prompt, ohne Änderungen am Code. Er steht bei „Neues Gespräch“ und
+in der Topic-Zuordnung zur Wahl. `config/agents.json` ist lokale
+Konfiguration und wird nicht versioniert. Änderungen an versionierten
+Dateien wie `src/agents/*.ts` sperren dagegen das Update über den Installer;
+der Weg im Code ist nur für Beiträge zum Projekt gedacht.
+
+**In der WebUI:** Einstellungen öffnen, Reiter „Agenten“, „Neuer Agent“.
+Kennung, Beschreibung und System-Prompt ausfüllen, zum Beispiel mit den
+Werten unten, dann „Agent anlegen“. Modell und Effort lassen sich im selben
+Formular wählen und später beim Agenten ändern. Für die Teilnahme an
+`/board` den angelegten Agenten aufklappen und „Bei /board dabei“ auf „An“
+stellen. Standardmäßig ist ein eigener Agent beim Board aus.
+
+**Über die Datei:** Alternativ `config/agents.json` im Installationsordner
+anlegen. Dieses vollständige Beispiel legt einen Projektplaner mit
+Board-Teilnahme an:
+
+```json
+{
+  "custom": [
+    {
+      "name": "projekt-planer",
+      "description": "Plant Projekte in überschaubaren Schritten",
+      "systemPrompt": "Du planst Projekte. Kläre das Ziel, teile die Arbeit in überschaubare Schritte und nenne Abhängigkeiten und den nächsten Schritt.",
+      "board": true
+    }
+  ]
+}
+```
+
+Gibt es die Datei schon, nur den Eintrag zur Liste `custom` hinzufügen;
+vorhandene Agenten und andere Abschnitte erhalten. Die WebUI sichert vor
+jedem Schreiben die vorige Datei nach `data/backups/`, sofern sie bereits
+existiert. Beim Bearbeiten von Hand gibt es diese automatische Sicherung
+nicht; vorher selbst eine Kopie anlegen.
+
+Für jeden Eintrag in `custom` gelten diese Regeln:
+
+- Nur `name`, `description`, `systemPrompt` und optional `board` sind
+  erlaubt. Modell und Effort gehören in die WebUI bzw. nach
+  `config/settings.json` unter `agents.<kennung>.model` und
+  `agents.<kennung>.effort`, nicht nach `config/agents.json`.
+- Die Kennung hat 2 bis 30 Zeichen aus `a-z`, `0-9` und Bindestrich und
+  beginnt mit einem Buchstaben. Sie muss frei sein. Mitgelieferte Namen,
+  auch gelöschte, und deren Aliasse sind reserviert: `researcher`, `cmo`,
+  `cfo`, `ceo`, `dev`, `ops`, `operations`, `devils-advocate`, `development`,
+  `orchestrator`, außerdem `outreach` und `tech`.
+- Die Beschreibung ist eine nicht leere Zeile mit höchstens 200 Zeichen
+  ohne Steuerzeichen. Der nicht leere System-Prompt hat höchstens 20.000
+  Zeichen. Den gemeinsamen Basis-Teil stellt tybo automatisch voran;
+  hier steht nur die eigene Aufgabe.
+- `board` ist `true` oder `false`, ohne Angabe `false`. Ein vorhandener
+  Eintrag `board.<kennung>` auf oberster Ebene geht diesem Wert vor;
+  dort speichert die WebUI den Board-Schalter.
+
+Ein unbekanntes Feld macht die ganze Datei ungültig. Der Katalog behält
+dann die letzte gültige Fassung. Ist die Datei beim Neustart noch ungültig,
+gilt nur der reine Code-Stand mit den mitgelieferten Agenten. Den Fehler
+meldet der Lader nur als Log-Zeile; die Datei wird nicht automatisch repariert.
+
+**Topic zuordnen:** Ein bestehendes Topic in der WebUI öffnen, im
+Gesprächsmenü „Agent ändern …“ wählen und „Projekt Planer“ auswählen.
+Alternativ in `config/topics.json` die Kennung `projekt-planer` als Wert
+eintragen (siehe [Topics zuordnen](#topics-zuordnen)). Bei „Neues Gespräch“
+ist der Agent ebenfalls wählbar; mit eingerichteter Forum-Gruppe entsteht
+ein Telegram-Topic, sonst ein reines Web-Gespräch.
+
+**Prüfen:** `/agent` ohne Argument in Telegram, im Browser oder im
+Terminal-Chat listet die Kennungen der aktiven Agenten; `projekt-planer`
+muss erscheinen. Änderungen wirken ohne Neustart ab der nächsten frischen
+Session. Im zugeordneten Gespräch `/new` senden und danach um einen kleinen
+Projektplan bitten. Mit eingeschaltetem Board nimmt der Agent auch an
+`/board <Thema>` teil. Eigene Agenten dürfen nur Critic und Research fragen,
+soweit diese aktiv sind; General darf die eigenen Agenten fragen.
+
+Ohne eigenes Token antwortet der Agent über den Haupt-Bot. Ein eigener Bot
+ist auch für eigene Agenten möglich: `TELEGRAM_BOT_TOKEN_<KENNUNG>` in der
+`.env`, hier `TELEGRAM_BOT_TOKEN_PROJEKT_PLANER`. Das braucht einen Neustart;
+Einrichtung unter [Eigener Bot je Agent](#eigener-bot-je-agent).
+
 ## Topics zuordnen
 
 **Was es bringt:** In einer Telegram-Forum-Gruppe antwortet in jedem Topic
@@ -58,7 +165,8 @@ ein fester Agent, etwa Research im Topic „Recherche“.
 **Einrichten:** `config/topics.example.json` nach `config/topics.json`
 kopieren. Außen stehen Chat-IDs (oder `*` für alle Chats), innen Topic-IDs,
 als Wert der Agent (`general`, `research`, `content`, `finance`, `strategy`,
-`critic`, `cto`, `coo`). Die Topic-ID zeigt `/topics`, im jeweiligen Topic
+`critic`, `cto`, `coo` oder die Kennung eines aktiven eigenen Agenten wie
+`projekt-planer`). Die Topic-ID zeigt `/topics`, im jeweiligen Topic
 geschickt. Schreibst du in einem Topic ohne Zuordnung, fragt tybo einmal mit
 Knöpfen, welcher Agent es übernimmt, und trägt die Antwort ein.
 
@@ -308,15 +416,67 @@ zusätzlich `Sperre aufgehoben`; beide Abläufe sind möglich.
 kurzen Check-ins, wenn es etwas zu sagen gibt.
 
 **Was du brauchst:** macOS (launchd) oder Linux (systemd-Timer, ohne systemd
-cron). Unter Windows gibt es keine Dienste dafür. Die Timer laufen in der
-Zeitzone aus `USER_TIMEZONE`, auch wenn der Server auf UTC steht.
+cron). Unter Windows gibt es keine Dienste dafür. Ruhezeit und Zeitfenster
+rechnen in `USER_TIMEZONE`, ohne gültige Angabe in UTC. Linux-Timer übernehmen
+die eingestellte Zeitzone; launchd auf dem Mac startet nach der Systemzeit.
+Auf dem Mac sollten Systemzeit und `USER_TIMEZONE` deshalb übereinstimmen.
 
 **Einrichten:** `tybo dienste` richtet alle Dienste ein, einzeln mit
 `tybo dienste smart-checkin` bzw. `tybo dienste morning-briefing`.
 Standard: Check-ins stündlich von 10:30 bis 18:30 mit mindestens 90 Minuten
 Abstand, das Briefing einmal am Tag zwischen 9 und 12 Uhr, Ruhezeit 21 bis
-8 Uhr. Ändern lässt sich das im Block `proactive` von `config/settings.json`.
-Nach einer Änderung der Zeiten `tybo dienste` noch einmal ausführen.
+8 Uhr. Ändern lässt sich das in der WebUI unter Einstellungen → Routinen →
+„Briefing und Check-in“ oder im Block `proactive` von `config/settings.json`.
+
+Dieses vollständige Beispiel setzt das Briefing auf 07:30 bis 09:00. In einer
+vorhandenen Einstellungsdatei nur den Block `proactive` ersetzen und die
+anderen Einstellungen behalten:
+
+```json
+{
+  "proactive": {
+    "quietHours": { "from": "21:00", "to": "07:30" },
+    "briefing": {
+      "enabled": true,
+      "window": { "from": "07:30", "to": "09:00" }
+    },
+    "checkin": {
+      "enabled": true,
+      "window": { "from": "10:00", "to": "19:00" },
+      "times": ["10:30", "11:30", "12:30", "13:30", "14:30", "15:30", "16:30", "17:30", "18:30"],
+      "minGapMinutes": 90
+    }
+  }
+}
+```
+
+Uhrzeiten haben das Format `HH:MM` von `00:00` bis `23:59`, zum Beispiel
+`07:30`. Beginn und Ende müssen verschieden sein; Zeiträume über Mitternacht
+sind erlaubt. Der Beginn zählt dazu, das Ende nicht. Die Ruhezeit gilt für
+beide Arten und geht vor: Für ein Briefing um 07:30 muss sie spätestens um
+07:30 enden. Der Briefing-Dienst startet genau einmal am Fensterbeginn,
+nicht wiederholt bis zum Fensterende.
+
+Das Check-in-Fenster filtert nur die festen Startzeiten in `times`, es
+verschiebt sie nicht. Liegt keine davon im Fenster außerhalb der Ruhezeit,
+kommt kein Check-in. `times` erlaubt höchstens 1440 verschiedene Startzeiten;
+`[]` bedeutet keine Termine. `minGapMinutes` ist eine ganze Zahl von 0 bis
+1440. `enabled: false` unterdrückt Nachrichten, entfernt aber keinen bereits
+eingerichteten Dienst.
+
+Nur nach einer geänderten Startzeit die betroffene Routine im Terminal neu
+einrichten: bei `briefing.window.from` mit `tybo dienste morning-briefing`,
+bei `checkin.times` mit `tybo dienste smart-checkin`. An/Aus, Ruhezeit,
+Check-in-Fenster, Briefing-Fensterende und Mindestabstand gelten ab dem
+nächsten Lauf ohne erneute Einrichtung. Die WebUI führt keinen dieser
+Befehle aus. Anschließend im Reiter „Routinen“ den Zeitplan prüfen.
+
+**Alte Installationen:** Eine vorhandene `config/schedule.json` hat bei der
+Einrichtung für ihre Startzeiten Vorrang vor `config/settings.json`. Dann
+kann auch der gezielte Befehl die alte Zeit beibehalten und das Briefing am
+neuen Fenster scheitern. Vor der erneuten Einrichtung die alte Datei prüfen,
+benötigte Zeiten in `proactive` übernehmen und die alte Datei außerhalb von
+`config/schedule.json` sichern. Die WebUI ändert diesen Vorrang nicht.
 
 **Prüfen:** `bun run briefing --dry-run` bzw. `bun run checkin --dry-run`
 zeigen, was gerade käme, ohne etwas zu senden. `/routinen` zeigt die Dienste
@@ -365,10 +525,13 @@ senden; `--no-model` lässt den kurzen Probeaufruf an Claude Haiku weg.
 
 ## Wartung
 
-**Was es bringt:** tybo räumt einmal die Woche Posten weg, die sich
-gefahrlos neu erzeugen lassen: Test-Simulatoren von Xcode, Download- und
-Build-Caches, zu große eigene Logs. Danach kommt eine Meldung, wie viel
-Platz frei wurde.
+**Was es bringt:** tybo räumt einmal die Woche Test-Simulatoren von Xcode,
+Download- und Build-Caches, zu große eigene Logs und Ablagen auf.
+Outbox-Dateien und vollständig beendete Job-Ordner gehen nach 90 Tagen,
+schon beim ersten echten Lauf ohne Rückfrage. Verlauf und Uploads bleiben
+standardmäßig; ihre Frist wählst du unter Einstellungen → Routinen →
+Aufbewahrung (365 oder 90 Tage). Fakten und Ziele bleiben immer. Danach
+kommt eine Meldung, was entfernt wurde. [Alle Fristen und Ausnahmen](aufbewahrung.md).
 
 **Was du brauchst:** macOS (launchd) oder Linux (systemd-Timer, ohne systemd
 cron). Unter Linux fallen die Xcode-Posten weg.
@@ -377,6 +540,11 @@ cron). Unter Linux fallen die Xcode-Posten weg.
 Angabe lässt sie weg). Welche Simulatoren als Test-Geräte gelten, legst du
 in `config/wartung.json` fest (Vorlage `config/wartung.example.json`); ohne
 Muster bleiben alle Geräte bis auf die nicht verfügbaren.
+
+Eine Verlauf-Frist steht in `config/settings.json`, nicht in der
+Wartungskonfiguration. Ohne aktiven Wartungsdienst wirkt sie nicht; WebUI
+und Nachtcheck zeigen dann eine Warnung. Die Nachtcheck-Zeile „Datenablagen“
+warnt zusätzlich ab 2 GiB für `data/`, `logs/` und `uploads/` zusammen.
 
 **Dienste nach Updates:** Nennt `config/wartung.json` unter `dienste` einen
 Dauerdienst (die Vorlage: den Cloudflare-Tunnel), startet die Wartung ihn
@@ -410,7 +578,12 @@ Kalender und Gmail richtet der Schritt `google` ein. Hier geht es um die
 - **Eigene Quelle:** `src/lib/sources/example.ts` kopieren, etwa nach
   `src/lib/sources/wetter.ts`, Kennung, Zugangsdaten und Abruf anpassen und
   die Quelle in `SOURCES` in `src/lib/sources/list.ts` aufnehmen. Die Regeln
-  stehen oben in der Vorlage.
+  stehen oben in der Vorlage. **Achtung bei Updates:** `src/lib/sources/list.ts`
+  ist versioniert. Nach der Änderung bricht der Installer mit „lokale Änderungen“
+  ab. Vor einem Update die eigene Quelldatei und die Änderung der Liste außerhalb
+  des Projektordners sichern, die Liste mit `git restore src/lib/sources/list.ts`
+  zurücksetzen und den Installer erneut ausführen. Danach die eigene Quelle
+  wieder eintragen; damit gilt die Sperre beim nächsten Update erneut.
 
 Jede Quelle schaltet sich ein, sobald ihre Variablen gesetzt sind.
 
@@ -461,10 +634,130 @@ ruft nicht an.
 
 ## MCP-Server
 
-**Was es bringt:** MCP-Server geben tybo Werkzeuge, etwa für Mail, Kalender
-oder Aufgaben. Claude Code nutzt seine eingerichteten Server selbst. Codex
-bekommt die übertragbaren Server von tybo je Lauf mit; für die Ersatzmodelle
-(OpenRouter, Ollama) startet tybo die Server selbst.
+**Was es bringt:** MCP (Model Context Protocol) bindet fremde Werkzeuge an,
+etwa für Mail, Kalender oder Aufgaben. Im Normalfall startet Claude Code
+seine eingerichteten Server. [Codex](#codex) bekommt übertragbare Server von
+tybo je Lauf mit; für die [Ersatzmodelle](#ersatzmodelle) startet tybo sie
+selbst. OpenCode nutzt seine eigene Einrichtung, siehe
+[OpenCode als Motor](troubleshooting.md#opencode-als-motor).
+Die gemeinsame Tabelle [Wer antwortet, woher die Server kommen](troubleshooting.md#mcp-werkzeuge-fehlen-in-einer-antwort)
+hilft bei der Zuordnung; zur Motor-Einrichtung siehe auch
+[Codex als Motor](troubleshooting.md#codex-als-motor).
+
+### Für Claude Code (Normalfall)
+
+**Einrichten:** Der Server gehört in die Konfiguration von Claude Code:
+
+- Global für deinen Benutzer: `mcpServers` in `~/.claude.json`
+  (`--scope user` bei `claude mcp add`). Das gilt auch nach einem Ordnerumzug.
+- Nur für tybo: `mcpServers` unter `projects[<absoluter Projektpfad>]` in
+  `~/.claude.json` (`--scope local`, im Projektordner von tybo ausführen).
+  Nach einem Umzug passt der alte Pfad nicht mehr.
+- Im Projektordner von tybo: `mcpServers` in `.mcp.json`
+  (`--scope project`). Diese Datei wird im tybo-Repo nicht von Git ignoriert.
+  Darin nur Verweise auf Schlüssel ablegen, keine Schlüsselwerte.
+
+Die Datei `config/mcp-servers.json` und `MCP_CONFIG_PATH` richten für Claude
+Code keinen Server ein. Die [Claude-Code-Dokumentation](https://code.claude.com/docs/en/mcp#mcp-installation-scopes)
+erklärt die Geltungsbereiche.
+
+**Beispiel:** Der Server `notizen` und seine Adresse sind erfunden. Ersetze
+sie durch deinen Dienst und ergänze bestehende Einträge, statt die Datei zu
+überschreiben. In `.mcp.json` sieht ein HTTP-Server so aus:
+
+```json
+{
+  "mcpServers": {
+    "notizen": {
+      "type": "http",
+      "url": "https://notizen.example/mcp",
+      "headers": {
+        "Authorization": "Bearer ${NOTIZEN_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Denselben Eintrag kannst du im Projektordner mit der CLI anlegen:
+
+```sh
+claude mcp add --scope project --transport http notizen https://notizen.example/mcp \
+  --header 'Authorization: Bearer ${NOTIZEN_API_KEY}'
+```
+
+Die einfachen Anführungszeichen erhalten den Platzhalter. Der Schlüsselwert
+gehört unter dem Namen NOTIZEN_API_KEY in die `.env` des Bots, nie in den
+Chat oder den Einrichtungsbefehl. Claude Code ersetzt `${NOTIZEN_API_KEY}`
+beim Laden aus seiner Umgebung; diese Schreibweise gilt auch für Einträge
+in `~/.claude.json`. Mehr zur
+[Ersetzung von Variablen](https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcpjson).
+
+Vor dem Einsatz einer `.mcp.json` Claude Code mit `claude` im selben
+Projektordner öffnen und dem gewünschten Server ausdrücklich zustimmen.
+tybo ruft Claude ohne Rückfragen mit `claude -p` auf; dort kann es keine
+Zustimmung erfragen. Auch die spätere Übernahme durch Codex braucht diese
+Freigabe.
+
+**Wie der Schlüssel durchkommt:** tybo entfernt aus der geerbten Umgebung
+Namen wie `*_TOKEN`, `*_KEY`, `*_SECRET`, `*PASSWORD*`, `*_PASS`,
+`SUPABASE_*` und `TELEGRAM_*`. Andere Variablen bleiben. Es gibt zwei Wege:
+
+1. Der MCP-Eintrag verweist wie oben mit `${NOTIZEN_API_KEY}` auf die
+   Variable. tybos Filter gibt genau diesen Namen frei. Er erkennt
+   `${NAME}`, `${NAME:-vorgabe}` und `$NAME` in Befehl, Argumenten, `env`,
+   Kopfzeilen oder URL eines Eintrags unter `mcpServers`. Für die Ersetzung
+   durch Claude Code die dokumentierte Form `${NAME}` verwenden; ein
+   erkannter Verweis allein ersetzt noch keinen Wert.
+2. Ein lokaler Server liest den Schlüssel direkt aus seiner Umgebung,
+   ohne solchen Verweis: Den Namen zusätzlich über
+   `TYBO_SUBPROCESS_ENV_ALLOW` in der `.env` freigeben, mehrere mit Komma.
+   Vorhandene Freigaben beim Ergänzen erhalten:
+
+   ```dotenv
+   TYBO_SUBPROCESS_ENV_ALLOW=NOTIZEN_API_KEY
+   ```
+
+Bei beiden Wegen steht die Variable im ganzen Claude-Subprozess, auch für
+Bash. Nur freigeben, was er braucht. `ANTHROPIC_API_KEY` folgt allein
+[`CLAUDE_AUTH`](../CLAUDE.md#anmeldung-von-claude-code), auch bei MCP-Verweis
+oder Freigabe; `WEB_PASSWORD` und `WEB_PUSH_PRIVATE_KEY` werden immer
+entfernt. Einzelheiten und Grenzen:
+[Subprozess vermisst eine Variable](troubleshooting.md#subprozess-vermisst-eine-variable).
+
+Ein neuer Schlüssel oder eine geänderte Freigabeliste wirkt erst nach einem
+Neustart des Bots. Änderungen an MCP-Dateien prüft tybos Filter bei jedem
+Claude-Aufruf erneut; unveränderte Dateien bleiben zwischengespeichert.
+
+**Prüfen:**
+
+1. Nach der Änderung in der WebUI unter Einstellungen → Status
+   „Neustart anfordern“ wählen (im Terminal: `bun run restart:request`).
+   Warten, bis tybo wieder erreichbar ist.
+2. Im Projektordner der laufenden Installation die Startmeldung ansehen:
+
+   ```bash
+   grep "\[subprocess-env\]" logs/telegram-relay.log | tail -n 3
+   ```
+
+   Die Zeile `[subprocess-env] Claude-Subprozesse erben N Geheimnis-Variablen nicht: …`
+   erscheint einmal je Bot-Start und nennt nur Namen. In der Zeile des neuen
+   Starts darf NOTIZEN_API_KEY nicht mehr in dieser Liste stehen. Das allein
+   belegt weder einen gesetzten Wert noch eine Verbindung zum Server.
+3. Im WebUI- oder Telegram-Chat `/motor claude` wählen und fragen:
+   „Lies mit dem MCP-Werkzeug von notizen die Titel meiner letzten drei
+   Notizen. Ändere nichts.“ Den Servernamen an deinen Dienst anpassen.
+   Erwartet sind ein tatsächlicher Werkzeugaufruf und dessen Ergebnis;
+   die Antwort muss von Claude Code kommen. Eine Antwort eines Ersatzmotors
+   belegt diesen Weg nicht.
+
+Zusätzlich zeigt `/motor werkzeuge` die konfigurierten Server der bereiten
+Motoren. Bei Claude Code bedeutet „Maßstab, keine Lücken“ nur, dass sein
+Bestand die Vergleichsbasis ist, keine erfolgreiche Verbindung.
+`claude mcp list` prüft die Server im eigenen Terminal; dafür muss der
+Schlüssel auch dort in der Umgebung stehen. Die `.env` des Bots wird von
+diesem CLI-Befehl nicht automatisch geladen. Ein grüner Terminal-Test
+ersetzt deshalb die Testfrage in tybo nicht.
 
 ### Codex
 
@@ -478,7 +771,8 @@ Chats gilt für Jobs nicht.
 Die Quellen haben diese Rangfolge, bei gleichem Namen gewinnt die frühere:
 
 1. `config/mcp-servers.json` im tybo-Projekt (Vorlage
-   `config/mcp-servers.example.json`).
+   `config/mcp-servers.example.json`); fehlt sie, der eingebaute
+   `firecrawl`-Standard auf demselben Rang.
 2. Die Datei aus `MCP_CONFIG_PATH`.
 3. Der Eintrag des Laufordners in `~/.claude.json`.
 4. `.mcp.json` im Laufordner, sofern in Claude Code zugestimmt wurde.
@@ -540,10 +834,60 @@ unverändert. Für Job-Berichte gelten die
 
 ### Ersatzmodelle
 
+Nach dem Ausfall von Hauptmotor und Ersatzmotoren gelten diese Stufen.
+Reihenfolge: Kimi K3, Claude-CLI, OpenRouter-Modell, Ollama.
+Ohne `OPENROUTER_API_KEY` entfallen Kimi K3 und das OpenRouter-Modell.
+„Nur offline“ lässt in der Ersatzkette nur Ollama zu.
+
+Kimi K3 ist standardmäßig an, mit `moonshotai/kimi-k3` über OpenRouter und
+Fireworks als bevorzugtem Unteranbieter. OpenRouter darf davon abweichen.
+Nur mit Schlüssel und ohne „Nur offline“ gehen Nachricht, Gedächtnis und
+Verlauf an diese Stufe. Die Einrichtung nennt sie beim OpenRouter-Schlüssel.
+Unter Einstellungen → Modelle → Fallback zeigt die WebUI Modell und
+bevorzugten Unteranbieter und bietet „Standard“, „An“ und „Aus“.
+Der Schalter betrifft nur die erste Stufe; das separat gewählte
+OpenRouter-Modell der dritten Stufe bleibt unabhängig davon.
+
+Für die Handkonfiguration:
+
+- `FALLBACK_K3`: ohne Wert an; nur genau `false` schaltet ab.
+- `FALLBACK_K3_MODEL`: Modell der ersten Stufe, Standard `moonshotai/kimi-k3`.
+- `FALLBACK_K3_PROVIDER`: bevorzugter Unteranbieter, Standard `Fireworks`,
+  keine Garantie für diesen Anbieter.
+
+`fallback.k3` in `config/settings.json` geht der `.env` vor, auch als `true`.
+„Standard“ in der WebUI entfernt den Dateieintrag. Die Einstellung wirkt ab
+dem nächsten Aufruf ohne Neustart. Die Fußnote einer K3-Antwort bleibt
+`_(Antwort über kimi-k3)_`, auch bei einem eigenen Modellnamen für diese Stufe.
+
+`config/mcp-servers.json` gehört dir: Die Datei ist optional, wird von Git
+ignoriert und blockiert keine Updates. Die Einrichtung legt sie nicht an.
+Fehlt sie, verwenden Codex und die Ersatzmodelle den eingebauten
+`firecrawl`-Eintrag mit `https://mcp.firecrawl.dev/v2/mcp` und der Kopfzeile
+`Authorization: Bearer ${FIRECRAWL_API_KEY}`. Der Schlüssel kommt aus deinen
+Zugangsdaten. Claude Code und OpenCode behalten ihre eigene Konfiguration.
+
+Für eigene Server `config/mcp-servers.example.json` nach
+`config/mcp-servers.json` kopieren und die Beispiele durch die gewünschten
+Einträge ersetzen. **Jede vorhandene Datei ersetzt den Standard vollständig.**
+Auch eine beschädigte oder unlesbare Datei aktiviert ihn nicht; die anderen
+Quellen werden weiter gelesen. `{"servers": {}}` schaltet den eingebauten
+Firecrawl-MCP-Eintrag ab. Ein gleichnamiger Eintrag aus einer anderen Quelle
+kann weiter gelten; Codex lässt sich zusätzlich über
+`engine.codex.mcp.skip: ["firecrawl"]` die Übernahme verbieten. Selbst in
+Codex eingerichtete Server werden in Codex abgeschaltet. Die eingebauten
+Firecrawl-REST-Werkzeuge der Ersatzmodelle sind davon unabhängig.
+
+Eine bereits geänderte, bisher versionierte Datei erhält der Installer beim
+Umstieg und meldet das einmal. Die genauen Grenzen und der Weg für Updates
+mit `git pull` stehen unter
+[Eigene MCP-Datei beim Update](troubleshooting.md#eigene-mcp-datei-beim-update).
+
 **Einrichten:** tybo nimmt drei Quellen, bei gleichem Namen gilt die frühere:
 `config/mcp-servers.json` im Projekt (Vorlage
 `config/mcp-servers.example.json`, lokale Server mit `command` und `args`,
-entfernte mit `"type": "http"`), dann die Datei aus `MCP_CONFIG_PATH`, dann
+entfernte mit `"type": "http"`; ohne Datei der eingebaute `firecrawl`-Standard),
+dann die Datei aus `MCP_CONFIG_PATH`, dann
 `~/.claude.json` (lokale Server nur, wenn sie mit Bun laufen). Platzhalter
 wie `${NAME}` ersetzt tybo aus der `.env`. Schreibende Werkzeuge fragen vor
 jedem Aufruf mit Knöpfen nach; rein lesende dürfen in `MCP_READ_ONLY_TOOLS`
@@ -554,7 +898,7 @@ Nach einer Änderung an `config/mcp-servers.json` (oder der Datei aus
 **Prüfen:** `bun run test:tools` startet die Server in einem eigenen Prozess
 und meldet, welche Werkzeuge ein Ersatzmodell bekommt. Den laufenden Bot
 ändert der Test nicht; dort greift die neue Liste erst nach dem Neustart.
-Der Befehl prüft nicht das Angebot eines Codex-Laufs.
+Der Befehl prüft weder Claude Code noch Codex oder OpenCode.
 
 ## Skills für Codex
 
@@ -901,3 +1245,32 @@ nichts in die Datenbank und ruft kein Modell auf.
 
 **Prüfen:** Exit-Code 0 heißt in Ordnung (auch mit Warnungen), 1 heißt, dass
 etwas fehlgeschlagen ist; die Zeilen mit ✗ sagen, was.
+
+„Session-Modus“ im Abschnitt „Gespräche“ nennt an oder aus laut Projekt-`.env`
+und den nötigen Neustart, ohne ihn auszulösen. Aus ist kein Fehler und
+keine Warnung; nur ein unbekannter `SESSION_MODE` erzeugt eine Warnung.
+
+Der eigene Abschnitt „Rechte“ zeigt die **Rechte im Chat**: Standard-Motor,
+Ersatzstufen in ihrer Reihenfolge, abweichende Motoren je Agent, Codex-Stufe,
+OpenCode-Stufe und die Grenze bei Claude Code. Er liest die Einstellungen
+des Projekts, startet dafür keinen Motor und prüft keine sudo-Rechte.
+Hintergrund-Jobs haben eigene Werkzeugrechte.
+
+- Codex auf `full` („Voller Zugriff“, ohne Sandbox) und OpenCode auf `auto`
+  (Rückfragen automatisch bestätigen, auch außerhalb des Projekts) ergeben
+  eine Zeile mit `~`, wenn der Motor als Standard, Ersatzstufe oder je Agent
+  eingestellt ist. Das gilt auch bei abgeschalteter Limit-Automatik, weil
+  Ersatzstufen bei Fehlern weiter einspringen.
+- Sonst steht die Stufe ohne Warnung da, mit Hinweis auf `/motor codex`
+  bzw. `/motor opencode`. Einzelne Gesprächseinstellungen liest der Bericht
+  nicht aus; dort gelten dieselben Rechte.
+- Bei Codex auf `full` und öffentlicher oder nicht prüfbarer Netzadresse
+  steht zusätzlich ein eigener `sudo`-Hinweis, unabhängig von der Motorwahl.
+  Nicht lesbare Einstellungen ergeben eine eigene Warnung statt geratener
+  Stufen.
+
+Bei den unveränderten Vorgaben bleibt die Warnung für eingestellte Motoren
+dauerhaft sichtbar. Wenn sonst alles passt, endet der Bericht mit
+„Alles Nötige ist in Ordnung, die Zeilen mit ~ bitte ansehen.“ und Exit-Code
+0. Das ist beabsichtigt. Eine Erklärung der Stufen und der Freigabe per Knopf:
+[Was tybo auf deinem Rechner darf](einrichtung.md#was-tybo-auf-deinem-rechner-darf).

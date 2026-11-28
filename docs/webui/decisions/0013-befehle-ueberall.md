@@ -13,3 +13,14 @@ Datum: 24.09.2026. Entschieden von: Maintainer.
 - In Telegram gespiegelt wie gewohnt: „Du (Web): /board …", danach die
   Beiträge der Agenten.
 - Reihenfolge: M5 nach M7 Terminal-Chat.
+
+## Nachtrag 10.11.2026: Ziele in Web-Gesprächen (Issue #609)
+
+Entschieden von: Maintainer.
+
+`/goal` gilt auch für reine Web-Gespräche unter `web:<uuid>`, mit oder ohne
+Telegram. Ziel-Antworten stehen im eigenen Web-Verlauf; Statusmeldungen und
+Budget-Fragen kommen über die Outbox in dieses Gespräch. Karte, Knöpfe, Gates
+und Judge arbeiten wie im Direktchat und in Topics. Web-Ziele senden nichts
+an Telegram. Das Löschen eines Gesprächs beendet sein Ziel und bricht laufende
+Aufrufe ab. Ein Session-Reset während der Ziel-Arbeit wird abgelehnt.

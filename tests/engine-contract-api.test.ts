@@ -11,7 +11,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { DEFAULT_CLAUDE_MODEL } from "../src/lib/default-model";
-import { setApiRuntimeForTests, API_KEY_MISSING, API_MAX_TOKENS } from "../src/lib/engines/api";
+import { setApiRuntimeForTests, API_KEY_MISSING } from "../src/lib/engines/api";
 import { abortEngineCalls, activeEngineCallCount, createApiEngine, getEngine, registeredEngineIds, type EngineRequest } from "../src/lib/engines";
 import { runCancelable, abortExecutions } from "../src/lib/execution-context";
 import { sse, textReply, until, installApiFake, type ApiFake } from "./api-fixture";
@@ -208,17 +208,18 @@ describe("Anfrage und Kosten", () => {
     const { tools, ...rest } = fake.lastBody();
     expect(rest).toEqual({
       model: "claude-sonnet-5-5",
-      max_tokens: API_MAX_TOKENS,
+      max_tokens: 16_000,
+      cache_control: { type: "ephemeral" },
       messages: [{ role: "user", content: "Voller Prompt" }],
       output_config: { effort: "high" },
       stream: true,
     });
     // Ohne mcpManager nur die vier eigenen Werkzeuge (Issue #348)
-    expect(tools.map((t: { name: string }) => t.name)).toEqual(["schedule_task", "list_scheduled_tasks", "cancel_scheduled_task", "ask_user"]);
-    // Ohne Rückfragen-Register (keine Freigabe questions) kein ask_user
+    expect(tools.map((t: { name: string }) => t.name)).toEqual(["ask_user", "cancel_scheduled_task", "list_scheduled_tasks", "schedule_task"]);
+    // Auch ohne Register dieselbe Werkzeugliste; nur die Pause bleibt verboten
     fake.respond(textReply("ok"));
     await createApiEngine().run(request(false, { prompt: "Voller Prompt" }));
-    expect(fake.lastBody().tools.map((t: { name: string }) => t.name)).toEqual(["schedule_task", "list_scheduled_tasks", "cancel_scheduled_task"]);
+    expect(fake.lastBody().tools.map((t: { name: string }) => t.name)).toEqual(["ask_user", "cancel_scheduled_task", "list_scheduled_tasks", "schedule_task"]);
   });
 
   test("Kurzform oder [1m] der CLI wird zum Standardmodell, unbekannter Effort fehlt", async () => {

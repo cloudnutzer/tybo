@@ -12,7 +12,9 @@
  *
  * Der Verbindungstest deployt nichts. Er liest messages und macht danach eine
  * Schreibprobe (Issue #305): eine Testzeile in memory, die gleich wieder
- * gelöscht wird. Die Statusanzeige bleibt lesend. Ein Publishable-Schlüssel
+ * gelöscht wird. Beim Weg „selbst eintragen“ kommen davor die Schemaprobe
+ * und danach eine Nachricht mit session_key hinzu (Issue #573).
+ * Die Statusanzeige bleibt lesend. Ein Publishable-Schlüssel
  * als Schreibschlüssel verhindert jede Testanfrage, auch wenn er schon
  * gespeichert ist.
  *
@@ -27,9 +29,11 @@
  */
 
 import { fieldStates, mergeValues, resolveValues, type SetupField, type SetupStep, type SetupValues, type TestResult } from "../model";
-import type { SetupContext } from "../context";
+import { readSetupEnv, type SetupContext } from "../context";
+import { inspectLocalImport } from "../../lib/store/local-import-state";
 import { enteredChanges, envValues, invalid, writeEnv } from "./common";
 import { isPublishableSupabaseKey } from "../../lib/supabase-keys";
+import { manualSchemaNotice } from "../supabase-manual";
 import {
   CLOUD_NAME,
   CLOUD_ORG,
@@ -72,15 +76,25 @@ const PUBLISHABLE_AS_WRITER =
   "Das ist der öffentliche Publishable-Schlüssel (sb_publishable_…), er darf nicht schreiben. Hier gehört der Secret-Schlüssel (sb_secret_…) oder service_role hin.";
 
 /**
- * Verbindungstest Supabase: erst lesen, nur danach die Schreibprobe. Ein
- * Publishable-Schlüssel kommt gar nicht erst ans Netz.
+ * Erst lesen, bei selbst eingetragenen Zugangsdaten zusätzlich das Schema
+ * prüfen, danach schreiben. Nur sicher fehlende Dateien sperren die Proben;
+ * ein unprüfbares Schema bekommt einen Hinweis, keine falsche Fehlerdiagnose.
  */
-async function testSupabase(ctx: SetupContext, url: string, key: string): Promise<TestResult> {
+async function testSupabase(ctx: SetupContext, url: string, key: string, manual = false): Promise<TestResult> {
   if (isPublishableSupabaseKey(key.trim())) return { ok: false, message: PUBLISHABLE_AS_WRITER };
   const read = await ctx.providers.supabaseQuery(url, key);
   if (!read.ok) return { ok: false, message: read.message };
+  let notice: string | null = null;
+  if (manual) {
+    const schema = await ctx.providers.supabaseSchemaProbe(url, key);
+    notice = manualSchemaNotice(schema);
+    if (schema.state === "missing") return { ok: false, message: notice! };
+  }
   const write = await ctx.providers.supabaseWriteProbe(url, key);
-  return { ok: write.ok, message: `${read.message} ${write.message}` };
+  const message = [notice, read.message, write.message].filter(Boolean).join(" ");
+  if (!write.ok || !manual) return { ok: write.ok, message };
+  const written = await ctx.providers.supabaseMessageWriteProbe(url, key);
+  return { ok: written.ok, message: `${message} ${written.message}` };
 }
 
 export const DATABASE_FIELDS: SetupField[] = [
@@ -195,6 +209,14 @@ function effectivePath(values: SetupValues, existing: SetupValues): string | und
   return { ...existing, ...resolveValues(DATABASE_FIELDS, values, existing) }.DB_BACKEND;
 }
 
+/** Nur Bestand und Fortschritt lesen, auch vor dem Einrichten von Supabase. */
+async function localImportHint(ctx: SetupContext): Promise<string> {
+  try {
+    const { total } = inspectLocalImport(await readSetupEnv(ctx), ctx.root);
+    return total ? ` ${total} lokale Einträge werden beim nächsten Start mit Supabase übernommen; Geheimnisse bleiben ausgenommen.` : "";
+  } catch { return " Lokale Ablage nicht lesbar; die Übernahme muss beim nächsten Bot-Start erneut geprüft werden."; }
+}
+
 export const databaseStep: SetupStep = {
   id: "datenbank",
   title: "Datenbank",
@@ -204,28 +226,29 @@ export const databaseStep: SetupStep = {
 
   async status(ctx) {
     const existing = await existingValues(ctx);
+    const hint = await localImportHint(ctx);
     const fields = fieldStates(DATABASE_FIELDS, existing);
     const backend = existing.DB_BACKEND;
     if (backend === "supabase-cloud") {
       return existing.SUPABASE_SERVICE_ROLE_KEY
-        ? { state: "erledigt", detail: "Supabase in der Cloud ist eingerichtet.", fields }
-        : { state: "teilweise", detail: "Supabase-Adresse gesetzt, SUPABASE_SERVICE_ROLE_KEY fehlt. Erneut einrichten, der Assistent holt den Schlüssel.", fields };
+        ? { state: "erledigt", detail: "Supabase in der Cloud ist eingerichtet." + hint, fields }
+        : { state: "teilweise", detail: "Supabase-Adresse gesetzt, SUPABASE_SERVICE_ROLE_KEY fehlt. Erneut einrichten, der Assistent holt den Schlüssel." + hint, fields };
     }
     if (backend === "supabase-lokal") {
       if (!existing.SUPABASE_SERVICE_ROLE_KEY) {
-        return { state: "teilweise", detail: "Supabase auf diesem Rechner ist eingetragen, SUPABASE_SERVICE_ROLE_KEY fehlt. Erneut einrichten, der Assistent holt den Schlüssel.", fields };
+        return { state: "teilweise", detail: "Supabase auf diesem Rechner ist eingetragen, SUPABASE_SERVICE_ROLE_KEY fehlt. Erneut einrichten, der Assistent holt den Schlüssel." + hint, fields };
       }
       const probe = await ctx.providers.supabaseQuery(existing.SUPABASE_URL, existing.SUPABASE_SERVICE_ROLE_KEY);
       return probe.ok
-        ? { state: "erledigt", detail: "Supabase läuft lokal auf diesem Rechner.", fields }
-        : { state: "teilweise", detail: `Supabase auf diesem Rechner ist eingetragen, antwortet aber nicht: ${startHint(ctx.root)}`, fields };
+        ? { state: "erledigt", detail: "Supabase läuft lokal auf diesem Rechner." + hint, fields }
+        : { state: "teilweise", detail: `Supabase auf diesem Rechner ist eingetragen, antwortet aber nicht: ${startHint(ctx.root)}` + hint, fields };
     }
     if (backend === "supabase") {
       return existing.SUPABASE_SERVICE_ROLE_KEY
-        ? { state: "erledigt", detail: "Supabase ist eingerichtet.", fields }
-        : { state: "teilweise", detail: "Supabase-Adresse gesetzt, SUPABASE_SERVICE_ROLE_KEY fehlt (nötig zum Schreiben).", fields };
+        ? { state: "erledigt", detail: "Supabase ist eingerichtet." + hint, fields }
+        : { state: "teilweise", detail: "Supabase-Adresse gesetzt, SUPABASE_SERVICE_ROLE_KEY fehlt (nötig zum Schreiben)." + hint, fields };
     }
-    return { state: "fehlt", detail: "Noch keine Datenbank eingerichtet.", fields };
+    return { state: "fehlt", detail: "Noch keine Datenbank eingerichtet." + hint, fields };
   },
 
   async test(values, ctx) {
@@ -247,7 +270,7 @@ export const databaseStep: SetupStep = {
     const problem = invalid(DATABASE_FIELDS, values, existing);
     if (problem) return problem;
     const merged = mergeValues(existing, values);
-    return testSupabase(ctx, merged.SUPABASE_URL, merged.SUPABASE_SERVICE_ROLE_KEY);
+    return testSupabase(ctx, merged.SUPABASE_URL, merged.SUPABASE_SERVICE_ROLE_KEY, true);
   },
 
   async apply(values, ctx) {
@@ -267,10 +290,14 @@ export const databaseStep: SetupStep = {
       values,
       merged,
     );
-    return writeEnv(ctx, changes);
+    const result = await writeEnv(ctx, changes);
+    return result.ok ? { ...result, message: result.message + await localImportHint(ctx) } : result;
   },
 
   runWhen: isFlow,
   plan: values => (isLocal(values) ? localPlan(values) : cloudPlan(values)),
-  run: (values, ctx, report, signal) => (isLocal(values) ? runSupabaseLocal(values, ctx, report, signal) : runSupabaseCloud(values, ctx, report, signal)),
+  async run(values, ctx, report, signal) {
+    const result = await (isLocal(values) ? runSupabaseLocal(values, ctx, report, signal) : runSupabaseCloud(values, ctx, report, signal));
+    return result.ok ? { ...result, message: result.message + await localImportHint(ctx) } : result;
+  },
 };

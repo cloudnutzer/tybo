@@ -78,3 +78,42 @@ test('Wahl „Hell" setzt color-scheme light und nimmt keine anderen Werte', () 
 test("keine weiteren Stellen fragen prefers-color-scheme ab", () => {
   expect(code.match(/prefers-color-scheme/g)).toHaveLength(1);
 });
+
+test("Gesprächstitel: der negative Rand sitzt an der Überschrift, der Knopf kürzt nur innerhalb ihrer Breite (Issue #592)", () => {
+  const heading = asMap(declarations(blocks(code, ".chat-title")[0]));
+  const conversation = blocks(code, ".chat-title:has(> .title-button)");
+  expect(conversation).toHaveLength(1);
+  expect(asMap(declarations(conversation[0]))["margin-left"]).toBe("-0.4rem");
+  // Andere Seitenüberschriften tragen ebenfalls .chat-title und bleiben stehen.
+  expect(heading.margin).toBe("0");
+  expect(heading["margin-left"]).toBeUndefined();
+  expect(heading["min-width"]).toBe("0");
+  expect(heading.overflow).toBe("hidden");
+
+  const button = asMap(declarations(blocks(code, ".title-button")[0]));
+  expect(button.display).toBe("block");
+  expect(button["max-width"]).toBe("100%");
+  expect(button["margin-left"]).toBeUndefined();
+  expect(button.padding).toBe("0.2rem 0.4rem");
+  expect(button.overflow).toBe("hidden");
+  expect(button["white-space"]).toBe("nowrap");
+  expect(button["text-overflow"]).toBe("ellipsis");
+});
+
+test("Titelknopf: der gemeinsame Akzentring liegt vollständig innen (Issue #592)", () => {
+  const focus = asMap(declarations(blocks(code, ":focus-visible")[0]));
+  expect(focus.outline).toBe("2px solid var(--accent)");
+  const button = blocks(code, ".title-button:focus-visible");
+  expect(button).toHaveLength(1);
+  expect(declarations(button[0])).toEqual(["outline-offset: -2px"]);
+});
+
+test("Umbenennen: kein leerer Platz vor dem Feld, Rahmen zählt zum Textabstand (Issue #592)", () => {
+  const hidden = blocks(code, ".chat-title:has(> .title-button[hidden])");
+  expect(hidden).toHaveLength(1);
+  expect(declarations(hidden[0])).toEqual(["display: none"]);
+  const input = asMap(declarations(blocks(code, ".title-input")[0]));
+  expect(input["margin-left"]).toBe("-0.4rem");
+  expect(input.padding).toBe("0.2rem calc(0.4rem - 1px)");
+  expect(input.border).toBe("1px solid var(--line)");
+});

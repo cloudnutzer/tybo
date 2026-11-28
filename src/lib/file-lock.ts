@@ -67,7 +67,7 @@ export async function readLockOwner(path: string): Promise<LockOwner | null | "u
   try {
     const owner = JSON.parse(raw);
     if (typeof owner?.token === "string" && typeof owner?.pid === "number") return owner;
-  } catch {}
+  } catch { /* Beschädigte JSON-Datei: Besitzer bleibt unbekannt, Sperre nicht übernehmen. */ }
   return "unknown";
 }
 

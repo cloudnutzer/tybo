@@ -1,6 +1,6 @@
 // Upload und Download von Anhängen (Issue #72, Schritt 1):
 // POST /api/conversations/<id>/attachments nimmt eine Datei als Rohdaten an,
-// prüft Art und Größe allein aus den Bytes (Medien-Kern) und legt sie unter
+// prüft Inhalt, Größe und bei Office/Text die Endung (Medien-Kern), legt unter
 // data/uploads/<Gespräch>/<ID>/ ab; GET .../attachments/<ID> liefert sie nur
 // angemeldet und nur im eigenen Gespräch aus.
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
@@ -12,6 +12,8 @@ import { SECURITY_HEADERS, type WebServer } from "../src/web/server";
 import { MAX_PENDING_PER_CONVERSATION } from "../src/web/uploads";
 import { CLOSED_TOPIC, TOPIC, makeRoot, startAttachmentServer } from "./attachments-fixture";
 import { OGG_OPUS, PDF, PNG, SVG, bytes, padTo } from "./media-fixture";
+import { DOCUMENTS, officeDocument } from "./document-fixture";
+import { UploadStore } from "../src/web/uploads";
 
 const root = await makeRoot("tybo-web-attach-up-");
 afterAll(() => root.cleanup());
@@ -23,6 +25,49 @@ afterEach(async () => {
 const start = (options: { uploads?: false } = {}) => startAttachmentServer({ dir: root.next(), servers, ...options });
 
 describe("Upload", () => {
+  for (const doc of DOCUMENTS) {
+    test(`${doc.ext}: Annahme, unveränderte Ablage und claim nach erneutem Lesen`, async () => {
+      const ctx = await start();
+      const res = await ctx.upload(TOPIC, doc.bytes, { "x-file-name": encodeURIComponent(doc.name), "content-type": "application/octet-stream" });
+      expect(res.status).toBe(201);
+      const attachment = await res.json();
+      expect(attachment).toMatchObject({ name: doc.name, kind: "document", mime: doc.mime, size: doc.bytes.length });
+      expect(new Uint8Array(await readFile(join(ctx.uploadsDir, TOPIC, attachment.id, `file.${doc.ext}`)))).toEqual(doc.bytes);
+      const reopened = new UploadStore({ dir: ctx.uploadsDir });
+      expect(await reopened.claim(TOPIC, [attachment.id])).toEqual({ ok: true, attachments: [attachment] });
+      expect((await reopened.find(TOPIC, attachment.id))?.state).toBe("sent");
+    });
+  }
+
+  test("Dokumentprüfung mit Namen: ohne Namen, falsche Endung, Tarnung und gekürzte Endung ergeben 415", async () => {
+    const ctx = await start();
+    for (const [data, name] of [
+      [officeDocument("docx"), undefined], [officeDocument("docx"), "angebot.xlsx"],
+      [officeDocument("docx"), "a".repeat(121) + ".docx"], [bytes("MZ ausführbar"), "angebot.docx"],
+      [PDF, "bericht.txt"], [bytes([0xff, 0xfe, 65, 0]), "notiz.txt"],
+    ] as [Uint8Array, string | undefined][]) {
+      const res = await ctx.upload(TOPIC, data, name ? { "x-file-name": encodeURIComponent(name) } : {});
+      expect(res.status).toBe(415);
+      const { error } = await res.json();
+      expect(error).toContain("Dateiname");
+      expect(error).toContain("120 Zeichen");
+      expect(error).toContain("Als PDF speichern.");
+    }
+    expect(await readdir(ctx.uploadsDir).catch(() => [])).toEqual([]);
+  });
+
+  test("Dokument über 20 MB ergibt mit passendem Namen 413, mit falschem Namen 415", async () => {
+    const ctx = await start();
+    const text = new Uint8Array(MEDIA_LIMITS.document + 1).fill(65);
+    const large = await ctx.upload(TOPIC, text, { "x-file-name": "notiz.txt" });
+    expect(large.status).toBe(413);
+    expect((await large.json()).error).toBe("Datei zu groß: Dokument höchstens 20 MB.");
+    expect((await ctx.upload(TOPIC, text, { "x-file-name": "notiz.docx" })).status).toBe(415);
+    const office = officeDocument("docx", [["padding", new Uint8Array(MEDIA_LIMITS.document)]]);
+    expect((await ctx.upload(TOPIC, office, { "x-file-name": "angebot.docx" })).status).toBe(413);
+    expect((await ctx.upload(TOPIC, office, { "x-file-name": "angebot.xlsx" })).status).toBe(415);
+  });
+
   test("PNG wird angenommen: Antwort mit id, name, size, mime, kind; Datei und Zustand in der Ablage", async () => {
     const ctx = await start();
     const res = await ctx.upload(TOPIC, PNG, { "x-file-name": encodeURIComponent("Übersicht März.png") });
@@ -38,7 +83,7 @@ describe("Upload", () => {
     for (const k of Object.keys(SECURITY_HEADERS)) expect(res.headers.get(k)).toBe(SECURITY_HEADERS[k]);
   });
 
-  test("Art und MIME-Typ nur aus den Bytes, nie aus Content-Type oder Name", async () => {
+  test("Bildart und MIME-Typ aus den Bytes, nie aus Content-Type oder Name", async () => {
     const ctx = await start();
     const pdf = await (await ctx.upload(TOPIC, PDF, { "content-type": "image/png", "x-file-name": "bild.png" })).json();
     expect(pdf).toMatchObject({ kind: "document", mime: "application/pdf", name: "bild.png" });
@@ -159,6 +204,23 @@ describe("Upload", () => {
 });
 
 describe("Download", () => {
+  test("Office, CSV und HTML-Quelltext als TXT: immer Download mit nosniff, auch bei inline=1", async () => {
+    const ctx = await start();
+    for (const doc of [...DOCUMENTS, { name: "Quelltext.txt", bytes: bytes("<!doctype html><script>alert(1)</script>") }]) {
+      const uploaded = await ctx.upload(TOPIC, doc.bytes, { "x-file-name": encodeURIComponent(doc.name) });
+      expect(uploaded.status).toBe(201);
+      const { id } = await uploaded.json();
+      for (const suffix of ["", "?inline=1"]) {
+        const res = await ctx.api(`/api/conversations/${TOPIC}/attachments/${id}${suffix}`);
+        expect(res.status).toBe(200);
+        expect(res.headers.get("content-type")).toBe("application/octet-stream");
+        expect(res.headers.get("content-disposition")).toStartWith("attachment;");
+        expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+        expect(new Uint8Array(await res.arrayBuffer())).toEqual(doc.bytes);
+      }
+    }
+  });
+
   test("nur angemeldet: Datei als Anhang mit Namen und nosniff; ohne Anmeldung 401", async () => {
     const ctx = await start();
     const { id } = await (await ctx.upload(TOPIC, PDF, { "x-file-name": encodeURIComponent("Bericht Ä.pdf") })).json();

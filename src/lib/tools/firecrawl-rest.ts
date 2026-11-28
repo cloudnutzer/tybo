@@ -1,8 +1,9 @@
 /**
- * Firecrawl Built-ins — direkter REST-Zugriff auf api.firecrawl.dev/v2.
+ * Firecrawl-Werkzeuge: direkter REST-Zugriff auf api.firecrawl.dev/v2.
  *
  * Absichtlich dieselben Tool-Namen wie der Firecrawl-Remote-MCP
- * (config/mcp-servers.json): solange der MCP-Server laeuft, gewinnt er
+ * (eingebauter Standard in ../mcp/defaults.ts, ersetzbar durch die eigene
+ * config/mcp-servers.json): solange der MCP-Server läuft, gewinnt er
  * (Kollisionsregel), diese REST-Varianten sind das Backup, wenn
  * mcp.firecrawl.dev nicht bootet.
  */

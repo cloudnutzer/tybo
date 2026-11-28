@@ -10,9 +10,10 @@
 import { test, expect, describe, beforeEach, afterEach, afterAll, beforeAll, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtemp, rm, writeFile, readFile, utimes } from "node:fs/promises";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
+import { callArgs, sourceFiles } from "./source-guards-fixture";
 import {
   runStreamingTurn,
   runJsonTurn,
@@ -50,6 +51,9 @@ import { createCodexEngine } from "../src/lib/engines/codex";
 import { ev, installCodexFake } from "./codex-fixture";
 import { setRuntimeForTests, setSpawnForTests } from "../src/lib/claude";
 import { CLAUDE_NOT_INSTALLED_NOTICE } from "../src/lib/claude/start-failure";
+import { CLAUDE_NOT_LOGGED_IN } from "../src/lib/engines/check";
+import { CLAUDE_FAILURE_PREFIX, claudeFailureLogLine, countLogIssues } from "../src/lib/log-lines";
+import { secretValues } from "../src/lib/jobs/mask";
 import { setMcpReaderForTests } from "../src/lib/subprocess-env";
 import { getEngine, type Engine, type EngineErrorKind, type EngineId, type EngineRequest, type EngineResult, type EngineStatus } from "../src/lib/engines";
 import { sessionKeyFor } from "../src/lib/store/message-rules";
@@ -1040,6 +1044,187 @@ describe("Claude Code fehlt (Issue #565)", () => {
   });
 });
 
+describe("Claude-Ursache im Gespräch (Issue #587)", () => {
+  const reset = "2026-11-22T15:00:00.000Z";
+  const failure = (errorKind: "auth" | "usage_limit" | "quota"): Partial<EngineResult> => ({
+    isError: true, errorKind, sessionId: undefined,
+    text: errorKind === "auth" ? "Invalid API key · Please run /login" : "You've hit your weekly limit",
+    ...(errorKind !== "auth" ? { rateLimit: { resetsAt: reset } } : {}),
+  });
+
+  for (const mode of ["json", "streaming"] as const) {
+    for (const sessionMode of [false, true]) {
+      for (const kind of ["auth", "usage_limit", "quota"] as const) {
+        test(`${mode}, Session ${sessionMode}, ${kind}: drei Nachrichten, genau eine Meldung`, async () => {
+          await putSettings({ engine: { backups: [] } });
+          const s = setup({ mode, sessionMode });
+          if (sessionMode) await s.turn(DM);
+          const previous = (await getSessionsForKey(sessionKeyFor(DM)))[0];
+          calls = [];
+          replies.claude = [failure(kind), failure(kind), failure(kind)];
+          for (let i = 0; i < 3; i++) expect(await s.turn(DM)).toContain("ersatz-antwort");
+          expect(calls.map(c => c.engine)).toEqual(["claude", "claude", "claude"]);
+          expect(checks).toBe(0); // Claude ohne Ersatzstufen hat keine Vorprüfung.
+          expect(forgets).toBe(kind === "auth" ? 3 : 0);
+          expect(s.notices).toHaveLength(1);
+          if (kind === "auth") expect(s.notices).toEqual([CLAUDE_NOT_LOGGED_IN]);
+          else {
+            expect(s.notices[0]).toContain("Claude Code hat sein Nutzungslimit erreicht.");
+            expect(s.notices[0]).toContain(formatSwitchTime(reset, process.env.USER_TIMEZONE || "UTC"));
+            expect(s.notices[0]).toContain("warten");
+            expect(s.notices[0]).toContain("`tybo setup modelle`");
+          }
+          if (sessionMode) {
+            expect(calls.every(c => c.resumeSessionId === previous.engineSessionId)).toBe(true);
+            expect((await getSessionsForKey(sessionKeyFor(DM)))[0]).toMatchObject({
+              engine: "claude", engineSessionId: previous.engineSessionId, messageCount: previous.messageCount,
+            });
+          }
+        });
+
+        test(`${mode}, Session ${sessionMode}, ${kind}: Ersatzstufe übernimmt mit einer Ursachenmeldung`, async () => {
+          await putSettings({ engine: { backups: [{ engine: "codex" }] } });
+          const s = setup({ mode, sessionMode });
+          s.deps.now = Date.now;
+          replies.claude = [failure(kind)];
+          for (let i = 0; i < 3; i++) expect(await s.turn(DM)).toBe("antwort-codex");
+          await Promise.all(stageWrites);
+          expect(calls.map(c => c.engine)).toEqual(["claude", "codex", "codex", "codex"]);
+          expect(s.fallbackCalls).toEqual([]);
+          expect(s.notices).toHaveLength(1);
+          expect(s.notices[0]).toStartWith(`Hier antwortet jetzt Codex statt Claude Code (${kind === "auth" ? "Ausfall" : "Limit erreicht"}).`);
+          expect(s.notices[0]).toContain(kind === "auth" ? CLAUDE_NOT_LOGGED_IN : "Claude Code hat sein Nutzungslimit erreicht.");
+          expect(readSwitchState().blocks.some(b => b.engine === "claude" && b.cause === (kind === "auth" ? "outage" : "limit"))).toBe(true);
+        });
+      }
+    }
+  }
+
+  test("Limit ohne Reset erfindet keine Zeit", async () => {
+    const s = setup();
+    replies.claude = [{ ...failure("usage_limit"), rateLimit: undefined }];
+    await s.turn(DM);
+    expect(s.notices[0]).toContain("warten");
+    expect(s.notices[0]).not.toContain("Zurückgesetzt am");
+  });
+
+  test("je Gespräch, nach Erholung erneut, zwischen Gründen keine zweite Meldung", async () => {
+    const s = setup();
+    replies.claude = [failure("auth"), failure("auth"), { ...failure("auth"), errorKind: "not_installed" },
+      failure("quota"), { text: "wieder da" }, failure("auth")];
+    await s.turn(CHAT, TOPIC_A);
+    await s.turn(CHAT, TOPIC_B);
+    await s.turn(CHAT, TOPIC_A);
+    await s.turn(CHAT, TOPIC_A);
+    expect(await s.turn(CHAT, TOPIC_A)).toBe("wieder da");
+    await s.turn(CHAT, TOPIC_A);
+    expect(s.notices).toEqual([CLAUDE_NOT_LOGGED_IN, CLAUDE_NOT_LOGGED_IN, CLAUDE_NOT_LOGGED_IN]);
+  });
+
+  test("nicht gefunden, danach auth ohne Erholung: weiterhin nur eine Meldung", async () => {
+    const s = setup();
+    replies.claude = [{ ...failure("auth"), errorKind: "not_installed" }, failure("auth")];
+    await s.turn(DM); await s.turn(DM);
+    expect(s.notices).toEqual([CLAUDE_NOT_INSTALLED_NOTICE]);
+  });
+
+  test("auch bei späterem Codex-Fehler bleibt die Ursache aus dem Claude-Lauf", async () => {
+    await putSettings({ engine: { backups: [{ engine: "codex" }] } });
+    const s = setup();
+    s.deps.now = Date.now;
+    replies.claude = [failure("auth")];
+    replies.codex = [{ isError: true, text: "anderer Fehler", errorKind: "other" }];
+    expect(await s.turn(DM)).toContain("ersatz-antwort");
+    expect(s.notices.filter(n => n.includes(CLAUDE_NOT_LOGGED_IN))).toHaveLength(1);
+    expect(s.notices[0]).toContain("Codex statt Claude Code");
+    expect(s.notices.at(-1)).toBe(engineFailedNotice("codex", "other"));
+  });
+
+  test.each([{ aborted: true }, { timedOut: true }])("Abbruch oder Zeitlimit %j meldet keinen Anmeldefehler", async flags => {
+    const s = setup();
+    replies.claude = [{ ...failure("auth"), ...flags }];
+    await s.turn(DM);
+    expect(s.notices).toEqual([]);
+    expect(s.fallbackCalls).toEqual([]);
+  });
+});
+
+describe("Claude-Diagnose aus dem Turn (Issue #587)", () => {
+  const lines = () => errorSpy.mock.calls.map(args => String(args[0])).filter(line => line.startsWith(CLAUDE_FAILURE_PREFIX));
+
+  test("jede zitierte Logzeile im neuen Hilfeabschnitt wird tatsächlich vom Turn geschrieben", async () => {
+    const doc = readFileSync(join(import.meta.dir, "..", "docs", "troubleshooting.md"), "utf8");
+    const section = doc.split("### Claude Code antwortet nicht\n")[1].split("\n### ")[0];
+    const quoted = [...section.matchAll(/^\[ClaudeFailure\].+$/gm)].map(match => match[0]);
+    const examples = [
+      { errorKind: "auth" as const, text: "Invalid API key · Please run /login" },
+      { errorKind: "usage_limit" as const, text: "You've hit your weekly limit" },
+      { errorKind: "quota" as const, text: "You're out of usage credits." },
+    ];
+    const s = setup({ sessionMode: false });
+    replies.claude = examples.map(example => ({ ...example, isError: true }));
+    for (const _ of examples) await s.turn(DM);
+    expect(quoted).toHaveLength(examples.length);
+    expect(lines()).toEqual(quoted);
+    expect(quoted).toEqual(examples.map(e => claudeFailureLogLine(e.errorKind, e.text, text => text)));
+    expect(Object.fromEntries(countLogIssues(quoted.join("\n")))).toEqual({
+      "Claude Code (auth)": 1, "Claude Code (usage_limit)": 1, "Claude Code (quota)": 1,
+    });
+    // Alle Zitate des neuen Abschnitts kommen aus derselben Logquelle.
+    expect([...section.matchAll(/`(\[[^`]+)`/g)].map(m => m[1])).toEqual([CLAUDE_FAILURE_PREFIX]);
+  });
+
+  for (const backups of [false, true]) for (const mode of ["json", "streaming"] as const) {
+    test(`${mode}, Ersatzstufen ${backups}: ausgegebene Zeile stammt vom gescheiterten Claude-Lauf`, async () => {
+      await putSettings({ engine: { backups: backups ? [{ engine: "codex" }] : [] } });
+      const s = setup({ mode });
+      s.deps.now = Date.now;
+      const env = { API_KEY: "test-api-key-for-turn-log", OTHER: "privater-wert-587" };
+      const userMessage = "NUTZERTEXT_NIE_IM_LOG";
+      const text = `Invalid API key · Please run /login ${Object.values(env).join(" ")} ${userMessage}`;
+      s.deps.reportSecrets = () => secretValues(env);
+      replies.claude = [{ isError: true, text, errorKind: "auth" }];
+      await s.turn(DM, undefined, { userMessage });
+      expect(lines()).toEqual([claudeFailureLogLine("auth", text, value => value)]);
+      for (const value of [...Object.values(env), userMessage]) expect(lines()[0]).not.toContain(value);
+      expect(Object.fromEntries(countLogIssues(lines().join("\n")))).toEqual({ "Claude Code (auth)": 1 });
+      expect(calls.map(c => c.engine)).toEqual(backups ? ["claude", "codex"] : ["claude"]);
+    });
+  }
+
+  test("Maskierung über reportSecrets, auch bei Werten innerhalb des Diagnoseanfangs", async () => {
+    const s = setup({ sessionMode: false });
+    s.deps.reportSecrets = () => ["Invalid API key"];
+    replies.claude = [{ isError: true, text: "Invalid API key · Please run /login", errorKind: "auth" }];
+    await s.turn(DM);
+    expect(lines()[0]).toContain('[verborgen] · Please run /login');
+    expect(lines()[0]).not.toContain("Invalid API key");
+  });
+
+  test("unlesbare Geheimnisquelle lässt im Turn nur Fehlerart und Länge zu", async () => {
+    const s = setup();
+    s.deps.reportSecrets = () => { throw new Error("unlesbar"); };
+    replies.claude = [{ isError: true, text: "Invalid API key", errorKind: "auth" }];
+    await s.turn(DM);
+    expect(lines()).toEqual(["[ClaudeFailure] errorKind=auth textLength=15"]);
+  });
+
+  test("drei Ausfälle: drei Logzeilen trotz nur einer Gesprächsmeldung", async () => {
+    const s = setup();
+    replies.claude = Array.from({ length: 3 }, () => ({ isError: true, text: "authentication_error", errorKind: "auth" }));
+    for (let i = 0; i < 3; i++) await s.turn(DM);
+    expect(lines()).toHaveLength(3);
+    expect(s.notices).toHaveLength(1);
+  });
+
+  test.each([{ isError: false }, { isError: true, aborted: true }, { isError: true, timedOut: true }])("kein Fehlerlog für Erfolg, Abbruch oder Zeitlimit %j", async flags => {
+    const s = setup();
+    replies.claude = [{ text: "authentication_error", errorKind: "auth", ...flags }];
+    await s.turn(DM);
+    expect(lines()).toEqual([]);
+  });
+});
+
 describe("JSON-Turn", () => {
   test("wählt den Motor genauso", async () => {
     await putSettings({ engine: { default: "codex" } });
@@ -1109,60 +1294,23 @@ describe("Kommandozeile unverändert", () => {
 // sonst nähme er nicht den Motor des Gesprächs.
 // ---------------------------------------------------------------------------
 describe("Anbindung aller Turn-Wege", () => {
-  function sourceFiles(root: string): string[] {
-    const out: string[] = [];
-    for (const entry of readdirSync(root, { withFileTypes: true })) {
-      const p = join(root, entry.name);
-      if (entry.isDirectory()) out.push(...sourceFiles(p));
-      else if (entry.name.endsWith(".ts")) out.push(p);
-    }
-    return out;
-  }
-
-  /** Argument-Objekt eines Aufrufs name({ ... }) per Klammerzählung */
-  function callArgs(source: string, name: string): string[] {
-    const found: string[] = [];
-    let at = source.indexOf(`${name}({`);
-    while (at >= 0) {
-      let depth = 0;
-      let i = at + name.length + 1;
-      const start = i;
-      for (; i < source.length; i++) {
-        if (source[i] === "{") depth++;
-        else if (source[i] === "}" && --depth === 0) break;
-      }
-      found.push(source.slice(start, i + 1));
-      at = source.indexOf(`${name}({`, i);
-    }
-    return found;
-  }
-
-  // Entscheidung 0018: WhatsApp bleibt bei Claude. Der Besitzer-Turn dort
-  // (Issue #345) gibt deshalb ausdrücklich Claude vor, sonst niemand.
-  const FIXED_CLAUDE = new Set([join("channels", "whatsapp", "owner-turn.ts")]);
-
-  test("kein Aufruf von runStreamingTurn/runJsonTurn in src gibt engine vor (außer WhatsApp: Claude)", () => {
+  test("öffentliche Aufrufer von runStreamingTurn/runJsonTurn geben keinen Motor vor", () => {
     const root = join(import.meta.dir, "..", "src");
     let seen = 0;
-    let fixed = 0;
     for (const file of sourceFiles(root)) {
+      // Die ausgelieferte Kanal-Anbindung ist Telegram. Weitere Kanäle
+      // haben eigene Wächter, unabhängig vom öffentlichen Umfang.
+      const path = relative(root, file);
+      if (path.startsWith("channels/") && !path.startsWith("channels/telegram/")) continue;
       const source = readFileSync(file, "utf8");
-      const allowed = FIXED_CLAUDE.has(relative(root, file));
       for (const name of ["runStreamingTurn", "runJsonTurn"]) {
         for (const args of callArgs(source, name)) {
           seen++;
-          if (allowed) {
-            // Genau Claude, nichts anderes
-            expect({ file, engines: args.match(/\bengine\s*:[^,\n}]*/g) }).toEqual({ file, engines: ['engine: "claude"'] });
-            fixed++;
-            continue;
-          }
           // Nur Schlüssel auf oberster Ebene zählen nicht; jede engine-Angabe wäre verdächtig
           expect({ file, args: /\bengine\s*:/.test(args) }).toEqual({ file, args: false });
         }
       }
     }
-    expect(fixed).toBe(1);
     // bot.ts (Telegram, Goal-Engine, /board), Web-Chat, [INVOKE:], Web-Befehle
     expect(seen).toBeGreaterThanOrEqual(6);
   });
@@ -1268,7 +1416,7 @@ describe("Stufe je Turn nach der Wechselregel", () => {
     const events: string[] = [];
     s.engines.codex = { ...fakeEngine("codex"), run: async () => { events.push("Antwort"); return { engine: "codex", text: "fertig", isError: false }; } };
     expect(await s.turn(DM, undefined, { sink: { progress() {}, notice: (text: string) => { events.push(text); } } })).toBe("fertig");
-    expect(events).toEqual(["Hier antwortet jetzt Codex statt Claude Code (Ausfall).", "Antwort"]);
+    expect(events).toEqual([`Hier antwortet jetzt Codex statt Claude Code (Ausfall). ${CLAUDE_NOT_LOGGED_IN}`, "Antwort"]);
   });
 
   test("eine nie endende Zustellung lässt den Turn trotzdem zurückkommen", async () => {
@@ -1388,7 +1536,7 @@ describe("Stufe je Turn nach der Wechselregel", () => {
       recordSessionTurn: forbidden, resetSession: forbidden, distillSession: forbidden });
     s.deps.buildPromptContext = async input => { expect(input.userMessage).toBe("Frage?"); return { fullPrompt: "voll", fallbackContext: context }; };
     s.deps.runFallbackChain = async req => { request = req; return { text: "Ersatz", source: "openrouter", model: "ersatz-modell" }; };
-    const answer = await s.turn(DM, undefined, { turnHint: "kurz antworten", onTools: value => { expect(value).toBeUndefined(); events.push("tools"); },
+    const answer = await s.turn(DM, undefined, { turnHint: "kurz antworten", onTools: value => { expect(value).toMatchObject({ uses: [], unknown: true }); events.push("tools"); },
       sink: { start: () => events.push("start"), finish: () => events.push("finish"), progress() {}, notice: text => s.notices.push(text) } });
     expect(answer).toBe("Ersatz\n\n_(Antwort über openrouter)_");
     expect(request.context).toBe(context);
@@ -1401,6 +1549,44 @@ describe("Stufe je Turn nach der Wechselregel", () => {
     expect(s.notices).toEqual(["Gerade ist kein Motor frei (Limit erreicht oder nicht bereit). Es antwortet ein Ersatzmodell mit eingeschränktem Werkzeugumfang. Frühestens wieder frei: "
       + formatSwitchTime(block("claude").until, process.env.USER_TIMEZONE || "UTC") + " Uhr."]);
     expect(await readFile(join(dir, "sessions.json"), "utf8")).toBe(before);
+  });
+
+  test.each([undefined, "telegram", "web"] as const)("keine Stufe frei: Agent und Kanal %s erreichen die Ersatzkette", async channel => {
+    await blockAll();
+    const s = readyTurn();
+    let fallbackCalls = 0;
+    s.deps.runFallbackChain = async req => {
+      fallbackCalls++;
+      expect(req).toMatchObject({ agentName: "research", channel });
+      return { text: "Ersatz", source: "openrouter" };
+    };
+    expect(await s.turn(DM, undefined, { agentName: "research", channel })).toBe("Ersatz\n\n_(Antwort über openrouter)_");
+    expect(fallbackCalls).toBe(1);
+    expect(calls).toHaveLength(0);
+  });
+
+  test.each([
+    { userMessage: "erinnere mich um 17 Uhr", text: "Mache ich.", source: "openrouter", notice: true },
+    { userMessage: "merk dir das", text: "Antwort\n[REMEMBER: prefers | Tee]", source: "openrouter", notice: false },
+    { userMessage: "erinnerst du dich an den Plan?", text: "Antwort", source: "openrouter", notice: false },
+    { userMessage: "Hallo", text: "Antwort", source: "openrouter", notice: false },
+    { userMessage: "merk dir das", text: NO_BACKEND_REPLY, source: "none", notice: false },
+  ] as const)("keine Stufe frei: Merk-Hinweis nur für den ursprünglichen Auftrag ohne Tag: %j", async ({ userMessage, text, source, notice }) => {
+    await blockAll();
+    const s = readyTurn();
+    s.deps.runFallbackChain = async req => {
+      expect(req.question).toContain("merk dir das");
+      return { text, source };
+    };
+    const reply = await s.turn(DM, undefined, { userMessage, turnHint: "merk dir das" });
+    expect(calls).toHaveLength(0);
+    if (source === "none") {
+      expect(reply).toStartWith("Gerade ist kein Motor frei, und auch die Ersatzmodelle haben nicht geantwortet.");
+      expect(reply).not.toContain("Hinweis: Das Ersatzmodell hat nichts gespeichert.");
+    } else {
+      expect(reply).toBe(text + (notice ? "\n\nHinweis: Das Ersatzmodell hat nichts gespeichert." : "")
+        + `\n\n_(Antwort über ${source})_`);
+    }
   });
 
   test("alle nicht bereit: Ersatzantwort und Hinweis ohne Freigabezeit", async () => {
@@ -2149,7 +2335,7 @@ describe("Vorgeschichte eines Übergabe-Turns (Issue #659)", () => {
     expect(await s.turn(DM, undefined, { priorAttempts: Array.from({ length: count }, () => prior("claude-altes-modell")) })).toContain("ersatz-antwort");
     expect(calls).toHaveLength(0);
     expect(s.fallbackContexts[0].match(/Der vorige Versuch/g)).toHaveLength(count);
-    expect(await getSessionsForKey(sessionKeyFor(DM))).toEqual(before);
+    expect(await getSessionsForKey(sessionKeyFor(DM))).toEqual(before.map(session => ({ ...session, foreignSeen: true })));
   });
 
   test.each([{ priorAttempts: undefined }, { priorAttempts: [] }])("ohne Vorgeschichte (%j) bleibt der Prompt unverändert", async ({ priorAttempts }) => {

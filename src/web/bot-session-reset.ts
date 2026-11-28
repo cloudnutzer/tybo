@@ -5,6 +5,7 @@
  * bindet diese Datei ein.
  */
 
+import { isGoalLoopRunning } from "../lib/goal-engine";
 import { blockExecutions, isExecutionActive } from "../lib/execution-context";
 import { distillSession, shouldDistill } from "../lib/session-distill";
 import { getSessionsForKey, isSessionModeEnabled, resetSessionOrThrow } from "../lib/session-manager";
@@ -14,7 +15,7 @@ import { createConversationSessionReset, type ConversationSessionReset } from ".
 export function createBotSessionReset(deps: Pick<TelegramChatDeps, "userId" | "groupId" | "agentForTopic">): ConversationSessionReset {
   return createConversationSessionReset({
     sessionKey: id => conversationSessionKey(id, deps),
-    isActive: isExecutionActive,
+    isActive: key => isExecutionActive(key) || isGoalLoopRunning(key),
     block: blockExecutions,
     sessionsForKey: getSessionsForKey,
     shouldDistill,

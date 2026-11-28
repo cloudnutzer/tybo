@@ -9,7 +9,7 @@ import { css, html, png, settle, setup, source } from "./app-mobile-fixture";
 const pure = new Function(
   "document",
   "window",
-  `${source}\nreturn { keyboardViewport, navMark, navOnPop, navOnOpen, navOnClose, swipeGesture, SWIPE_EDGE_PX, SWIPE_MIN_PX };`
+  `${source}\nreturn { keyboardViewport, inputMaxHeight, navMark, navOnPop, navOnOpen, navOnClose, swipeGesture, SWIPE_EDGE_PX, SWIPE_MIN_PX };`
 )({ getElementById: () => null }, {});
 
 describe("reine Funktionen", () => {
@@ -25,6 +25,26 @@ describe("reine Funktionen", () => {
     expect(keyboardViewport({ height: 500, offsetTop: 0, scale: 2 }, 844)).toBeNull();
     expect(keyboardViewport({ height: 90, offsetTop: 0, scale: 1 }, 844)).toBeNull();
     expect(keyboardViewport({ height: 500, offsetTop: 0 }, 0)).toBeNull();
+  });
+
+  test("inputMaxHeight: 8 Zeilen, höchstens 40 % des sichtbaren Bereichs, mindestens 2 Zeilen (Issue #869)", () => {
+    const { inputMaxHeight } = pure;
+    // Zeile 24 px, Innenabstand 16 px: 8 Zeilen sind 208 px, 2 Zeilen 64 px
+    expect(inputMaxHeight(24, 16, undefined, undefined)).toBe(208);
+    // Rechner und Handy ohne Tastatur: die Zeilengrenze greift zuerst
+    expect(inputMaxHeight(24, 16, { height: 900, scale: 1 }, 900)).toBe(208);
+    expect(inputMaxHeight(24, 16, { height: 844, scale: 1 }, 844)).toBe(208);
+    // Außendisplay des iPhone Duo mit Tastatur: 40 % von 300 px
+    expect(inputMaxHeight(24, 16, { height: 300, scale: 1 }, 678)).toBe(120);
+    expect(inputMaxHeight(24, 16, { height: 300.6, scale: 1 }, 678)).toBe(120);
+    // Sehr wenig Platz: nie unter 2 Zeilen
+    expect(inputMaxHeight(24, 16, { height: 100, scale: 1 }, 678)).toBe(64);
+    // Zoom mit zwei Fingern: Fensterhöhe statt des vergrößerten Ausschnitts
+    expect(inputMaxHeight(24, 16, { height: 200, scale: 2 }, 844)).toBe(208);
+    expect(inputMaxHeight(24, 16, { height: 200, scale: 2 }, 400)).toBe(160);
+    // Ohne visualViewport: Fensterhöhe; unbrauchbare Werte: nur die Zeilengrenze
+    expect(inputMaxHeight(24, 16, undefined, 300)).toBe(120);
+    expect(inputMaxHeight(24, 16, { height: 0, scale: 1 }, 0)).toBe(208);
   });
 
   test("Verlaufseinträge: Markierung, Zurück, Öffnen und Schließen der Schublade", () => {
@@ -53,6 +73,25 @@ describe("reine Funktionen", () => {
     expect(g(250, 300, 150, 300, false)).toBeNull();
     expect(g(10, 300, 200, 300, true)).toBeNull();
     expect(swipeGesture(null, { x: 1, y: 1 }, false)).toBeNull();
+  });
+});
+
+describe("Platzhalter am Handy (Issue #593)", () => {
+  test("Nachricht ohne Gesprächstitel, auch nach Gesprächswechsel", async () => {
+    const app = setup({ narrow: true });
+    await settle();
+    expect(app.input.getAttribute("placeholder")).toBe("Nachricht");
+    app.entry("topic-9").dispatch("click");
+    await settle();
+    expect(app.title()).toBe("Strategie");
+    expect(app.input.getAttribute("placeholder")).toBe("Nachricht");
+  });
+
+  test.each([true, false])("ohne Gespräch, schmal=%s: kurze Handyfassung, Desktop-Hinweis bleibt", async narrow => {
+    const app = setup({ narrow, conversations: [], topics: [] });
+    await settle();
+    expect(app.input.disabled).toBe(true);
+    expect(app.input.getAttribute("placeholder")).toBe(narrow ? "Nachricht" : "Erst ein Gespräch wählen oder anlegen");
   });
 });
 
@@ -235,7 +274,7 @@ describe("Kamera an der Büroklammer", () => {
     app.elements["camera-input"].files = [new File([new Uint8Array([1, 2, 3])], "IMG_0001.HEIC", { type: "image/heic" })];
     app.elements["camera-input"].dispatch("change");
     expect(app.chipNames()).toEqual([]);
-    expect(app.note()).toBe("Nur Bilder (PNG, JPEG, WebP, GIF), PDFs, Sprachdateien und Videos (MP4, MOV, WebM, MKV).");
+    expect(app.note()).toBe("Nur Bilder (PNG, JPEG, WebP, GIF), Dokumente (PDF, DOCX, XLSX, PPTX, CSV, TXT), Sprachdateien und Videos (MP4, MOV, WebM, MKV). Als PDF speichern.");
   });
 
   test("Escape, zweiter Tipp und Tipp daneben schließen das Menü", async () => {
@@ -304,6 +343,43 @@ describe("Tastatur und sichtbarer Bereich", () => {
     log.dispatch("scroll");
     app.setViewport({ height: 500 });
     expect(log.scrollTop).toBe(300);
+  });
+
+  test("Größenänderung misst die Eingabe neu: Höhe folgt Umbruch und sichtbarem Bereich (Issue #869)", async () => {
+    const app = setup({ viewport: { height: 844 }, layoutHeight: 844 });
+    await settle();
+    const input = app.input;
+    // Drei Zeilen à 22 px im breiten Zustand
+    input.scrollHeight = 66;
+    input.dispatch("input");
+    expect([input.style.height, input.style.overflowY]).toEqual(["66px", "hidden"]);
+    // Zuklappen: schmaler, der Text bricht in fünf Zeilen um; nur resize, keine Eingabe
+    input.scrollHeight = 110;
+    app.fire("resize");
+    expect([input.style.height, input.style.overflowY]).toEqual(["110px", "hidden"]);
+    // Tastatur auf dem kleinen Außendisplay: höchstens 40 % von 250 px, danach scrollt das Feld
+    app.setViewport({ height: 250 });
+    expect(app.rootStyle).toEqual({ "--app-height": "250px", "--app-top": "0px" });
+    expect([input.style.height, input.style.overflowY]).toEqual(["100px", "auto"]);
+    // Tastatur zu: wieder bis 8 Zeilen (176 px), kein Scrollen nötig
+    app.setViewport({ height: 844 });
+    expect([input.style.height, input.style.overflowY]).toEqual(["110px", "hidden"]);
+  });
+
+  test("zweite Messung nach resize: ein Zwischenwert beim Klappen bleibt nicht stehen (Issue #869)", async () => {
+    const app = setup({ viewport: { height: 844 }, layoutHeight: 844, timers: true });
+    await settle();
+    const input = app.input;
+    input.scrollHeight = 66;
+    input.dispatch("input");
+    // Erstes resize mit Zwischenwerten, danach ändern sich Breite und Höhe ohne weiteres Ereignis
+    app.setViewport({ height: 600 });
+    expect(input.style.height).toBe("66px");
+    input.scrollHeight = 132;
+    Object.assign(app.visualViewport!, { height: 250 });
+    await Bun.sleep(360);
+    expect(app.rootStyle).toEqual({ "--app-height": "250px", "--app-top": "0px" });
+    expect([input.style.height, input.style.overflowY]).toEqual(["100px", "auto"]);
   });
 
   test("Viewport und CSS: interactive-widget, Rahmen aus den Variablen, sichere Bereiche links und rechts", async () => {

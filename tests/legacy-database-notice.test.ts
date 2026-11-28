@@ -33,8 +33,10 @@ describe("Hinweis auf eine alte Convex-Adresse", () => {
     expect(wrote).toBe(true);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toStartWith("[datenbank] CONVEX_URL ist gesetzt, aber Convex wird nicht mehr unterstützt");
-    // Ohne Supabase: nur Fakten und Ziele lokal, kein Telegram-Verlauf; WebUI-Gespräche getrennt
-    expect(lines[0]).toContain("nur Fakten und Ziele, lokal in memory.json");
+    // Ohne Supabase: Fakten, Ziele und Erinnerungen lokal, kein Telegram-Verlauf; WebUI-Gespräche getrennt
+    expect(lines[0]).toContain("Fakten und Ziele lokal in memory.json.sqlite");
+    expect(lines[0]).toContain("Erinnerungen in data/reminders.json.sqlite");
+    expect(lines[0]).toContain("beim ersten Start mit Supabase übernommen");
     expect(lines[0]).toContain("den Telegram-Verlauf speichert es nicht");
     expect(lines[0]).toContain("Gespräche der WebUI liegen getrennt unter data/web/");
     expect(lines[0]).not.toMatch(/Verlauf (nur )?in Dateien|landen .*Verlauf/);
@@ -46,12 +48,13 @@ describe("Hinweis auf eine alte Convex-Adresse", () => {
     const { lines } = capture({ CONVEX_URL: OLD_URL, ...SUPABASE });
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("Gespeichert wird in Supabase.");
+    expect(lines[0]).toContain("Convex-Daten nicht");
     expect(lines[0]).toContain("CONVEX_URL aus der .env entfernen");
     expect(lines[0]).not.toContain("data/");
   });
 
   test("nur Supabase-Adresse ohne Schlüssel zählt nicht als Supabase (wie die Store-Auswahl)", () => {
-    expect(legacyDatabaseNotice({ CONVEX_URL: OLD_URL, SUPABASE_URL: SUPABASE.SUPABASE_URL })).toContain("nur Fakten und Ziele, lokal in memory.json");
+    expect(legacyDatabaseNotice({ CONVEX_URL: OLD_URL, SUPABASE_URL: SUPABASE.SUPABASE_URL })).toContain("Fakten und Ziele lokal in memory.json.sqlite");
   });
 
   test("nennt keine Werte, weder Adresse noch Schlüssel", () => {

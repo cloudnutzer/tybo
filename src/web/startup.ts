@@ -46,6 +46,9 @@ export interface StartWebUiOptions {
   chat: WebChat;
   /** Telegram-Direktchat und -Topics zum Lesen (Issue #17); in bot.ts createBotTelegram */
   telegram?: TelegramSource;
+  telegramConfigured?: boolean;
+  storeBackend?: WebServerDeps["storeBackend"];
+  deleteMessageHistory?: WebServerDeps["deleteMessageHistory"];
   /** Schreiben in Telegram-Gespräche (Issue #19); in bot.ts createTelegramChat */
   telegramChat?: WebChat;
   /** Neue Nachrichten aus Telegram live (Issue #20); in bot.ts createBotTelegramLive */
@@ -56,6 +59,8 @@ export interface StartWebUiOptions {
   agentCatalog?: AgentCatalogPort;
   /** Session-Reset beim Löschen eines Web-Gesprächs (Issue #21); in bot.ts resetSession */
   resetSession?: (sessionKey: string) => Promise<unknown>;
+  /** Vor dem Löschen: Ziel beenden, Aufrufe abbrechen; Freigabe erst nach dem Löschen. */
+  prepareConversationDelete?: (sessionKey: string) => Promise<() => void>;
   /** Session eines Gesprächs frisch starten wie /new (Issue #61); in bot.ts createBotSessionReset */
   resetConversation?: ConversationSessionReset;
   /** Telegram-Topics anlegen und verwalten (Issue #29); in bot.ts createBotTopics */
@@ -179,11 +184,15 @@ export async function startWebUi(options: StartWebUiOptions): Promise<WebServer 
     server = await options.createServer(config, {
       chat: options.chat,
       telegram: options.telegram,
+      telegramConfigured: options.telegramConfigured,
+      storeBackend: options.storeBackend,
+      deleteMessageHistory: options.deleteMessageHistory,
       telegramChat: options.telegramChat,
       telegramLive: options.telegramLive,
       agents: options.agents,
       agentCatalog: options.agentCatalog,
       resetSession: options.resetSession,
+      prepareConversationDelete: options.prepareConversationDelete,
       resetConversation: options.resetConversation,
       topics: options.topics,
       settings: options.settings,

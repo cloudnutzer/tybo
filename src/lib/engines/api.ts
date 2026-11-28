@@ -21,8 +21,8 @@
  * (answersQuestion) zu einer schon beantworteten Frage setzt nichts fort.
  * Die Ausgabe einer Pause wird als Ganzes gegen scanForQuestion geprüft
  * (askOutput), damit daraus genau diese Rückfrage wird.
- * Rückfragen nur mit ausdrücklicher Freigabe (withQuestions): ask_user
- * bekommt und eine offene Pause beantwortet nur ein Lauf, dessen Aufrufer
+ * ask_user bleibt immer im Angebot. Eine Pause erzeugt und beantwortet nur
+ * ein Lauf mit ausdrücklicher Freigabe (withQuestions), dessen Aufrufer
  * die Rückfrage im Register anlegt (questions vom Chat-Kern mit onQuestion,
  * answersQuestion vom Knopf). Jeder andere Lauf (Konsultation, Denkauftrag,
  * Befehl, Anruf) sieht den Verlauf mit dem Hinweis, dass die Frage offen
@@ -73,6 +73,7 @@ import {
   newSessionId,
   parseSessionRef,
   sessionRef,
+  apiPrefixHash,
   type ApiPause,
   type ApiSession,
   type ApiSessionStore,
@@ -81,13 +82,26 @@ import { askOutput, mcpToolHost, realScheduleToolDeps, runScheduleTool, toolOffe
 import { registerEngineCall, unregisterEngineCall } from "./calls";
 import type { Engine, EngineErrorKind, EngineRequest, EngineResult, EngineUsage } from "./types";
 
-/** Obergrenze der Ausgabe je Runde */
-export const API_MAX_TOKENS = 16_000;
+/**
+ * Fable 5.2 erlaubt 128K Ausgabe-Tokens (Anthropic-Modellübersicht, 20.11.2026).
+ * 32K geben dem stets adaptiven Denken mehr Platz als bisher 16K, begrenzen
+ * aber Kosten und Dauer je Runde. Die Grenze bleibt ein reguläres Turn-Ende.
+ */
+export const API_MAX_TOKENS = 32_000;
+
+/** Andere dokumentierte Modelle behalten 16K; alte/unbekannte Namen vorsichtig 4096. */
+export function apiMaxTokens(model: string): number {
+  if (/^claude-fable-5-2(?:-\d{8})?$/.test(model)) return API_MAX_TOKENS;
+  if (/^claude-(?:(?:fable|mythos)-5(?:-[12])?|opus-(?:5(?:-5)?|4(?:-[15678])?)|sonnet-(?:5(?:-5)?|4(?:-[56])?)|haiku-(?:5-5|4-5))(?:-\d{8})?$/.test(model)) return 16_000;
+  return 4096;
+}
 
 /** Rundengrenze der Werkzeugschleife ohne maxTurns in der Anfrage */
 export const API_MAX_ROUNDS = 15;
 
 export const API_TEXT = {
+  prefixChanged: "Werkzeuge oder Systemtext der API-Sitzung haben sich geändert; eine neue Sitzung ist nötig.",
+  outputLimit: "Antwort an der Ausgabegrenze abgeschnitten. Schreib „weiter“, um die Sitzung fortzusetzen.",
   sessionGone: "Sitzung nicht mehr vorhanden",
   questionAnswered: "Diese Rückfrage ist schon beantwortet, Sitzung nicht mehr vorhanden",
   /** tool_result der offenen Frage, nur im Verlauf eines Laufs ohne Rückfragen-Register (nie gespeichert) */
@@ -164,16 +178,18 @@ export function apiEffort(effort: string | undefined): string | undefined {
   return effort && API_EFFORTS.has(effort) ? effort : undefined;
 }
 
-/** Rumpf einer Runde: Verlauf, Werkzeuge, Modell und Effort, ohne Thinking */
+/** System-Cache plus automatischer Cache bis zum letzten geeigneten Verlaufsblock (5 Minuten). */
 export function apiRequestBody(
-  req: Pick<EngineRequest, "model" | "effort">,
+  req: Pick<EngineRequest, "model" | "effort" | "system">,
   messages: AnthropicTurn[],
   tools: AnthropicToolDef[] = []
 ): Record<string, unknown> {
   const effort = apiEffort(req.effort);
   return {
     model: apiModel(req.model),
-    max_tokens: API_MAX_TOKENS,
+    max_tokens: apiMaxTokens(apiModel(req.model)),
+    cache_control: { type: "ephemeral" },
+    ...(req.system ? { system: [{ type: "text", text: req.system, cache_control: { type: "ephemeral" } }] } : {}),
     messages,
     ...(tools.length > 0 ? { tools } : {}),
     ...(effort ? { output_config: { effort } } : {}),
@@ -194,6 +210,14 @@ function httpErrorKind(err: AnthropicHttpError): EngineErrorKind {
   if (err.status === 401 || err.status === 403) return "auth";
   if (err.status === 429) return "rate_limit";
   if (err.status === 529 || err.status === 503) return "capacity";
+  if (err.status === 400) {
+    // Anthropic dokumentiert nur diesen stabilen Satz, keinen eigenen Fehlercode.
+    // Weder andere Signaturfehler noch eine bloße Erwähnung in details zählen.
+    try {
+      const message = JSON.parse(err.body)?.error?.message;
+      if (typeof message === "string" && message.includes("The block is bound to a different conversation")) return "prefix_mismatch";
+    } catch { /* Kein API-Fehlerobjekt. */ }
+  }
   if (err.status === 400 && /prompt is too long|context/i.test(err.body)) return "context";
   return "other";
 }
@@ -243,7 +267,7 @@ function inSessionQueue<T>(id: string | undefined, fn: () => Promise<T>): Promis
   return run;
 }
 
-/** Lauf mit Rückfragen-Register: nur er bekommt ask_user und beantwortet eine offene Pause */
+/** Lauf mit Rückfragen-Register: nur er darf mit ask_user pausieren und eine offene Pause beantworten. */
 const withQuestions = (req: EngineRequest): boolean => !!req.questions || !!req.answersQuestion;
 
 const contextError = (text: string): EngineResult => ({ engine: "api", text, isError: true, errorKind: "context" });
@@ -273,9 +297,10 @@ interface OpenedSession {
  * Nebenlauf auf dem Verlauf, die Frage als offen gemeldet, der Auftrag als
  * Text dahinter.
  */
-async function openSession(req: EngineRequest, store: ApiSessionStore, model: string, nowIso: string): Promise<OpenedSession | EngineResult> {
+async function openSession(req: EngineRequest, store: ApiSessionStore, model: string, nowIso: string, tools: AnthropicToolDef[]): Promise<OpenedSession | EngineResult> {
   if (!req.resumeSessionId) {
-    const session: ApiSession = { id: newSessionId(), model, createdAt: nowIso, updatedAt: nowIso, messages: [] };
+    const session: ApiSession = { id: newSessionId(), model, createdAt: nowIso, updatedAt: nowIso, messages: [],
+      ...(req.system ? { system: req.system } : {}), prefixHash: apiPrefixHash(req.system, tools) };
     return { session, messages: [{ role: "user", content: req.prompt }], carried: [] };
   }
   const ref = parseSessionRef(req.resumeSessionId);
@@ -284,8 +309,18 @@ async function openSession(req: EngineRequest, store: ApiSessionStore, model: st
   if (loaded.status !== "ok") return contextError(API_TEXT.sessionGone);
   const session = loaded.session;
   const pause = session.pause;
+  // Ein veralteter Knopf darf auch nach einem Werkzeugwechsel keinen frischen Auftrag auslösen.
+  if (req.answersQuestion && ref.mark && ref.mark !== pause?.mark) return contextError(API_TEXT.questionAnswered);
+  // Alte Sitzungen ohne system bekommen es nie nachträglich. Ohne Hash ist
+  // die frühere Werkzeugliste unbekannt; ab dem ersten Erfolg wird sie gebunden.
+  const system = session.system === undefined ? undefined : req.system ?? session.system;
+  const prefixHash = apiPrefixHash(system, tools);
+  if (session.prefixHash && session.prefixHash !== prefixHash) {
+    console.warn("[api] errorKind=prefix_mismatch, source=local_prefix: Fortsetzung braucht eine neue Sitzung.");
+    return { engine: "api", text: API_TEXT.prefixChanged, isError: true, errorKind: "prefix_mismatch" };
+  }
+  session.prefixHash = prefixHash;
   if (!pause) {
-    if (ref.mark && req.answersQuestion) return contextError(API_TEXT.questionAnswered);
     return { session, messages: appendUser(session.messages, req.prompt), carried: [] };
   }
   if (!withQuestions(req)) {
@@ -293,7 +328,6 @@ async function openSession(req: EngineRequest, store: ApiSessionStore, model: st
     const turn: AContent[] = [...pause.results, open, { type: "text", text: req.prompt }];
     return { session, messages: appendUser(session.messages, turn), carried: pause.uses, aside: true };
   }
-  if (req.answersQuestion && ref.mark && ref.mark !== pause.mark) return contextError(API_TEXT.questionAnswered);
   // Antwort auf die offene Frage: in einer Nutzernachricht mit den übrigen Ergebnissen der Runde
   const answer: AContent = { type: "tool_result", tool_use_id: pause.toolUseId, content: req.prompt };
   return { session, messages: appendUser(session.messages, [...pause.results, answer]), carried: pause.uses, answered: sessionRef(session) };
@@ -311,7 +345,8 @@ async function runApi(req: EngineRequest): Promise<EngineResult> {
 async function runLoop(req: EngineRequest, key: string): Promise<EngineResult> {
   const rt = runtime;
   const model = apiModel(req.model);
-  const opened = await openSession(req, rt.sessions, model, new Date(rt.now()).toISOString());
+  const offer = toolOffer(rt.tools, req.allowedTools, withQuestions(req));
+  const opened = await openSession(req, rt.sessions, model, new Date(rt.now()).toISOString(), offer.defs);
   if ("engine" in opened) return opened;
   const { session } = opened;
   let messages = opened.messages;
@@ -346,8 +381,6 @@ async function runLoop(req: EngineRequest, key: string): Promise<EngineResult> {
 
   const account = new RunAccount(model);
   const uses: ToolUse[] = [...opened.carried];
-  // Ohne Register keine Rückfrage, also auch kein ask_user
-  const offer = toolOffer(rt.tools, req.allowedTools, withQuestions(req));
   const maxRounds = req.maxTurns && req.maxTurns > 0 ? req.maxTurns : API_MAX_ROUNDS;
   let firstTextSent = false;
   let lastText = "";
@@ -381,7 +414,7 @@ async function runLoop(req: EngineRequest, key: string): Promise<EngineResult> {
       armIdle();
       let stream;
       try {
-        const body = await postMessages(key, apiRequestBody(req, messages, offer.defs), controller.signal, rt.fetch);
+        const body = await postMessages(key, apiRequestBody({ ...req, system: session.system }, messages, offer.defs), controller.signal, rt.fetch);
         lastSignAt = rt.now();
         armIdle();
         stream = await readMessageStream(
@@ -416,6 +449,20 @@ async function runLoop(req: EngineRequest, key: string): Promise<EngineResult> {
       }
       if (stream.stopReason === "refusal") {
         return { engine: "api", text: text || "Die Anthropic API hat die Anfrage abgelehnt", isError: true, errorKind: "other", tools: toolsField(), ...account.fields() };
+      }
+      if (stream.stopReason === "max_tokens") {
+        // Kein Werkzeug dieser Runde ausführen, auch bei syntaktisch gültigem JSON.
+        // Ab dem ersten unsicheren Block alles weglassen: spätere Denkblöcke
+        // wären an den entfernten Inhalt gebunden. Frühere Signaturen bleiben.
+        const safe: typeof stream.blocks = [];
+        for (const block of stream.blocks) {
+          if (block.type === "tool_use" || (block.type === "thinking" && !block.signature)) break;
+          safe.push(block);
+        }
+        messages = [...messages, { role: "assistant", content: [
+          ...assistantContent(safe), { type: "text", text: API_TEXT.outputLimit },
+        ] }];
+        return await finish([text, API_TEXT.outputLimit].filter(Boolean).join("\n\n"));
       }
       const content = assistantContent(stream.blocks);
       if (content.length > 0) messages = [...messages, { role: "assistant", content }];
@@ -466,7 +513,11 @@ async function runLoop(req: EngineRequest, key: string): Promise<EngineResult> {
       };
     }
     if (err instanceof AnthropicHttpError) {
-      return { engine: "api", text: `Anthropic API ${err.status}: ${apiMessage(err.body)}`, isError: true, errorKind: httpErrorKind(err), tools: toolsField(), ...accounting };
+      const errorKind = httpErrorKind(err);
+      if (errorKind === "prefix_mismatch") {
+        console.warn(`[api] errorKind=prefix_mismatch, source=http_400, resume=${!!req.resumeSessionId}`);
+      }
+      return { engine: "api", text: `Anthropic API ${err.status}: ${apiMessage(err.body)}`, isError: true, errorKind, tools: toolsField(), ...accounting };
     }
     if (err instanceof AnthropicStreamError) {
       return { engine: "api", text: `Anthropic API: ${apiMessage(err.detail)}`, isError: true, errorKind: streamErrorKind(err), tools: toolsField(), ...accounting };

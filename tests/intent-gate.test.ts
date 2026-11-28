@@ -104,7 +104,7 @@ describe("Akzeptanz: [REMEMBER: x] nach WebFetch", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].chatId).toBe("111");
     expect(sent[0].topicId).toBe(7);
-    expect(sent[0].text).toContain("aus einem Turn mit fremden Inhalten (WebFetch)");
+    expect(sent[0].text).toContain("Gespräch hat fremde Inhalte gesehen (WebFetch)");
     expect(sent[0].text).toContain("• Fakt merken: x");
     // Zustellung als Rückfrage (Issue #117): Vorschlag mit ID, Art und Zeitpunkt der Ablage
     expect(sent[0]).toMatchObject({ reviewId: pending[0].id, type: "memory", createdAt: pending[0].createdAt });
@@ -132,8 +132,8 @@ describe("Akzeptanz: [REMEMBER: x] nach WebFetch", () => {
     const text = "Notiert. [REMEMBER: x]";
     const outcome = await processTurnIntents(text, { uses: [{ name: "Read", path: join(PROJECT, "a.ts") }, { name: "Edit" }], cwd: PROJECT }, { chatId: "111", origin: "Telegram" }, gate);
     expect(outcome).toBe("applied");
-    // wie bisher: processIntents bekommt den ganzen Antworttext
-    expect(applied).toEqual([text]);
+    // Auch direkt bekommt der reine Parser nur wirksame Tags.
+    expect(applied).toEqual(["[REMEMBER: x]"]);
     expect(existsSync(file)).toBe(false);
     expect(sent).toEqual([]);
     expect(logs).toEqual([]);
@@ -147,11 +147,11 @@ describe("Akzeptanz: [REMEMBER: x] nach WebFetch", () => {
 });
 
 describe("Einstufung im Tor", () => {
-  test("unbekannte Werkzeugliste: direkt angewendet, Log-Eintrag", async () => {
+  test("unbekannte Werkzeugliste: Vorschlag und Gespräch markiert", async () => {
     const outcome = await processTurnIntents("[REMEMBER: x]", undefined, { chatId: "111", origin: "Telegram (Anthropic API)" }, gate);
-    expect(outcome).toBe("applied");
-    expect(applied).toEqual(["[REMEMBER: x]"]);
-    expect(logs).toEqual(["[Intents] Telegram (Anthropic API): Werkzeuge des Turns unbekannt, Merk-Tags wie bisher direkt angewendet"]);
+    expect(outcome).toBe("staged");
+    expect(applied).toEqual([]);
+    expect(sent[0].text).toContain("Werkzeugliste unbekannt");
   });
 
   test("Issue #525: Dateien auf diesem Rechner sind nie fremd, auch außerhalb des Projekts", async () => {
@@ -328,7 +328,7 @@ describe("Einstufung im Tor", () => {
     // Ablage unterhalb einer Datei: mkdir scheitert
     writeFileSync(join(base, "keine-ablage"), "x");
     setPendingReviewsFileForTests(join(base, "keine-ablage", "pending.json"));
-    expect(await processTurnIntents("[REMEMBER: geheim]", WEBFETCH, { chatId: "1", origin: "T" }, gate)).toBe("staged");
+    expect(await processTurnIntents("[REMEMBER: geheim]", WEBFETCH, { chatId: "1", origin: "T" }, gate)).toBe("none");
     expect(applied).toEqual([]);
     expect(logs.join("\n")).toContain("Vorschlag nicht abgelegt, Merk-Tags verworfen");
     expect(logs.join("\n")).not.toContain("geheim");
@@ -338,7 +338,7 @@ describe("Einstufung im Tor", () => {
     await processTurnIntents("[REMEMBER: x]", WEBFETCH, { chatId: `web:${WEB_ID}`, topicId: 5, origin: "Web-Gespräch" }, gate);
     expect(sent[0].chatId).toBe(`web:${WEB_ID}`);
     expect(sent[0].topicId).toBeUndefined();
-    expect(sent[0].text).toContain("(Web-Gespräch) aus einem Turn mit fremden Inhalten");
+    expect(sent[0].text).toContain("(Web-Gespräch): Gespräch hat fremde Inhalte gesehen");
     expect(Object.values(pendingOnDisk())[0].chatId).toBe(`web:${WEB_ID}`);
   });
 
@@ -355,16 +355,17 @@ describe("Einstufung im Tor", () => {
     expect(applied).toEqual([]);
     expect(sent[0].chatId).toBe(`web:${WEB_ID}`);
     expect(sent[0].text).toContain("Foto");
-    // Reines Sprachtranskript ohne fremde Werkzeuge: kein foreignInput, direkt angewendet
-    expect(await processTurnIntents("[REMEMBER: aus Sprache]", { uses: [] }, { chatId: `web:${WEB_ID}`, origin: "Web-Gespräch" }, gate)).toBe("applied");
-    expect(applied).toEqual(["[REMEMBER: aus Sprache]"]);
+    // Auch das eigene Sprachtranskript folgt hier auf das fremde Bild.
+    expect(await processTurnIntents("[REMEMBER: aus Sprache]", { uses: [] }, { chatId: `web:${WEB_ID}`, origin: "Web-Gespräch" }, gate)).toBe("staged");
+    expect(applied).toEqual([]);
   });
 });
 
 describe("Hilfsfunktionen", () => {
-  test("extractIntentTags: nur die fünf Tags", () => {
+  test("extractIntentTags: nur wirksame Merk-Tags", () => {
     expect(extractIntentTags("a [REMEMBER: x] b [INVOKE:research|y] [goal: z]")).toBe("[REMEMBER: x]\n[goal: z]");
     expect(extractIntentTags("nichts")).toBe("");
+    expect(extractIntentTags('`[REMEMBER: Beispiel]` und "[GOAL: Beispiel]"\n\n[REMEMBER: echt]')).toBe("[REMEMBER: echt]");
   });
 
   test("describeTags: leer ohne Tags", () => {
@@ -440,15 +441,15 @@ describe("WebUI", () => {
   test("Web-Gespräch ohne fremde Werkzeuge: direkt", async () => {
     const chat = createBotChat(webDeps({ uses: [] }));
     await chat.runTurn({ conversationId: "abc", agent: "general", text: "hi", sink: nullSink });
-    expect(applied).toEqual(["Antwort [REMEMBER: x]"]);
+    expect(applied).toEqual(["[REMEMBER: x]"]);
     expect(existsSync(file)).toBe(false);
   });
 
-  test("Web-Gespräch, Fallback ohne Werkzeugangaben: direkt mit Log", async () => {
+  test("Web-Gespräch, Fallback ohne Werkzeugangaben: Vorschlag", async () => {
     const chat = createBotChat(webDeps(undefined));
     await chat.runTurn({ conversationId: "abc", agent: "general", text: "hi", sink: nullSink });
-    expect(applied).toEqual(["Antwort [REMEMBER: x]"]);
-    expect(logs[0]).toContain("Web-Gespräch: Werkzeuge des Turns unbekannt");
+    expect(applied).toEqual([]);
+    expect(sent[0].text).toContain("Werkzeugliste unbekannt");
   });
 
   test("Telegram-Topic im Browser mit WebFetch: Vorschlag im Topic", async () => {

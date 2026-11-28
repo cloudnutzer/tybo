@@ -100,7 +100,7 @@ describe("Web-Gespräch (createBotChat)", () => {
       metadata: { agent: "research", model: "claude-opus-5-5", durationMs: 42_000, channel: "web" },
     });
     // Die Nutzernachricht bekommt nichts davon
-    expect(saved[0]!.metadata).toEqual({ channel: "web" });
+    expect(saved[0]!.metadata).toEqual({ channel: "web", msgId: expect.any(String) });
   });
 
   test("Fallback: das Fallback-Modell wird gespeichert", async () => {

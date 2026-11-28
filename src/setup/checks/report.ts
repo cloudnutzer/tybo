@@ -81,9 +81,9 @@ const SETUP_SECTION = "Einrichtung";
 const AGGREGATE_STEP: StepId = "pruefung";
 
 /** Lesende Anbieter: dieselben Argumente, dieselbe Antwort, nur eine Anfrage */
-const CACHED: ReadonlyArray<keyof Providers> = ["telegramGetMe", "telegramCheckGroup", "supabaseQuery", "claudeVersion", "engineCheck", "openrouterKey", "ollamaTags"];
+const CACHED: ReadonlyArray<keyof Providers> = ["telegramGetMe", "telegramCheckGroup", "supabaseQuery", "supabaseSchemaProbe", "claudeVersion", "engineCheck", "openrouterKey", "ollamaTags"];
 /** Anbieter mit Wirkung nach außen: im Bericht nie */
-const BLOCKED: ReadonlyArray<keyof Providers> = ["telegramSendTest", "supabaseWriteProbe", "claudeProbe"];
+const BLOCKED: ReadonlyArray<keyof Providers> = ["telegramSendTest", "supabaseWriteProbe", "supabaseMessageWriteProbe", "claudeProbe"];
 
 export class BlockedInReportError extends Error {
   constructor(method: string) {
@@ -218,13 +218,16 @@ export async function collectReport(options: CollectOptions): Promise<Report> {
   const ctx = reportContext(options.ctx, env, await engineCheckPath(options.ctx));
   const lines: CheckLine[] = [];
   const statuses = new Map<StepId, StepStatus>();
+  let databaseSetupLine: CheckLine | undefined;
 
   for (const step of options.steps) {
     if (step.id === AGGREGATE_STEP) continue;
     try {
       const status = await bounded(ms, () => step.status(ctx));
       statuses.set(step.id, status);
-      lines.push(stepLine(step, status));
+      const line = stepLine(step, status);
+      lines.push(line);
+      if (step.id === "datenbank") databaseSetupLine = line;
     } catch (e) {
       lines.push({ section: SETUP_SECTION, label: step.title, status: "fail", detail: `Zustand nicht ermittelbar: ${failureText(e, ms)}` });
     }
@@ -237,6 +240,13 @@ export async function collectReport(options: CollectOptions): Promise<Report> {
     try {
       const found = await bounded(ms, signal => special.run({ ctx, env, statuses, signal }));
       for (const f of found) lines.push({ section: special.section, ...f });
+      // Nur die Berichtszeile ändern: ein Ausfall öffnet die Einrichtung nicht
+      // wieder. Der lokale Weg meldet schon einen Fehler und bleibt dabei.
+      if (special.id === "datenbank" && databaseSetupLine?.status === "pass"
+        && found.some(f => f.label === "Verbindung" && f.status === "fail")) {
+        databaseSetupLine.status = "warn";
+        databaseSetupLine.detail = "Supabase ist eingetragen, aber die Verbindungsprüfung ist fehlgeschlagen. Siehe „Datenbank / Verbindung“ unten.";
+      }
     } catch (e) {
       lines.push({ section: special.section, label: special.id, status: "fail", detail: `Prüfung gescheitert: ${failureText(e, ms)}` });
     }

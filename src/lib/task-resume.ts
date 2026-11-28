@@ -21,6 +21,8 @@
  * Agent SDK laufen seit Issue #349 über den Mac-Pfad (Art task_resume).
  */
 
+import { observeConversation } from "./conversation-origin";
+import { classifyTurnTools } from "./turn-tools";
 import { checkEngine, ENGINE_IDS, EngineNotAvailableError, getEngine, type EngineId, type EngineResult } from "./engines";
 import { runExecution, isAbortError, checkAborted, currentExecution } from "./execution-context";
 import { isSessionModeEnabled, getResumableSession, sessionEpoch } from "./session-manager";
@@ -238,6 +240,7 @@ export async function resumeMacTask(
           if (useHandover) return transfer();
           throw error;
         }
+        await observeConversation(sessionKey, false, epoch, true);
         const result = await engine.run({
           prompt: taskResumePrompt(choice, channel),
           streaming: false,
@@ -251,6 +254,8 @@ export async function resumeMacTask(
           ...(allowedTools ? { allowedTools } : {}),
           abortKey: sessionKey, // /stop beendet auch diesen Prozess
         });
+        await observeConversation(sessionKey, classifyTurnTools(result.tools, d.cwd).status !== "own", epoch);
+        result.tools = { ...(result.tools ?? { uses: [], unknown: true }), conversationEpoch: epoch };
         void bookRunOutcome("task-resume", result.engine, model || undefined, result);
         const aborted = result.aborted || currentExecution()?.controller.signal.aborted;
         claudeRan = result.engine === "claude" && !aborted;

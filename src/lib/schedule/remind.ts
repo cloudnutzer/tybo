@@ -1,5 +1,5 @@
 /**
- * Der Tag `[REMIND: wann | Text]` (Issue #322): Zeitangabe lesen und
+ * Der Tag `[REMIND: wann | Text | Regel]` (Issues #322, #571): Zeitangabe lesen und
  * Erinnerungen anlegen. Der Tag-Name ist Schnittstelle zu Modell und Prompt.
  *
  * Zeitangaben (parseReminderTime), gerechnet in USER_TIMEZONE wie when.ts:
@@ -17,7 +17,7 @@
  * Vorschlag statt Anwenden (intent-gate.ts): fixReminderTimes rechnet jede
  * Zeitangabe beim Ablegen in einen festen Zeitpunkt (ISO in UTC) um, damit
  * „in 2 Stunden" auch bei späterer Zustimmung von der Antwort aus zählt, und
- * lässt Tags mit unlesbarer Zeit oder ohne Text weg.
+ * gibt Tags mit unlesbarer Zeit oder ohne Text als Fehler zurück.
  *
  * Turn ohne Telegram (Denkauftrag aus dem Telefonhörer, Issue #259) in einem
  * Telegram-Gespräch: Die Erinnerung gehört weiter zu diesem Gespräch, kommt
@@ -27,7 +27,9 @@
 import { dmChatId, isWebConversationId, webConversationChatId } from "../channels";
 import type { ChoiceConversation } from "../choices";
 import { remindParts } from "../memory/intents";
-import { effectiveTimeZone, fromLocal, parseDay, parseWhen, type WhenOptions } from "../when";
+import { anchorRecurrence, nextDue, parseRecurrence } from "../recurrence";
+import { clockAt, effectiveTimeZone, fromLocal, parseDay, parseWhen, type WhenOptions } from "../when";
+import { recurrenceText } from "./overview";
 import { shortStamp } from "./planner";
 
 /** Vorsatz der Chat-ID einer Erinnerung, die nur in der WebUI ankommt (siehe Kopf) */
@@ -111,26 +113,75 @@ export function parseReminderTime(input: string, options: WhenOptions = {}): Dat
 
 const REMIND_TAG = /\[REMIND:([^\]]*)\]/gi;
 
+/** Gründe ohne Tag-Inhalt, damit auch das Log keine Inhalte verrät */
+export interface ReminderFailure {
+  reason: "format" | "time" | "rule" | "storage";
+}
+
+export function reminderFailureText(failure: ReminderFailure): string {
+  const reason = {
+    format: "Die Angaben sind unvollständig oder widersprüchlich. Bitte nenne Zeitpunkt und Anlass noch einmal.",
+    time: "Die Zeitangabe verstehe ich nicht. Bitte nenne einen Tag und eine Uhrzeit.",
+    rule: "Die Wiederholung verstehe ich nicht. Möglich sind täglich, werktags, wöchentlich oder ein Abstand in ganzen Stunden.",
+    storage: "Die Ablage ist nicht erreichbar. Bitte versuche es später erneut.",
+  }[failure.reason];
+  return `⚠️ Die Erinnerung konnte ich nicht anlegen: ${reason}`;
+}
+
+export type ReminderPlan = { ok: true; dueAt: Date; recurrence: string | null } | { ok: false; reason: "time" | "rule" };
+
+/**
+ * Gemeinsame Prüfung vor Ablage oder Freigabe. Nur Kurzregeln sind erlaubt:
+ * Uhrzeit und bei weekly der Wochentag kommen ausschließlich aus when.
+ * Ein erster Wochenendtermin bei weekdays rückt auf Montag; vergangene
+ * Termine bleiben ansonsten wie bei einmaligen Erinnerungen sofort fällig.
+ */
+export function prepareReminder(when: string, recurrence: unknown = undefined, options: WhenOptions = {}): ReminderPlan {
+  const zone = effectiveTimeZone(options.timeZone);
+  let dueAt = parseReminderTime(when, { ...options, timeZone: zone });
+  if (!dueAt) return { ok: false, reason: "time" };
+  if (recurrence === undefined) return { ok: true, dueAt, recurrence: null };
+  if (typeof recurrence !== "string" || !/^(daily|weekdays|weekly|every \d+h)$/.test(recurrence)) return { ok: false, reason: "rule" };
+  const anchored = anchorRecurrence(recurrence, dueAt, { timeZone: zone });
+  const rule = anchored ? parseRecurrence(anchored) : null;
+  if (!rule) return { ok: false, reason: "rule" };
+  if (rule.every === "weekday" && [0, 6].includes(clockAt(dueAt.getTime(), zone).weekday)) {
+    const next = nextDue(rule, dueAt, { now: dueAt, timeZone: zone });
+    if (!next) return { ok: false, reason: "time" };
+    dueAt = next;
+  }
+  return { ok: true, dueAt, recurrence: anchored };
+}
+
 /**
  * Für einen Vorschlag: jede Zeit in einen festen Zeitpunkt (ISO, UTC), Tags
- * mit unlesbarer Zeit oder ohne Text fallen weg. Andere Tags bleiben.
+ * mit unlesbarer Zeit oder ohne Text werden als Fehler gemeldet. Andere Tags bleiben.
  */
-export function fixReminderTimes(tags: string, options: WhenOptions = {}): string {
-  return tags
+export function fixReminderTimes(tags: string, options: WhenOptions = {}): { tags: string; failures: ReminderFailure[] } {
+  const failures: ReminderFailure[] = [];
+  const fixed = tags
     .replace(REMIND_TAG, (_tag, body: string) => {
       const parts = remindParts(body);
-      const due = parts ? parseReminderTime(parts.when, options) : undefined;
-      return parts && due ? `[REMIND: ${due.toISOString()} | ${parts.text}]` : "";
+      const plan = parts ? prepareReminder(parts.when, parts.recurrence, options) : null;
+      if (parts && plan?.ok) {
+        // Kurzregel behalten: beim Übernehmen an denselben festen Termin ankern.
+        const rule = parts.recurrence === undefined ? "" : ` | ${parts.recurrence}`;
+        return `[REMIND: ${plan.dueAt.toISOString()} | ${parts.text}${rule}]`;
+      }
+      failures.push({ reason: plan && !plan.ok ? plan.reason : "format" });
+      return "";
     })
     .split("\n")
     .filter(line => line.trim() !== "")
     .join("\n");
+  return { tags: fixed, failures };
 }
 
 /** Zeile der Vorschau: Text und Zeitpunkt in der Zone; null, wenn der Tag unlesbar ist */
 export function describeReminder(body: string, options: WhenOptions = {}): string | null {
   const parts = remindParts(body);
-  const due = parts ? parseReminderTime(parts.when, options) : undefined;
-  if (!parts || !due) return null;
-  return `${parts.text} (${shortStamp(due.getTime(), effectiveTimeZone(options.timeZone))})`;
+  const plan = parts ? prepareReminder(parts.when, parts.recurrence, options) : null;
+  if (!parts || !plan?.ok) return null;
+  const rule = recurrenceText(plan.recurrence);
+  return `${parts.text} (${shortStamp(plan.dueAt.getTime(), effectiveTimeZone(options.timeZone))}${rule ? `; ${rule}` : ""})`;
 }

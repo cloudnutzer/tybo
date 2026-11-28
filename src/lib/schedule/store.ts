@@ -30,6 +30,7 @@ import { join } from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { selectBackend, type Backend } from "../store";
 import { getSupabase } from "../supabase";
+import { supabaseFetch } from "../supabase-request";
 import type { ScheduleStore } from "./contract";
 import { fileScheduleStore } from "./file";
 import { supabaseScheduleStore } from "./supabase";
@@ -71,7 +72,7 @@ export function scheduleStoreFor(env: Env, root: string): ChosenScheduleStore {
   const backend = selectBackend(env);
   if (backend === "supabase") {
     let client: SupabaseClient | null = null;
-    const source = () => (client ??= createClient(env.SUPABASE_URL!.trim(), env.SUPABASE_SERVICE_ROLE_KEY!.trim()));
+    const source = () => (client ??= createClient(env.SUPABASE_URL!.trim(), env.SUPABASE_SERVICE_ROLE_KEY!.trim(), { db: { retry: false }, global: { fetch: supabaseFetch as typeof fetch } }));
     return Object.freeze({ ...supabaseScheduleStore(source), backend });
   }
   const path = scheduleFilePath({ GO_PROJECT_ROOT: root });

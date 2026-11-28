@@ -1,0 +1,116 @@
+[
+  {
+    "file": "src/web/bot-call.ts",
+    "kind": "FunctionDeclaration",
+    "name": "createBotCall",
+    "lines": 488
+  },
+  {
+    "file": "src/web/bot-commands.ts",
+    "kind": "FunctionDeclaration",
+    "name": "createBotCommands",
+    "lines": 445
+  },
+  {
+    "file": "src/web/bot-commands.ts",
+    "kind": "FunctionDeclaration",
+    "name": "createBotCommands/run",
+    "lines": 420
+  },
+  {
+    "file": "src/web/bot-telegram.ts",
+    "kind": "FunctionDeclaration",
+    "name": "createTelegramLiveFeed",
+    "lines": 326
+  },
+  {
+    "file": "src/web/bot-turn.ts",
+    "kind": "FunctionDeclaration",
+    "name": "createTelegramChat",
+    "lines": 408
+  },
+  {
+    "file": "src/web/bot-turn.ts",
+    "kind": "FunctionDeclaration",
+    "name": "createTelegramChat/runTurn",
+    "lines": 337
+  },
+  {
+    "file": "src/web/bot-voice-agent-session.ts",
+    "kind": "FunctionDeclaration",
+    "name": "createVoiceAgentSessions",
+    "lines": 429
+  },
+  {
+    "file": "src/web/demo-voice-agent-wizard.ts",
+    "kind": "FunctionDeclaration",
+    "name": "createDemoVoiceAgentWizard",
+    "lines": 405
+  },
+  {
+    "file": "src/web/public/app.js",
+    "kind": "FunctionDeclaration",
+    "name": "init",
+    "lines": 6173
+  },
+  {
+    "file": "src/web/public/call.js",
+    "kind": "FunctionDeclaration",
+    "name": "createCallMode",
+    "lines": 1374
+  },
+  {
+    "file": "src/web/public/push.js",
+    "kind": "FunctionDeclaration",
+    "name": "createPushSettings",
+    "lines": 535
+  },
+  {
+    "file": "src/web/public/settings.js",
+    "kind": "FunctionDeclaration",
+    "name": "createSettingsView",
+    "lines": 5401
+  },
+  {
+    "file": "src/web/public/speech-worklet.js",
+    "kind": "FunctionDeclaration",
+    "name": "createCallVad",
+    "lines": 498
+  },
+  {
+    "file": "src/web/public/speech.js",
+    "kind": "FunctionDeclaration",
+    "name": "createSpeechMode",
+    "lines": 1179
+  },
+  {
+    "file": "src/web/public/sprachagent-wizard.js",
+    "kind": "FunctionDeclaration",
+    "name": "startVoiceAgentWizard",
+    "lines": 1692
+  },
+  {
+    "file": "src/web/public/sprachagent.js",
+    "kind": "FunctionDeclaration",
+    "name": "createVoiceAgentCall",
+    "lines": 528
+  },
+  {
+    "file": "src/web/public/sprachagenten.js",
+    "kind": "FunctionDeclaration",
+    "name": "startVoiceAgentsPage",
+    "lines": 406
+  },
+  {
+    "file": "src/web/public/voice-clone.js",
+    "kind": "FunctionDeclaration",
+    "name": "createVoiceCloneSettings",
+    "lines": 525
+  },
+  {
+    "file": "src/web/topics.ts",
+    "kind": "FunctionDeclaration",
+    "name": "createTopicManager",
+    "lines": 351
+  }
+]

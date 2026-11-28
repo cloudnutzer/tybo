@@ -39,9 +39,16 @@ const STUBS: Record<string, string> = {
     '  hash-object) cksum < "$5";;\n' +
     '  archive) mkdir -p "$FIXTURE_HISTORY/$4" && cp -R "$FIXTURE_SOURCE/." "$FIXTURE_HISTORY/$4/" && tar -C "$FIXTURE_SOURCE" -cf - .;;\n' +
     'esac\n',
-  bun: '#!/bin/sh\nif [ "$1" = "run" ]; then [ "$FAIL_CHECK" != "yes" ]; elif [ "$1" = "install" ]; then exit 0; else exec "$REAL_BUN" "$@"; fi\n',
+  bun: '#!/bin/sh\n' +
+    'if [ "$1" = "--no-env-file" ] && [ "$2" = "run" ]; then\n' +
+    '  echo "bun $*" >> "$ACTIONS_LOG"\n' +
+    '  [ ! -e .env ] || { echo "Prüfung schon mit verlinkter .env"; exit 91; }\n' +
+    '  case "$3" in typecheck|test:rauch) [ "$FAIL_CHECK" != "$3" ];; *) exit 92;; esac\n' +
+    'elif [ "$1" = "install" ]; then echo "bun $*" >> "$ACTIONS_LOG"\n' +
+    'elif [ "$1" = "--no-env-file" ] && [ "$2" = "-e" ]; then exec "$REAL_BUN" "$@"\n' +
+    'else echo "Unerlaubter bun-Aufruf: $*"; exit 93; fi\n',
   pm2:
-    '#!/bin/sh\necho "$*" >> "$PM2_LOG"\n' +
+    '#!/bin/sh\necho "$*" >> "$PM2_LOG"\necho "pm2 $*" >> "$ACTIONS_LOG"\n' +
     'case "$1" in\n' +
     '  describe) [ "$2" = "$PM2_OLD_NAME" ];;\n' +
     '  jlist) printf \'[{"name":"%s","pm2_env":{"pm_exec_path":"/vorher/app.ts","pm_cwd":"%s","exec_interpreter":"bun","args":[],"kill_timeout":%s,"env":{"A":"1"}}}]\' "$PM2_OLD_NAME" "$PM2_OLD_CWD" "${PM2_OLD_KILL_TIMEOUT:-null}";;\n' +
@@ -78,6 +85,7 @@ function source(files: Record<string, string> = {}): string {
 
 interface Run {
   exit: number;
+  actions: string[];
   pm2: string[];
   curl: string[];
   releases: string;
@@ -93,12 +101,13 @@ async function deploy(options: {
   oldName?: string;
   oldCwd?: string;
   health?: string;
-  failCheck?: boolean;
+  failCheck?: "typecheck" | "test:rauch";
 }): Promise<Run> {
   const n = ++runs;
   const releases = join(options.project, ".releases");
   const pm2Log = join(dir, `pm2-${n}.log`);
   const curlLog = join(dir, `curl-${n}.log`);
+  const actionsLog = join(dir, `actions-${n}.log`);
   const script = resolve("deploy.sh");
   const child = Bun.spawn(["bash", script], {
     env: {
@@ -110,10 +119,11 @@ async function deploy(options: {
       FIXTURE_HISTORY: join(dir, "history"),
       PM2_LOG: pm2Log,
       CURL_LOG: curlLog,
+      ACTIONS_LOG: actionsLog,
       PM2_OLD_NAME: options.oldName ?? "tybo",
       PM2_OLD_CWD: options.oldCwd ?? options.project,
       HEALTH_REVISION: options.health ?? options.revision,
-      FAIL_CHECK: options.failCheck ? "yes" : "no",
+      FAIL_CHECK: options.failCheck ?? "",
       DEPLOY_DIR: options.project,
       ...options.env,
     },
@@ -126,6 +136,7 @@ async function deploy(options: {
   const logName = existsSync(releases) ? readdirSync(releases).filter(name => name.startsWith("deploy-")).sort().at(-1) : undefined;
   return {
     exit,
+    actions: lines(actionsLog),
     pm2: lines(pm2Log),
     curl: lines(curlLog),
     releases,
@@ -154,6 +165,10 @@ describe("deploy.sh", () => {
     expect(run.exit).toBe(0);
     expect(run.log).toContain("Release abc123 läuft als tybo.");
     expect(run.pm2).toEqual(["describe tybo", "jlist", "delete tybo", `start ${run.release}/release.json`]);
+    expect(run.actions.slice(0, 5)).toEqual([
+      "pm2 describe tybo", "bun install --frozen-lockfile", "bun --no-env-file run typecheck",
+      "bun --no-env-file run test:rauch", "pm2 jlist",
+    ]);
     const next = app(join(run.release!, "release.json"));
     expect(next).toMatchObject({ name: "tybo", script: `${run.release}/src/bot.ts`, cwd: run.release, interpreter: process.execPath });
     expect(profileFromArgs(next.args)).toBe("server");
@@ -191,10 +206,14 @@ describe("deploy.sh", () => {
     expect(b.curl).toEqual(["http://127.0.0.1:4111/health"]);
   }, 60_000);
 
-  test("gescheiterte Prüfung: laufender Prozess bleibt unberührt", async () => {
-    const run = await deploy({ project: project(), revision: "kaputt1", failCheck: true });
+  test.each(["typecheck", "test:rauch"] as const)("gescheiterte Prüfung %s: laufender Prozess bleibt unberührt", async failCheck => {
+    const run = await deploy({ project: project(), revision: `kaputt-${failCheck.replace(":", "-")}`, failCheck });
     expect(run.exit).not.toBe(0);
     expect(run.pm2).toEqual(["describe tybo"]);
+    expect(run.actions.filter(action => action.startsWith("bun "))).toEqual([
+      "bun install --frozen-lockfile", "bun --no-env-file run typecheck",
+      ...(failCheck === "test:rauch" ? ["bun --no-env-file run test:rauch"] : []),
+    ]);
   }, 60_000);
 
   test("falsche Revision im Health: Rückweg mit der vorigen Einstellung", async () => {

@@ -244,16 +244,16 @@ export function mediaInputFor(
 // Antworttexte
 // ---------------------------------------------------------------------------
 
-const WORDS: Record<MediaKind, { noun: string; failed: string; subject: string; pronoun: string }> = {
-  audio: { noun: "voice message", failed: "voice message", subject: "Die Sprachnachricht", pronoun: "sie" },
-  image: { noun: "photo", failed: "image", subject: "Das Foto", pronoun: "es" },
-  document: { noun: "document", failed: "document", subject: "Die Datei", pronoun: "sie" },
-  video: { noun: "video", failed: "video", subject: "Das Video", pronoun: "es" },
+const WORDS: Record<MediaKind, { subject: string; pronoun: string }> = {
+  audio: { subject: "Die Sprachnachricht", pronoun: "sie" },
+  image: { subject: "Das Foto", pronoun: "es" },
+  document: { subject: "Die Datei", pronoun: "sie" },
+  video: { subject: "Das Video", pronoun: "es" },
 };
 
 export const MEDIA_INBOX_TEXT = {
-  noPath: (kind: MediaKind) => `Could not download ${WORDS[kind].noun}.`,
-  failed: (kind: MediaKind) => `Sorry, I couldn't process that ${WORDS[kind].failed}. Please try again.`,
+  noPath: (kind: MediaKind) => `${WORDS[kind].subject} konnte nicht heruntergeladen werden. Schick ${WORDS[kind].pronoun} noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status.`,
+  failed: (kind: MediaKind) => `${WORDS[kind].subject} konnte nicht verarbeitet werden. Schick ${WORDS[kind].pronoun} noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status.`,
   tooLarge: (kind: MediaKind, size?: number) => {
     const w = WORDS[kind];
     const how = size !== undefined ? `ist ${(size / MB).toFixed(1)} MB groß` : `ist größer als ${TELEGRAM_FILE_LIMIT / MB} MB`;
@@ -293,6 +293,8 @@ export interface MediaInboxDeps {
     turn: TurnCollector,
     hint: string | undefined,
     onQuestion: (question: TurnQuestion) => void,
+    foreignInput?: string,
+    currentMessageId?: string,
   ) => Promise<string>;
   newTurn: () => TurnCollector;
   /** Gemeinsamer Abschluss (createTurnFinish), derselbe wie für Text */
@@ -331,7 +333,8 @@ export async function handleTelegramMedia(ctx: Context, deps: MediaInboxDeps): P
     }
 
     prepared = await deps.prepare(mediaInputFor(item, file.bytes, file.filePath, { chatId, topicId }, deps.now()));
-    await deps.saveMessage({ chat_id: chatId, role: "user", content: prepared.userContent, metadata: prepared.userMetadata });
+    const currentMessageId = crypto.randomUUID();
+    await deps.saveMessage({ chat_id: chatId, role: "user", content: prepared.userContent, metadata: { ...prepared.userMetadata, msgId: currentMessageId } });
 
     const agentName = deps.agentFor(chatId, topicId);
     const startedAt = deps.now();
@@ -339,7 +342,7 @@ export async function handleTelegramMedia(ctx: Context, deps: MediaInboxDeps): P
     let question: TurnQuestion | undefined;
     const raw = await deps.runTurn(ctx, prepared.prompt, chatId, agentName, topicId, turn, await deps.turnHint(chatId, topicId), q => {
       question = q;
-    });
+    }, prepared.foreignInput, currentMessageId);
     if (raw === ABORT_REPLY) {
       await aborted();
       await deps.cleanup(prepared);

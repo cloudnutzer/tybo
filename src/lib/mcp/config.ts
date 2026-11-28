@@ -3,7 +3,9 @@
  *
  * Drei Quellen, zusammengeführt; bei gleichem Servernamen gilt die frühere:
  * 1. config/mcp-servers.json im Projekt (Schlüssel "servers"), jeder Befehl
- *    erlaubt, dazu "type": "http" für entfernte Server
+ *    erlaubt, dazu "type": "http" für entfernte Server. Fehlt die Datei,
+ *    gilt der eingebaute Standard aus defaults.ts. Eine vorhandene Datei
+ *    ersetzt ihn ganz, auch bei leerer Serverliste oder Lesefehlern.
  * 2. die Datei aus MCP_CONFIG_PATH ("servers" oder "mcpServers")
  * 3. ~/.claude.json ("mcpServers"): lokale Server nur, wenn ihr Befehl bun
  *    enthält (npx-Server hinterließen verwaiste Prozesse), http- und
@@ -13,9 +15,10 @@
  * die Credential Registry auf; Unbekanntes bleibt stehen, Werte werden nie
  * geloggt.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { optionalCredential } from "../credentials";
+import { projectMcpConfig } from "./defaults";
 
 /** Lokaler Server: tybo startet ihn als Kindprozess */
 export interface LocalServerSpec {
@@ -89,21 +92,24 @@ function discoveredSpec(raw: Entry): ServerSpec | undefined {
   return { kind: "stdio", command: raw.command, args: stringList(raw.args), env: stringMap(raw.env) };
 }
 
-/** Liest eine JSON-Datei; fehlt sie, undefined, ist sie kaputt, eine Logzeile */
-function readJson(path: string | undefined, quiet = false): Entry | undefined {
-  if (!path || !existsSync(path)) return undefined;
+/** Fehlend: undefined; beschädigt oder unlesbar: null, ohne Dateiinhalte im Log. */
+function readJson(path: string | undefined, quiet = false): Entry | null | undefined {
+  if (!path) return undefined;
   try {
-    return asRecord(JSON.parse(readFileSync(path, "utf-8")));
+    const config = asRecord(JSON.parse(readFileSync(path, "utf-8")));
+    if (config) return config;
   } catch (err) {
-    if (!quiet) console.error(`[MCP] Konfiguration ${path} nicht lesbar: ${err instanceof Error ? err.message : String(err)}`);
-    return undefined;
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
   }
+  if (!quiet) console.error(`[MCP] Konfiguration ${path} nicht lesbar`);
+  return null;
 }
 
 /** Alle Server aus den drei Quellen, frühere Quelle gewinnt */
 export function loadServerSpecs(sources: SpecSources = defaultSpecSources(), options: {
   quiet?: boolean;
-  readJson?: (path: string | undefined) => Entry | undefined;
+  /** undefined nur bei fehlender Datei, null bei Lese- oder Formatfehlern. */
+  readJson?: (path: string | undefined) => Entry | null | undefined;
 } = {}): ServerSpecs {
   const read = options.readJson ?? (path => readJson(path, options.quiet));
   const specs: ServerSpecs = new Map();
@@ -120,7 +126,8 @@ export function loadServerSpecs(sources: SpecSources = defaultSpecSources(), opt
   };
 
   const project = read(sources.projectFile);
-  take(sources.projectFile, asRecord(project?.servers), explicitSpec);
+  take(project === undefined ? "eingebauter Standard" : sources.projectFile,
+    asRecord(projectMcpConfig(project)?.servers), explicitSpec);
   if (sources.extraFile) {
     const extra = read(sources.extraFile);
     take(sources.extraFile, asRecord(extra?.servers) ?? asRecord(extra?.mcpServers), explicitSpec);

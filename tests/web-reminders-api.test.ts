@@ -17,6 +17,8 @@ import { commandRegistry } from "../src/lib/commands/builtin";
 import { runTelegramCommand } from "../src/lib/commands/telegram";
 import type { CommandServices } from "../src/lib/commands/types";
 import { fileScheduleStore } from "../src/lib/schedule/file";
+import { isDeliveryNotice } from "../src/lib/schedule/delivery-notice";
+import { createReminderPlanner, PLANNER_ERRORS, PLANNER_INTERVAL_MS } from "../src/lib/schedule/planner";
 import { reminderRef, REMINDERS_TEXT } from "../src/lib/schedule/overview";
 import type { ScheduledTask, ScheduleStore } from "../src/lib/schedule/store";
 import { supabaseScheduleStore } from "../src/lib/schedule/supabase";
@@ -181,7 +183,45 @@ for (const adapter of ADAPTERS) {
 
     test("Leerzustand", async () => {
       const ctx = await server();
-      expect(await (await ctx.api("/api/reminders")).json()).toEqual({ count: 0, reminders: [] });
+      expect(await (await ctx.api("/api/reminders")).json()).toEqual({ count: 0, reminders: [], unconfirmed: [] });
+    });
+
+    test("eigener Abschnitt für unklar, verwaiste Übernahme, Serie und drei Ablehnungen; count bleibt offen", async () => {
+      const add = (text: string, recurrence?: string) => store.add({ chatId: GROUP, topicId: 7, text, dueAt: new Date(NOW), recurrence });
+      await add("Einmal unklar");
+      await add("Serie unklar", "daily 12:00");
+      const orphan = (await add("Versand abgebrochen"))!;
+      await store.update(orphan.id, { status: "running", sendStartedAt: new Date(NOW - HOUR), leaseUntil: new Date(NOW - 1), leaseOwner: "alt" });
+      await add("Dreimal abgelehnt");
+      const p = createReminderPlanner({ store: () => store, now: () => Date.now(), timeZone: () => "Europe/Berlin", log: () => {},
+        send: async t => isDeliveryNotice(t) ? "delivered" : t.text === "Dreimal abgelehnt" ? "rejected" : "unclear" });
+      await p.tick();
+      await p.tick();
+      await p.tick();
+      const ctx = await server();
+      const pending = await (await ctx.api("/api/reminders")).json();
+      expect(pending.count).toBe(1);
+      expect(pending.reminders.map((r: any) => r.text)).toEqual(["Serie unklar"]);
+      expect(pending.unconfirmed).toHaveLength(4);
+      expect(pending.unconfirmed.filter((r: any) => r.stateText === "Nachmeldung wartet auf Zustellung.")).toHaveLength(3);
+      setSystemTime(new Date(NOW + PLANNER_INTERVAL_MS));
+      await p.tick();
+      const done = await (await ctx.api("/api/reminders")).json();
+      expect(done.count).toBe(1);
+      expect(done.unconfirmed).toHaveLength(4);
+      expect(done.unconfirmed.filter((r: any) => r.stateText.startsWith("Nachmeldung zugestellt"))).toHaveLength(3);
+      expect(done.unconfirmed.every((r: any) => r.place === "Topic Reisen")).toBe(true);
+      expect(done.unconfirmed.some((r: any) => r.lastError === PLANNER_ERRORS.rejected)).toBe(true);
+      expect(done.unconfirmed.some((r: any) => r.text.includes("Versand abgebrochen"))).toBe(true);
+      expect(ctx.logs.join("\n")).not.toContain("Einmal unklar");
+    });
+
+    test("zweite Abfrage nicht lesbar: API meldet Fehler ohne eine leere Liste zu behaupten", async () => {
+      const broken = { ...store, recentUnconfirmed: async () => null };
+      const ctx = await topicServer(root, servers, null, { reminders: createBotReminders({ store: () => broken }) });
+      const res = await ctx.api("/api/reminders");
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ error: REMINDERS_API_TEXT.failed });
     });
 
     test("Absagen im Browser wirkt in Telegram, Absagen in Telegram im Browser", async () => {
@@ -193,7 +233,7 @@ for (const adapter of ADAPTERS) {
       expect(await res.json()).toEqual({ cancelled: true, id: a!.id, text: REMINDERS_TEXT.cancelled("Zahnarzt anrufen") });
       expect((await telegram("/erinnerungen", store))[0]).not.toContain("Zahnarzt");
       expect(await telegram(`/erinnerungen absagen ${reminderRef(b!.id)}`, store)).toEqual([REMINDERS_TEXT.cancelledSeries("Müll", "jeden Montag 07:00")]);
-      expect(await (await ctx.api("/api/reminders")).json()).toEqual({ count: 0, reminders: [] });
+      expect(await (await ctx.api("/api/reminders")).json()).toEqual({ count: 0, reminders: [], unconfirmed: [] });
       // Zweites Absagen: kein Erfolg
       const again = await ctx.api(`/api/reminders/${a!.id}/cancel`, "POST", {});
       expect(again.status).toBe(409);

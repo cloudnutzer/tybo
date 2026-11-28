@@ -59,6 +59,7 @@ class FakeEventSource {
 type Conv = { id: string; title: string; agent: string; updatedAt?: string };
 
 interface Options {
+  storeBackend?: "file" | "supabase";
   conversations?: Conv[];
   /** Antwort auf GET /api/agents; null: Fehler 500 */
   agents?: { name: string; label: string }[] | null;
@@ -160,7 +161,7 @@ function setup(options: Options = {}) {
       if (server.listStatus !== 200) return Response.json({ error: "kaputt" }, { status: server.listStatus });
       const listed = (entries: Conv[]) => entries.filter(c => c.id !== server.omitFromList)
         .map(c => options.engineStage ? { ...c, engine: "claude", engineStage: options.engineStage } : c);
-      return Response.json({ conversations: listed(server.conversations), telegram: { ...server.telegram, topics: listed(server.telegram.topics) } });
+      return Response.json({ storeBackend: options.storeBackend ?? "supabase", conversations: listed(server.conversations), telegram: { ...server.telegram, topics: listed(server.telegram.topics) } });
     }
     if (path === "/api/telegram/rights") return Response.json(server.rights.body, { status: server.rights.status });
     if (path === "/api/conversations" && method === "POST") {
@@ -527,6 +528,13 @@ describe("Umbenennen in der Kopfzeile", () => {
 });
 
 describe("Löschen", () => {
+  test("ohne Datenbank behauptet die Rückfrage keinen bleibenden Verlauf", async () => {
+    const app = setup({ storeBackend: "file" });
+    await settle();
+    app.row("c2").children[1].dispatch("click");
+    app.panelButtons(app.row("c2").children[2])[1].dispatch("click");
+    expect(app.row("c2").children[2].children.some(c => c.textContent.includes("Gedächtnis"))).toBe(false);
+  });
   test("Menü am Eintrag: Löschen fragt nach, Abbrechen löscht nicht", async () => {
     const app = setup();
     await settle();
@@ -539,8 +547,9 @@ describe("Löschen", () => {
     app.panelButtons(panel)[1].dispatch("click");
     const confirm = app.row("c2").children[2];
     expect(confirm.children[0].textContent).toBe("Gespräch löschen?");
-    expect(app.panelButtons(confirm).map(b => b.textContent)).toEqual(["Löschen", "Abbrechen"]);
-    app.panelButtons(confirm)[1].dispatch("click");
+    expect(confirm.children[1].textContent).toContain("Der Verlauf im Gedächtnis von " + TYBO_BRAND.name + " bleibt.");
+    expect(app.panelButtons(confirm).map(b => b.textContent)).toEqual(["Löschen", "Samt Verlauf im Gedächtnis löschen", "Abbrechen"]);
+    app.panelButtons(confirm).find(b => b.textContent === "Abbrechen")!.dispatch("click");
     expect(app.row("c2").children).toHaveLength(2);
     expect(app.requests("DELETE")).toHaveLength(0);
   });
@@ -643,7 +652,8 @@ describe("Löschen", () => {
     const last = app.elements["messages"].children.at(-1)!;
     expect(last.className).toBe("msg msg-error");
     expect(last.children[0].textContent).toContain("nicht löschen");
-    expect(app.elements["conversation-actions"].hidden).toBe(true);
+    expect(app.elements["conversation-actions"].hidden).toBe(false);
+    expect(app.headerPanel().children.find(c => c.attributes.role === "alert")?.textContent).toBe("läuft");
   });
 
   test("Umbenennen aus dem Menü eines anderen Eintrags öffnet es und startet die Bearbeitung", async () => {
@@ -1196,18 +1206,18 @@ describe("Topic löschen mit Namensbestätigung (Issue #30)", () => {
     input(panel).dispatch("input");
   };
 
-  test("Rückfrage im Seitenstil: Name, Hinweis zum Gedächtnis, Feld mit Fokus, roter Knopf gesperrt", async () => {
+  test("Rückfrage im Seitenstil: Name, Hinweis zum Gedächtnis, Fokus auf Abbrechen, rote Knöpfe gesperrt", async () => {
     const app = setup({ telegram: TOPICS(), stored: "topic-443" });
     await settle();
     const panel = await openConfirm(app);
     expect(panel.className).toContain("delete-confirm");
     expect(byClass(panel, "actions-question")[0].textContent).toBe("Topic ‚Recherche' in Telegram endgültig löschen?");
-    expect(byClass(panel, "actions-hint")[0].textContent).toBe("Alle Nachrichten darin verschwinden aus Telegram. Der Verlauf im Gedächtnis von tybo bleibt.");
+    expect(byClass(panel, "actions-hint")[0].textContent).toContain("Der Verlauf im Gedächtnis von tybo bleibt.");
     expect(byClass(panel, "confirm-label")[0].textContent).toBe("Zum Bestätigen Namen eintippen");
     expect(byClass(panel, "confirm-label")[0].attributes["for"]).toBe(input(panel).id);
-    expect(red(panel).textContent).toBe("Endgültig löschen");
+    expect(red(panel).textContent).toBe("Löschen");
     expect(red(panel).disabled).toBe(true);
-    expect(app.panelButtons(panel).map(b => b.textContent)).toEqual(["Endgültig löschen", "Abbrechen"]);
+    expect(app.panelButtons(panel).map(b => b.textContent)).toEqual(["Löschen", "Samt Verlauf im Gedächtnis löschen", "Abbrechen"]);
     expect(app.requests("DELETE")).toHaveLength(0);
   });
 
@@ -1584,4 +1594,48 @@ describe("Motorwahl über Nachrichten (Issue #676)", () => {
     expect(app.requests("POST")).toEqual([]);
     expect(app.elements["engine-menu"].children.at(-1)!.textContent).toBe("Reihenfolge und Limits");
   });
+});
+
+test("Löschen eines ungelesenen Web-Gesprächs entfernt seinen gespeicherten Neu-Punkt", async () => {
+  const id = "11111111-2222-4333-8444-555555555555";
+  const app = setup({ stored: "c1", conversations: [
+    { id: "c1", title: "Betrieb", agent: "general" },
+    { id, title: "Recherche", agent: "research" },
+  ] });
+  await settle();
+  FakeEventSource.all.find(s => s.url === "/api/telegram/events")!.emit("activity", { data: JSON.stringify({ id, lastActivity: new Date().toISOString() }) });
+  expect(JSON.parse(app.store["tybo-unread"])).toContain(id);
+  app.row(id).children[1].dispatch("click");
+  app.panelButtons(app.row(id).children[2])[1].dispatch("click");
+  app.panelButtons(app.row(id).children[2])[0].dispatch("click");
+  await settle();
+  expect(JSON.parse(app.store["tybo-unread"])).not.toContain(id);
+  expect(app.titles()).toEqual(["Betrieb"]);
+});
+
+
+test.each(["c1", "topic-443"])("zweiter Löschweg von %s sendet Opt-in; Datenbankfehler bleibt im Menü sichtbar", async id => {
+  const app = setup({ storeBackend: "supabase", stored: id, deleteStatus: 503,
+    telegram: { dm: DM, topics: [{ id: "topic-443", title: "Recherche", agent: "general" }] } });
+  app.server.topicDelete = { status: 503, body: { error: "Datenbank nicht gelöscht" } };
+  await settle();
+  app.elements["conversation-menu"].dispatch("click");
+  await settle();
+  app.panelButtons(app.headerPanel()).find(b => b.textContent.startsWith("Löschen"))!.dispatch("click");
+  const panel = app.headerPanel();
+  const history = app.panelButtons(panel).find(b => b.textContent === "Samt Verlauf im Gedächtnis löschen")!;
+  if (id.startsWith("topic")) {
+    expect(history.disabled).toBe(true);
+    const input = panel.children.find(c => c.className === "confirm-input")!;
+    input.value = "Recherche";
+    input.dispatch("input");
+  }
+  expect(history.disabled).toBe(false);
+  const hint = panel.children.map(c => c.textContent).join(" ");
+  for (const what of ["Fakten", "Ziele", "Wissenseinträge", "Bilder", "Fäden", "Rückfragen", "Dateien von Meldungen", "Job-Logs"]) expect(hint).toContain(what);
+  history.dispatch("click");
+  await settle();
+  expect(app.requests("DELETE")[0].body.deleteHistory).toBe(true);
+  expect(app.headerPanel().children.some(c => c.attributes.role === "alert")).toBe(true);
+  expect(app.elements["conversation-actions"].hidden).toBe(false);
 });

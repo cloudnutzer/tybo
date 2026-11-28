@@ -368,6 +368,9 @@ describe("tybo pruefen: jeder Störfall einzeln bei sonst gesunder Einrichtung (
     expect(r.out.filter(l => l.startsWith("  ✗"))).toEqual([]);
     expect(r.out.find(l => l.includes(" Voraussetzungen:"))).toStartWith("  ✓ Voraussetzungen: Bun, Codex und Git sind da.");
     expect(r.out).toContain("  ✓ Standard-Motor Codex (aus config/settings.json): Codex 0.155.1 ist angemeldet.");
+    expect(r.out).toContain("Rechte");
+    expect(r.out.some(line => line.startsWith("  ~ Codex: full:"))).toBe(true);
+    expect(r.out.at(-1)).toBe("Alles Nötige ist in Ordnung, die Zeilen mit ~ bitte ansehen.");
     expect(r.seen.filter(s => s.cmd[0] === "codex" || s.cmd[0] === "claude").every(s => s.options?.env?.PATH === SERVICE_PATH)).toBe(true);
     expect(r.code).toBe(0);
     noEffects(r);

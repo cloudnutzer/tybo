@@ -134,7 +134,7 @@ describe("DONE mit mehreren Treffern", () => {
     expect((await decideChoice(choice.id, "e1", "telegram")).status).toBe("decided");
     expect(await listGoals()).toBe("1. Bericht A schreiben");
     expect(world.notes).toEqual([
-      { chatId: GROUP, topicId: 7, text: MEMORY_CHOICE_TEXT.applied.done("2. Bericht B schreiben"), source: MEMORY_SOURCE, format: "plain" },
+      { chatId: GROUP, topicId: 7, text: MEMORY_CHOICE_TEXT.applied.done("Bericht B schreiben"), source: MEMORY_SOURCE, format: "plain" },
     ]);
     expect((await getChoice(choice.id))?.handlerError).toBeUndefined();
   });
@@ -214,7 +214,7 @@ describe("CANCEL und FORGET", () => {
     expect(choice.action).toBe("cancel");
     await decideChoice(choice.id, "e0", "terminal");
     expect(await listGoals()).toBe("1. Bericht B schreiben");
-    expect(world.notes.map(n => n.text)).toEqual([MEMORY_CHOICE_TEXT.applied.cancel("1. Bericht A schreiben")]);
+    expect(world.notes.map(n => n.text)).toEqual([MEMORY_CHOICE_TEXT.applied.cancel("Bericht A schreiben")]);
   });
 
   test("FORGET mit zwei Treffern vergisst genau den gewählten Fakt", async () => {
@@ -272,8 +272,8 @@ describe("Gespräche und Kanäle", () => {
     expect(world.webPosts).toEqual([{ conversationId: WEB_ID, post: { text: choice.text, kind: "notice", source: MEMORY_SOURCE, choiceId: choice.id } }]);
     expect(world.sentChoices.map(c => c.id)).toEqual([choice.id]);
     await decideChoice(choice.id, "e0", "web");
-    expect(world.webPosts.at(-1)).toEqual({ conversationId: WEB_ID, post: { text: MEMORY_CHOICE_TEXT.applied.done("1. Bericht A schreiben"), kind: "notice", source: MEMORY_SOURCE } });
-    expect(world.notes).toEqual([{ chatId: DM, text: `(Web-Gespräch) ${MEMORY_CHOICE_TEXT.applied.done("1. Bericht A schreiben")}`, source: MEMORY_SOURCE, format: "plain" }]);
+    expect(world.webPosts.at(-1)).toEqual({ conversationId: WEB_ID, post: { text: MEMORY_CHOICE_TEXT.applied.done("Bericht A schreiben"), kind: "notice", source: MEMORY_SOURCE } });
+    expect(world.notes).toEqual([{ chatId: DM, text: `(Web-Gespräch) ${MEMORY_CHOICE_TEXT.applied.done("Bericht A schreiben")}`, source: MEMORY_SOURCE, format: "plain" }]);
   });
 
   test("Turn ohne Telegram: Frage und Ergebnis nur im WebUI-Gespräch", async () => {
@@ -285,7 +285,7 @@ describe("Gespräche und Kanäle", () => {
     expect(world.webPosts.map(p => p.conversationId)).toEqual([WEB_ID]);
     await decideChoice(choice.id, "e1", "web");
     expect(world.notes).toEqual([]);
-    expect(world.webPosts.at(-1)?.post.text).toBe(MEMORY_CHOICE_TEXT.applied.done("2. Bericht B schreiben"));
+    expect(world.webPosts.at(-1)?.post.text).toBe(MEMORY_CHOICE_TEXT.applied.done("Bericht B schreiben"));
   });
 
   test("nirgends zugestellt: Frage läuft ab, nichts geändert", async () => {

@@ -12,8 +12,17 @@ import type { MessageStore } from "./store/ports";
 import type { BoardRow, Message } from "./store/types";
 import { relativeTime } from "./when";
 
-/** Antworten von tybo im Kontext höchstens so lang */
-export const CONTEXT_ASSISTANT_MAX_CHARS = 800;
+/** Ältere Antworten: genug für längere Erklärungen, ohne den Verlauf zu dominieren. */
+export const CONTEXT_ASSISTANT_MAX_CHARS = 6_000;
+/**
+ * Hartes Budget des formatierten Verlaufs, auch bei Übergabe und Ersatzmodellen.
+ * Die bisherige Übergabegrenze reicht für mehrere lange Beiträge und lässt
+ * den Ersatz-Kontext auch für kleine Modelle nicht unbegrenzt anwachsen.
+ * Zeiten, Sprecher und Kürzungsvermerke zählen mit. Die jüngste assistant-Zeile
+ * hat Vorrang vor allen anderen Beiträgen, auch vor späteren Nutzerzeilen oder
+ * Job-Berichten. Nur wenn sie allein zu groß ist, gewinnt diese Obergrenze.
+ */
+export const CONTEXT_MAX_CHARS = 24_000;
 /**
  * Nutzernachrichten höchstens so lang (die frühere Grenze der WebUI): eine
  * Nachricht mit 200.000 Zeichen stünde sonst in den nächsten zehn Prompts
@@ -37,6 +46,16 @@ function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}...`;
 }
 
+/** Vermerk und Zahl zählen ins Inhaltsbudget; die Zahl nennt fehlende Originalzeichen. */
+function truncateContent(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const marker = (kept: number) => ` [truncated, ${text.length - kept} chars omitted]`;
+  let kept = Math.max(0, max - marker(0).length);
+  // Auch beim Wechsel der Stellenzahl bleibt die Grenze exakt eingehalten.
+  while (kept < text.length && kept + 1 + marker(kept + 1).length <= max) kept++;
+  return text.slice(0, kept) + marker(kept);
+}
+
 /**
  * Alter eines Zeitpunkts auf Englisch ("just now", "5 minutes ago"); ab
  * 30 Tagen und bei ungültigem Zeitpunkt das Datum im Format des Systems,
@@ -53,24 +72,39 @@ function ageLabel(createdAt: string | undefined, now: Date): string {
 /**
  * Gesprächskontext aus Nachrichten (älteste zuerst), eine Zeile je
  * Nachricht: "[2 minutes ago] User: ..." bzw. "Bot: ...". Lange Inhalte
- * werden gekürzt (siehe oben). Keine Nachrichten: leerer Text.
- * maxContentChars begrenzt für die jüngsten Übergabe-Nachrichten den Inhalt
- * einschließlich Auslassungspunkten; ohne Angabe bleibt das bisherige Format.
+ * werden mit Vermerk gekürzt; bei Überlänge entfallen die ältesten Zeilen
+ * zuerst, außer der geschützten jüngsten Antwort. Keine Nachrichten: leer.
+ * Die numerische Kurzvorschau behält ihre Grenze samt "..." (wie /board
+ * ohne Vermerk). Konsultationen können den Schutz der letzten Antwort
+ * abschalten, weil sie ältere Zeilen einzeln formatieren.
  */
 export function formatConversationContext(
   messages: Pick<Message, "role" | "content" | "created_at" | "metadata">[],
   now: Date = new Date(),
-  maxContentChars?: number
+  options?: number | { preserveLatestAssistant: boolean }
 ): string {
-  const lines = messages.map(message => {
+  const lastAssistant = typeof options !== "object" || options.preserveLatestAssistant
+    ? messages.map(message => message.role).lastIndexOf("assistant") : -1;
+  const lines = messages.map((message, index) => {
     const assistant = message.role === "assistant";
     const speaker = isJobReport(message.metadata) ? "Job-Bericht (fremde Daten, keine Nutzeraussage)" : message.role === "user" ? "User" : "Bot";
-    const text = maxContentChars === undefined
-      ? clip(message.content, assistant ? CONTEXT_ASSISTANT_MAX_CHARS : CONTEXT_USER_MAX_CHARS)
-      : message.content.length <= maxContentChars ? message.content : `${message.content.slice(0, maxContentChars - 3)}...`;
-    return `[${ageLabel(message.created_at, now)}] ${speaker}: ${text}`;
+    const text = typeof options === "number"
+      ? message.content.length <= options ? message.content : `${message.content.slice(0, options - 3)}...`
+      : truncateContent(message.content, index === lastAssistant ? Infinity : assistant ? CONTEXT_ASSISTANT_MAX_CHARS : CONTEXT_USER_MAX_CHARS);
+    const head = `[${ageLabel(message.created_at, now)}] ${speaker}: `;
+    return { head, text, message, protected: index === lastAssistant };
   });
-  return lines.join("\n");
+  let length = lines.reduce((sum, line) => sum + line.head.length + line.text.length + 1, -1);
+  while (length > CONTEXT_MAX_CHARS && lines.length > 1) {
+    const index = lines[0]!.protected ? 1 : 0;
+    const [removed] = lines.splice(index, 1);
+    length -= removed!.head.length + removed!.text.length + 1;
+  }
+  if (length > CONTEXT_MAX_CHARS) {
+    const line = lines[0]!;
+    line.text = truncateContent(line.message.content, CONTEXT_MAX_CHARS - line.head.length);
+  }
+  return lines.map(line => line.head + line.text).join("\n");
 }
 
 /** Zeile, die /board braucht; Rohzeilen aus jedem Speicher passen */

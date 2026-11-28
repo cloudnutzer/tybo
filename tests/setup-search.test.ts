@@ -311,6 +311,8 @@ describe("Cloud: Functions ausliefern, Geheimnis setzen", () => {
       expect(d.files).toContain("supabase/functions/_shared/admin-key.ts");
       // Gemeinsamer Rahmen seit #320; cors.ts gibt es nicht mehr
       expect(d.files).toContain("supabase/functions/_shared/handler.ts");
+      expect(d.files).toContain("supabase/functions/_shared/knowledge-terms.ts");
+      expect(d.files).toContain("supabase/functions/_shared/message-search.ts");
       expect(d.files).not.toContain("supabase/functions/_shared/cors.ts");
     }
     expect(fake.deploys.find(d => d.slug === "store-telegram-message")!.files).toContain("supabase/functions/store-telegram-message/row.ts");

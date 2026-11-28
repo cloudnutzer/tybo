@@ -31,14 +31,88 @@ unterwegs **keine lokalen Sonderrechte**: kein Terminal-Schlüssel
 (Seite „Schlüssel“) sind von unterwegs nur lesbar, ändern geht nur am Rechner
 bzw. im Heimnetz.
 
+## Direktzugang auf einem Rechner mit öffentlicher Adresse
+
+„Heimnetz“ im Schritt `tybo setup webui` bedeutet `WEB_HOST=0.0.0.0`, also
+alle IPv4-Adressen des Rechners. Hat eine Schnittstelle eine öffentliche
+Adresse, kann die WebUI damit auch aus dem Internet erreichbar sein, ohne
+HTTPS und nur durch das Passwort geschützt. Der Assistent warnt und verlangt
+vor jedem Speichern eine ausdrückliche Bestätigung: im Terminal „Trotzdem?
+[j/N]“ (Enter ist Nein), im Browser ein zunächst leeres Kästchen. Auch ein
+gespeicherter Host und die Wiederaktivierung zählen; die Zustimmung bleibt
+nur für diesen Speichervorgang gültig. Bei nicht lesbaren Adressen wird
+„Heimnetz“ nicht gespeichert.
+
+`tybo pruefen` meldet diese Kombination bei eingeschalteter WebUI als Warnung
+**Direktzugang**, ebenso nicht prüfbare Adressen. Private Adressen, Loopback,
+Link-Local und Tailscale lösen sie nicht aus. Warnungen allein ergeben
+Exit-Code 0. Eine öffentliche Adresse beweist keinen offenen Zugang durch
+eine Firewall. Auch bei ausschließlich öffentlichem IPv6 wird vorsichtig
+gewarnt, obwohl `0.0.0.0` nur IPv4 bindet. tybo richtet keine Firewall ein.
+
+Für **Tailscale Serve** und **Cloudflare Tunnel mit Access** auf demselben
+Rechner genügt `WEB_HOST=127.0.0.1`: im Schritt `webui` „Nur dieser Rechner“
+wählen. Ein Tunnel oder Tailscale allein schließt einen weiterhin offenen
+Direktzugang nicht. Auch die Host-Prüfung der WebUI ersetzt keine
+Netzabschottung, denn eigene öffentliche Schnittstellenadressen sind dort
+erlaubt. Geänderte Werte gelten nach dem Neustart von tybo.
+
+## Eigener Reverse-Proxy: nicht unterstützt
+
+Ein eigener Reverse-Proxy wie nginx, Caddy oder Traefik vor der WebUI wird
+**nicht unterstützt**, auch nicht mit HTTPS und WebSocket-Weiterleitung.
+Für Zugang von unterwegs gibt es **Tailscale Serve** im eigenen Tailnet oder
+einen **Cloudflare Tunnel mit Cloudflare Access**. Beide Wege richtet
+`tybo setup zugang` ein; auf demselben Rechner genügt dafür
+`WEB_HOST=127.0.0.1`, wie im Abschnitt zum Direktzugang beschrieben.
+
+Ohne erkannten Fernzugang gelten die Prüfungen für den direkten Zugang:
+
+- **Host-Prüfung:** Der Host muss erlaubt sein und den Port der WebUI tragen
+  (Standard 3100). Eine Domain ohne Port zählt als Port 80 und führt zu
+  `421 Misdirected Request`. Die Domain in `WEB_ALLOWED_HOSTS` einzutragen
+  hebt die Port-Prüfung nicht auf.
+- **Origin-Prüfung:** Schreibende Browser-Anfragen, auch die Anmeldung, und
+  der WebSocket des Telefonhörers brauchen einen passenden `http://`-Origin.
+  Ein `https://`-Origin wird mit `403 Fremder Origin` abgelehnt, selbst wenn
+  Name und Port passen.
+- **Eigene Domain:** `WEB_PUBLIC_ORIGIN` mit einer eigenen Domain statt einer
+  Tailnet-Adresse gilt als Cloudflare, nicht als allgemeine Proxy-Freigabe.
+  Die Erkennung verlangt eine Loopback-Verbindung mit `CF-Connecting-IP`,
+  danach muss ein gültiger Cloudflare-Access-Nachweis vorliegen. Allein die
+  Domain einzutragen macht einen eigenen Proxy nicht nutzbar.
+
+**Host und Origin nicht im Proxy umschreiben, um diese Prüfungen zu umgehen.**
+Auch Weiterleitungs-Kopfzeilen nicht entfernen: Lokale Sonderrechte sind nur
+für eine Loopback-Verbindung ohne erkannte Weiterleitungs-Kopfzeilen gedacht
+(`X-Forwarded-*`, `Forwarded`, Cloudflare oder Tailscale).
+
+Das kann schon ohne eigene Umschreibregeln schiefgehen: nginx ersetzt bei
+`proxy_pass` den Host standardmäßig durch das Ziel und ergänzt selbst keine
+`X-Forwarded-*`-Kopfzeilen ([nginx-Dokumentation](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header)).
+Geht die Verbindung an `127.0.0.1:3100` und fehlen andere
+Weiterleitungs-Kopfzeilen, gelten bereits lesende Anfragen als lokal.
+Caddy lässt bei einem HTTP-Ziel den Host standardmäßig stehen
+([Caddy-Dokumentation](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#defaults));
+eine öffentliche Domain ohne WebUI-Port scheitert dann an der Host-Prüfung.
+
+Folgen der falschen Einstufung als lokal: Ein gültiger Terminal-Schlüssel
+wird auch für weitergeleitete Besucher akzeptiert, eine Demo-Anmeldung ist
+bei laufendem Demomodus möglich, und die Login-Bremse zählt alle Besucher
+dieser Weiterleitung als `127.0.0.1`. Bei erfolgreicher Anmeldung setzt die
+WebUI das Cookie ohne `Secure`, und die Sperre für Schlüsseländerungen von
+unterwegs greift nicht; `WEB_ALLOW_KEY_EDIT` bleibt dafür Voraussetzung.
+Das WebUI-Passwort wird dadurch nicht abgeschaltet. Die Warnung betrifft die
+fälschlich gewährten lokalen Sonderrechte, keinen allgemein passwortlosen
+Zugang.
+
 **Telefonhörer (WebSocket):** Der Telefonhörer spricht über einen WebSocket
 unter `/api/call` (Entscheidung 0024). Auf allen Wegen gelten dafür dieselben
 Prüfungen wie für jede Anfrage: Host, bei Cloudflare der Access-Nachweis, die
 Anmeldung und ausdrücklich der Origin. Über **Tailscale** (`tailscale serve`)
 und über **Cloudflare Tunnel** gehen WebSocket-Verbindungen ohne weitere
 Einstellung durch; tybo sendet alle 25 Sekunden ein Ping, damit der Tunnel
-die Verbindung nicht als untätig schließt. Hinter einem eigenen Proxy muss
-dieser `Upgrade: websocket` weiterreichen. Das Mikrofon gibt der Browser nur
+die Verbindung nicht als untätig schließt. Das Mikrofon gibt der Browser nur
 über HTTPS oder `localhost` frei, deshalb geht der Telefonhörer vom Handy nur
 über einen dieser Wege.
 
@@ -46,7 +120,8 @@ dieser `Upgrade: websocket` weiterreichen. Das Mikrofon gibt der Browser nur
 
 Tailscale verbindet eigene Geräte zu einem privaten Netz (Tailnet). Das Handy
 erreicht den Rechner dann unter einer festen HTTPS-Adresse mit gültigem
-Zertifikat, niemand außerhalb des Tailnets kommt an die WebUI.
+Zertifikat. Über diesen Weg kommt niemand außerhalb des Tailnets an die
+WebUI; einen zusätzlichen Direktzugang schließt `WEB_HOST=127.0.0.1`.
 
 ### Vorher selbst erledigen
 
@@ -206,10 +281,11 @@ Meldungen erscheinen höchstens einmal pro Minute.
 
 ## Weg 3: Nur auf diesem Rechner
 
-Richtet nichts ein und ändert die `.env` nicht. Die WebUI bleibt auf diesem
-Rechner und im Heimnetz erreichbar; die App auf dem Handy und
-Benachrichtigungen gehen dann nicht. Ein schon eingerichteter Zugang bleibt,
-wie er ist.
+Richtet nichts ein und ändert die `.env` nicht. Die WebUI behält ihre bisherige
+Bindung; auch ein Direktzugang über `WEB_HOST=0.0.0.0` bleibt bestehen.
+Für eine Beschränkung auf diesen Rechner im Schritt `webui` „Nur dieser
+Rechner“ wählen. Ein schon eingerichteter Zugang von unterwegs bleibt,
+wie er ist. Ohne HTTPS gehen die App auf dem Handy und Benachrichtigungen nicht.
 
 ## Einrichtungsmodus
 

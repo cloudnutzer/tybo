@@ -10,7 +10,7 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { SQL } from "bun";
-import { MEMORY_RULES, MEMORY_TAGS_SECTION } from "../src/agents/prompt-parts";
+import { factLookupSection, MEMORY_RULES, MEMORY_TAGS_SECTION } from "../src/agents/prompt-parts";
 import { KNOWLEDGE_CATEGORIES } from "../src/lib/knowledge-categories";
 import { processIntents, setMemoryAsker, type AmbiguousMatch } from "../src/lib/memory";
 import { parseMemoryIntents } from "../src/lib/memory/intents";
@@ -61,9 +61,45 @@ describe("Regeln im Prompt", () => {
     expect(parseMemoryIntents("[KNOWLEDGE: reference | Tee | Grün | Schwarz]")).toEqual([{ type: "knowledge", category: "reference", title: "Tee", content: "Grün", project: "Schwarz" }]);
     expect(MEMORY_RULES).toContain("Never use | or square brackets inside the parts");
   });
+
+  test("widerlegte Hilfewege werden sofort mit Datum und bisherigen Ergebnissen unter demselben Titel festgehalten", () => {
+    expect(MEMORY_TAGS_SECTION).toContain("Research, lookups or user-refuted help steps");
+    expect(MEMORY_RULES).toContain("When the user refutes a help step, emit a reference tag in this reply");
+    expect(MEMORY_RULES).toContain("Title: topic, device and version; reuse it for updates and the final result");
+    expect(MEMORY_RULES).toContain("Date the content; briefly keep all refuted steps and observed outcomes");
+    expect(MEMORY_RULES).toContain("Start the content with the key result");
+    expect(MEMORY_RULES).toContain("these tags become a proposal the user has to confirm");
+  });
+
+  test("das erfundene Hilfe-Beispiel ergibt genau einen vollständigen reference-Eintrag ohne Projekt", () => {
+    const example = MEMORY_RULES.match(/Example: (\[KNOWLEDGE: reference[^\n]+?\])/);
+    expect(example).not.toBeNull();
+    expect(parseMemoryIntents(example?.[1] ?? "")).toEqual([
+      {
+        type: "knowledge",
+        category: "reference",
+        title: "Atlas tablet OS 4 Wi-Fi",
+        content: "Reset absent; 2026-10-31: tried Settings > Network, no Reset option",
+      },
+    ]);
+  });
+
+  test("die gemeinsamen Regeln wachsen für #823 um höchstens 600 Zeichen", () => {
+    // Vor #823: MEMORY_TAGS_SECTION 2891 + factLookupSection() 644 Zeichen.
+    expect(MEMORY_TAGS_SECTION.length + factLookupSection().length).toBeLessThanOrEqual(3535 + 600);
+  });
 });
 
 describe("Session-Rückblick", () => {
+  test("ungelöste Hilfe bleibt ersetzbares Wissen, ohne zweiten unveränderten Eintrag", () => {
+    expect(DISTILL_PROMPT).toContain("Hilfe-Gespraeche ohne Loesung");
+    expect(DISTILL_PROMPT).toContain("welche Wege der Nutzer widerlegt hat");
+    expect(DISTILL_PROMPT).toContain("Kategorie reference");
+    expect(DISTILL_PROMPT).toContain("Geraet und Version (nur bekannte Angaben)");
+    expect(DISTILL_PROMPT).toContain("Versuche und Ergebnisse tragen ihr Datum");
+    expect(DISTILL_PROMPT).toContain("kam nichts Neues hinzu, lasse es weg");
+    expect(DISTILL_PROMPT).toContain("verwende denselben Titel");
+  });
   test("trennt Recherche von Fakten, verlangt die neue Regel und alle Beispiele sind lesbar", () => {
     expect(DISTILL_PROMPT).toContain("durch die eine spaetere Session anders handelt");
     expect(DISTILL_PROMPT).toContain("Recherche-Ergebnisse nie als REMEMBER, sondern als KNOWLEDGE");

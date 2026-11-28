@@ -26,8 +26,16 @@ interface TableShape {
 }
 
 const now = () => new Date(Date.now()).toISOString();
+let memoryId = 0;
 
 const SHAPES: Record<string, TableShape> = {
+  // Übernahme lokaler Ablagen (#575): bigserial statt UUID, zusammen mit scheduled_tasks geprüft.
+  memory: {
+    key: "id",
+    columns: ["id", "created_at", "updated_at", "type", "content", "deadline", "completed_at", "priority", "metadata", "embedding", "embedding_model", "archived_at", "revised_at"],
+    required: ["type", "content"],
+    defaults: () => ({ id: ++memoryId, created_at: now(), metadata: {} }),
+  },
   async_tasks: {
     key: "id",
     columns: [
@@ -92,6 +100,8 @@ const SHAPES: Record<string, TableShape> = {
 };
 
 export interface TaskTablesOptions {
+  /** Gezielte Fehler oder Anbieterantworten vor der Tabellennachbildung. */
+  respond?: (request: FakeRequest) => Response | undefined | Promise<Response | undefined>;
   /** Startzeilen je Tabelle; Vorgaben ergänzen fehlende Spalten */
   rows?: Partial<Record<keyof typeof SHAPES, Row[]>>;
   /** Jede Anfrage an diese Tabellen scheitert mit 500 */
@@ -107,25 +117,57 @@ const json = (body: unknown, status = 200) =>
 
 /** Zeitpunkte als Zeit, IDs (uuid) und anderes als Text */
 function compare(column: string, cell: unknown, value: string): number {
+  if (column === "id" && typeof cell === "number") return cell - Number(value);
   if (column === "id") return String(cell) < value ? -1 : String(cell) > value ? 1 : 0;
   return Date.parse(String(cell)) - Date.parse(value);
+}
+
+/** PostgREST-Gruppen: Kommas in Klammern oder Anführungen gehören zum Wert. */
+function conditions(filter: string): string[] {
+  const result: string[] = [];
+  let depth = 0;
+  let quoted = false;
+  let start = 0;
+  for (let i = 0; i < filter.length; i++) {
+    const c = filter[i];
+    if (c === '"') quoted = !quoted;
+    if (quoted) continue;
+    if (c === "(") depth++;
+    if (c === ")") depth--;
+    if (c === "," && depth === 0) { result.push(filter.slice(start, i)); start = i + 1; }
+  }
+  result.push(filter.slice(start));
+  return result;
 }
 
 function matches(row: Row, params: URLSearchParams): boolean {
   for (const [column, filter] of params) {
     if (["select", "order", "limit", "offset", "on_conflict", "columns"].includes(column)) continue;
+    if (column === "or" || column === "and") {
+      const alternatives = conditions(filter.slice(1, -1));
+      const matchesPart = (part: string) => {
+        const group = /^(and|or)\(/.exec(part);
+        if (group) return matches(row, new URLSearchParams([[group[1], part.slice(group[1].length)]]));
+        const dot = part.indexOf(".");
+        return matches(row, new URLSearchParams([[part.slice(0, dot), part.slice(dot + 1)]]));
+      };
+      if (!(column === "or" ? alternatives.some(matchesPart) : alternatives.every(matchesPart))) return false;
+      continue;
+    }
     const dot = filter.indexOf(".");
     const op = filter.slice(0, dot);
     const value = filter.slice(dot + 1);
     const cell = row[column];
     if (op === "eq" && String(cell) !== value) return false;
+    if (op === "neq" && (cell === null || cell === undefined || String(cell) === value.replace(/^"|"$/g, ""))) return false;
+    if (op === "like" && !(typeof cell === "string" && value.endsWith("*") && cell.startsWith(value.slice(0, -1)))) return false;
     if (op === "lt" && !(compare(column, cell, value) < 0)) return false;
     if (op === "gt" && !(compare(column, cell, value) > 0)) return false;
     if (op === "lte" && !(compare(column, cell, value) <= 0)) return false;
     if (op === "gte" && !(compare(column, cell, value) >= 0)) return false;
     if (op === "is" && !(value === "null" ? cell === null || cell === undefined : String(cell) === value)) return false;
     if (op === "not" && value === "is.null" && (cell === null || cell === undefined)) return false;
-    if (op === "in" && !value.replace(/^\(|\)$/g, "").split(",").map(v => v.replace(/^"|"$/g, "")).includes(String(cell))) return false;
+    if (op === "in" && !conditions(value.replace(/^\(|\)$/g, "")).map(v => v.replace(/^"|"$/g, "")).includes(String(cell))) return false;
   }
   return true;
 }
@@ -139,7 +181,8 @@ function ordered(rows: Row[], order: string | null): Row[] {
   });
   return [...rows].sort((a, b) => {
     for (const { column, sign } of keys) {
-      const diff = String(a[column]).localeCompare(String(b[column]));
+      const diff = typeof a[column] === "number" && typeof b[column] === "number"
+        ? Number(a[column]) - Number(b[column]) : String(a[column]).localeCompare(String(b[column]));
       if (diff) return sign * diff;
     }
     return 0;
@@ -226,7 +269,9 @@ export function useTaskTables(options: TaskTablesOptions = {}) {
   }
 
   const fake = useFakeSupabase({
-    respond(request) {
+    async respond(request) {
+      const override = await options.respond?.(request);
+      if (override) return override;
       if (request.url.origin !== FAKE_SUPABASE_URL) return undefined;
       const name = request.url.pathname.replace(/^\/rest\/v1\//, "");
       if (!(name in SHAPES)) return undefined;

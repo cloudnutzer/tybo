@@ -30,6 +30,27 @@ Shell-Startdatei. Scheitert später etwas, bleibt das so. Nach der Abhilfe
 denselben Befehl einfach noch einmal ausführen, er findet das vorhandene Bun
 und macht dort weiter. Anleitung: [einrichtung.md](einrichtung.md#schnellweg-ein-befehl).
 
+#### macOS: Entwicklerwerkzeuge fehlen oder Git startet nicht
+
+**Meldung:** `tybo: Git fehlt. Es öffnet sich gleich ein Fenster von macOS: auf Installieren klicken, warten, dann diesen Befehl erneut ausführen. Öffnet sich kein Fenster: xcode-select --install`
+
+**Abhilfe:** Auf einem frischen Mac ist `git` zunächst nur ein Platzhalter.
+Der Installer ruft `git --version` auf; ohne Entwicklerwerkzeuge kann macOS
+dabei ein Installationsfenster öffnen. Dort auf „Installieren“ klicken,
+warten und den Installer erneut ausführen. Erscheint kein Fenster, etwa
+über SSH, `xcode-select --install` ausführen. Bei beschädigten oder noch
+nicht freigeschalteten Werkzeugen zuerst die Meldung von `git --version`
+beheben; ein vorhandener Pfad aus `xcode-select -p` reicht nicht.
+
+Fehlt `git` ganz im Suchpfad, erscheint stattdessen:
+
+**Meldung:** `tybo: Git fehlt. Installieren mit: xcode-select --install, danach diesen Befehl erneut ausführen.`
+
+**Danach:** `git --version` zeigt eine Version ohne Fehler. Bis dahin lädt
+der Installer weder Bun noch tybo und legt keinen Zielordner an. Auch ein
+Update bricht vor der Prüfung des vorhandenen Klons ab und verändert ihn
+nicht.
+
 #### `tybo: command not found` nach der Installation
 
 **Symptom:** `tybo: command not found` (bash) bzw. `zsh: command not found: tybo`.
@@ -59,22 +80,75 @@ Bis dahin geht im Projektordner `bun run setup` statt `tybo setup`.
 
 **Danach:** `tybo help` zeigt die Unterbefehle.
 
+#### Ohne lauffähige Claude CLI hält der Installer vor dem Assistenten an
+
+**Meldung:** `tybo: tybo ist installiert. Die Einrichtung wurde noch nicht gestartet.`
+
+**Meldung:** `tybo: Erst die Claude CLI installieren und anmelden: …, danach ~/.local/bin/claude starten.`
+
+**Meldung:** `tybo: Danach: cd … && tybo setup`
+
+**Abhilfe:** Bei einer neuen Installation mit Terminal prüft der Installer vor
+dem Assistenten und vor der Browser-Frage `claude --version` im PATH, sonst
+`~/.local/bin/claude`. Ohne erfolgreiche Versionsausgabe hält er an, auch wenn
+eine vorhandene CLI scheitert oder hängt. Die Installation ist abgeschlossen
+(Exit-Code 0). Die Anleitung steht nach den Hinweisen zu Bun und Node.js;
+der Fortsetzungsbefehl ist die letzte Zeile.
+
+Für Claude Code `curl -fsSL https://claude.ai/install.sh | bash` ausführen,
+danach `~/.local/bin/claude` starten und mit `/login` anmelden. Die letzte
+Zeile der Installer-Ausgabe kopieren und ausführen, im Standardordner ist das
+`cd ~/tybo && tybo setup`. Der Installer prüft nur die Version; die Anmeldung
+prüft `tybo setup voraussetzungen` im Terminal.
+
+**Anderer Motor:** Die Rückfrage
+`Einrichtung trotzdem mit einem anderen Motor starten? [j/N]` ausdrücklich
+mit `j` bestätigen (Standard Nein, auch bei leerer Eingabe oder Dateiende).
+`--yes` bestätigt nur Bun und beantwortet diese Frage nicht. Alternativ mit
+`--no-setup` installieren und später `tybo setup` starten. Im Schritt
+„Modelle und Fallback“ einen anderen Motor wählen, etwa Codex. Der Installer
+installiert Claude weiterhin nicht. Updates, `--no-setup` und Läufe ohne
+Terminal starten keinen Assistenten und bekommen diese Rückfrage nicht.
+
 #### Claude CLI liegt in ~/.local/bin, ist aber nicht im PATH
 
-**Meldung:** `Claude CLI liegt in ~/.local/bin, das ist noch nicht im PATH: neue Sitzung öffnen.`
+**Meldung:** `Claude CLI liegt in ~/.local/bin, das ist noch nicht im PATH.`
 (vom Installer oder von `tybo setup voraussetzungen`)
 
 **Abhilfe:** Der Claude-Installer (`curl -fsSL https://claude.ai/install.sh | bash`)
-legt `claude` in `~/.local/bin` ab. Debian, Raspberry Pi OS und andere
-Linux-Systeme nehmen diesen Ordner erst bei der nächsten Anmeldung in den
-`PATH`. Nichts neu installieren, sondern eine neue Sitzung öffnen. Bleibt es
-dabei (etwa unter macOS mit zsh), die angezeigte Zeile
-`export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc` bzw. `~/.bashrc`
-eintragen. Steht `CLAUDE_PATH` in der `.env`, prüft `tybo setup` nur diesen
-Pfad.
+legt `claude` in `~/.local/bin` ab. `tybo setup voraussetzungen` bietet bei
+einer lauffähigen Datei an: „Claude liegt in ~/.local/bin. Diesen Pfad
+verwenden? [J/n]“. Mit **J** oder Enter übernimmt tybo den absoluten Pfad in
+`CLAUDE_PATH`; im Einrichtungsassistenten im Browser auf **Pfad verwenden**
+klicken. Ohne Zustimmung bleibt der Schritt offen. Steht `CLAUDE_PATH`
+bereits in der `.env`, wird nur dieser geprüft und nichts überschrieben.
+Eine defekte Datei wird nicht angeboten. Bei einem anderen Motor als Claude
+Code entfällt das Angebot, weil Claude dann keine Pflicht ist.
 
-**Danach:** `claude --version` antwortet mit einer Versionsnummer, und
-`tybo setup voraussetzungen` meldet die Claude CLI als vorhanden.
+Für den kurzen Befehl `claude` im Terminal ist der Suchpfad weiterhin nötig.
+Unter Linux zuerst eine neue Sitzung öffnen: Debian und Raspberry Pi OS
+nehmen den Ordner häufig erst bei der nächsten Anmeldung auf. Hilft das nicht,
+die passende Zeile ins Terminal kopieren und ausführen:
+
+zsh (etwa auf macOS):
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
+```
+bash unter Linux oder WSL:
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
+```
+bash unter macOS:
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bash_profile && source ~/.bash_profile
+```
+
+**Danach:** Die Pfadübernahme genügt für tybo. Zur Anmeldung ohne Änderung
+am Suchpfad `~/.local/bin/claude` starten und darin `/login` eingeben. Die
+Browser-Einrichtung prüft die Anmeldung nicht. Nach Ausführen der Shell-Zeile
+geht auch `claude --version`. Ein schon laufender Bot nutzt `CLAUDE_PATH`
+erst beim nächsten Start; die Übernahme löst keinen Neustart aus. Der
+Installer ändert selbst keine Shell-Startdateien.
 
 #### Lokale Änderungen, nichts geändert
 
@@ -83,8 +157,9 @@ Pfad.
 **Abhilfe:** Beim Aktualisieren sind im Zielordner Dateien geändert, die Git
 verwaltet. Der Installer überschreibt sie nicht. `git status` zeigt, welche
 es sind. Sichern oder mit `git restore <datei>` verwerfen, dann den Befehl
-erneut ausführen. `.env` und `config/profile.md` verwaltet Git nicht, sie
-lösen die Meldung nie aus.
+erneut ausführen. `.env`, `config/profile.md` und nach dem einmaligen Umstieg
+auch `config/mcp-servers.json` verwaltet Git nicht; sie lösen die Meldung
+dann nicht aus.
 
 Zwei verwandte Meldungen, gleiche Abhilfe nach einem Blick auf `git status`
 und `git log`:
@@ -94,6 +169,33 @@ und `git log`:
 **Meldung:** `tybo: … steht auf Branch …, nicht auf …, nichts geändert.`
 
 **Danach:** Der Befehl läuft durch und meldet den neuen Stand.
+
+#### Eigene MCP-Datei beim Update
+
+**Meldung:** `tybo: config/mcp-servers.json enthält eigene Einträge. Sie bleibt erhalten und gehört ab jetzt dir.`
+
+Kein Fehler. Früher war die MCP-Datei versioniert. Der Installer erhält eine
+eigene Fassung bytegleich und aktualisiert trotzdem, sowohl beim normalen
+Update als auch bei neu aufgebauter Historie. Der neue Stand muss die Datei
+aus Git entfernen und ignorieren. Die Meldung kommt nur bei diesem Umstieg,
+beim nächsten Update nicht mehr. Eine unveränderte mitgelieferte Datei entfällt;
+an ihre Stelle tritt der inhaltsgleiche eingebaute Standard.
+
+Die Ausnahme gilt nur, wenn diese gewöhnliche Datei die einzige getrackte
+Änderung ist und noch nicht mit `git add` vorgemerkt wurde. Weitere Änderungen,
+vorgemerkte Fassungen, Löschungen und symbolische Links bleiben Abbruchgründe.
+Solche Änderungen erst gesondert sichern und bereinigen. Scheitern die
+Vorprüfungen, bleibt die Datei unangetastet. Scheitert das Auspacken, legt
+der Installer die Nutzerfassung zurück. Falls das Zurückkopieren selbst
+scheitert, nennt er den Pfad der erhaltenen Sicherung.
+
+Wer mit `git pull --ff-only` aktualisiert, bekommt bei einer geänderten alten
+Datei weiterhin den Git-Fehler. Die Datei zuerst außerhalb des Projektordners
+wegkopieren, dann `git restore -- config/mcp-servers.json`, den Pull ausführen
+und die Datei zurückkopieren. Das gilt für eine ungestagte Änderung; vorgemerkte
+Fassungen vorher gesondert sichern und bereinigen. Bei neu aufgebauter Historie
+den Installer nutzen. Eigene Einträge und das Abschalten des Standards:
+[MCP-Server](erweiterungen.md#mcp-server).
 
 #### Historie neu aufgebaut
 
@@ -105,8 +207,9 @@ dem neuen Stand keinen gemeinsamen Vorfahren mehr, ein einfaches Vorspulen
 
 **Meldung:** `tybo: die Historie von tybo wurde neu aufgebaut. Setze … auf den neuen Stand; .env, config/, data/, logs/ und models/ bleiben.`
 
-Kein Fehler. Der Klon hatte weder lokale Änderungen noch eigene Commits, der
-Installer stellt ihn auf den neuen Stand. Dateien, die Git nicht verwaltet
+Kein Fehler. Der Klon hatte keine eigenen Commits und keine lokalen Änderungen
+außer gegebenenfalls der oben beschriebenen MCP-Datei. Der Installer stellt
+ihn auf den neuen Stand. Dateien, die Git nicht verwaltet
 (`.env`, eigene Dateien in `config/`, `data/`, `logs/`, `models/`), bleiben
 unverändert. Danach wie bei jedem Update einmal neu starten; den Befehl nennt
 der Installer am Ende.
@@ -154,12 +257,32 @@ Installation.
 
 **Meldung:** `tybo: tybo ist installiert. Weiter mit: cd … && tybo setup`
 
+**Meldung:** `tybo: Oder im Browser: cd … && tybo setup --web`
+
 **Abhilfe:** Ohne Terminal für Rückfragen (`ssh` ohne `-t`, ein Skript, eine
 CI) installiert der Installer, startet den Assistenten aber nicht. Die
-Einrichtung danach in einem normalen Terminal mit dem Befehl aus der Meldung
-starten. Dasselbe gilt, wenn der Assistent abgebrochen wurde:
+Einrichtung danach in einem normalen Terminal mit einem der beiden Befehle
+aus der Meldung starten: `tybo setup` für das Terminal oder `tybo setup --web`
+für den Browser. Mit `--no-setup` erscheinen dieselben Hinweise. `--yes`
+bestätigt nur die Installation bzw. Aktualisierung von Bun, nicht die
+Browser-Auswahl.
+
+Mit Terminal fragt der Installer auf einem lokalen Mac oder unter Linux
+mit grafischer Sitzung: `Einrichtung im Browser öffnen? [J/n]`. Adresse
+und Einmal-Code stehen danach im Terminal; öffne die Adresse selbst im
+Browser. Per SSH und unter Linux ohne grafische Sitzung startet direkt
+die Einrichtung im Terminal. Der Browser-Weg über SSH braucht einen
+[SSH-Tunnel](einrichtung.md#der-weg-im-browser).
+
+Scheitert die Einrichtung oder wird sie abgebrochen, steht dort:
 
 **Meldung:** `tybo: Einrichtung nicht abgeschlossen. Später weiter mit: cd … && tybo setup`
+
+Das gilt auch, wenn der Browser-Assistent wegen eines laufenden Bots oder
+eines belegten Ports 3100 nicht starten kann. Die Hinweise zu Bun und Claude
+folgen trotzdem. Mit dem Terminal-Befehl aus der Meldung später fortsetzen.
+Bei Strg+C kann die Shell auch den Installer beenden; dann können diese
+abschließenden Hinweise fehlen.
 
 Fehlt zusätzlich Bun, kann der Installer ohne Terminal nicht nachfragen:
 
@@ -179,14 +302,23 @@ Linux-Systemen oft fehlt. Nachinstallieren, etwa `sudo apt install unzip`
 (Debian, Ubuntu) oder `sudo dnf install unzip` (Fedora), dann den Befehl
 erneut ausführen.
 
+#### Klonen fehlgeschlagen: Netz oder Git
+
+**Meldung:** `tybo: git clone ist fehlgeschlagen. Internetverbindung und Git prüfen (git --version), dann erneut versuchen.`
+
+**Abhilfe:** Sowohl eine gestörte Internetverbindung als auch ein nicht
+lauffähiges Git können das Klonen verhindern. Zuerst `git --version`
+ausführen. Scheitert das auf macOS, die
+[Entwicklerwerkzeuge prüfen](#macos-entwicklerwerkzeuge-fehlen-oder-git-startet-nicht).
+Funktioniert Git, die Internetverbindung und gegebenenfalls den Proxy wie
+im nächsten Abschnitt prüfen. Anschließend den Installer erneut ausführen.
+
 #### Firmen-Proxy oder gesperrter Download
 
 **Symptom:** `curl` meldet einen Fehler, bevor der Installer etwas ausgibt,
-oder eine dieser Meldungen erscheint:
+oder diese Meldung erscheint:
 
 **Meldung:** `tybo: Bun-Installer ließ sich nicht laden (…). Internetverbindung prüfen und erneut versuchen.`
-
-**Meldung:** `tybo: git clone ist fehlgeschlagen. Internetverbindung prüfen und erneut versuchen.`
 
 **Abhilfe:** Der Installer umgeht keinen Proxy. Braucht dein Netz einen, die
 Adresse bei der IT erfragen und vorher setzen, `curl` und `git` lesen sie
@@ -329,6 +461,15 @@ der Bot startet normal.
 **Symptom:** Eine Nachricht in Telegram oder im Browser bleibt ohne Antwort,
 auch ohne „tippt…“.
 
+**Mac neu gestartet, niemand angemeldet:** Der Mac zeigt nach einem Neustart
+den Anmelde- oder Entsperrbildschirm. Der Dienst gehört zu deinem Benutzerkonto
+und läuft erst nach dessen Anmeldung. Melde dich am Bildschirm des Macs oder
+per erreichbarer Bildschirmfreigabe in dem Konto an, unter dem tybo eingerichtet
+ist. Mit FileVault zuerst den Mac entsperren. Danach startet launchd den Bot.
+Automatische Anmeldung ist mit FileVault nicht verfügbar und ohne FileVault
+eine Abwägung beim Schutz deiner Daten, siehe
+[Autostart auf dem Mac](einrichtung.md#autostart-auf-dem-mac).
+
 **Zuerst:** im Terminal, im Ordner von tybo,
 
 ```bash
@@ -357,6 +498,9 @@ Bleibt danach etwas unklar, **der Reihe nach von Hand:**
 
 1. **Läuft der Dienst?**
 
+   Unter macOS diese Prüfung nach der Anmeldung im Terminal am Bildschirm
+   oder per Bildschirmfreigabe ausführen.
+
    ```bash
    launchctl list | grep ai.tybo.telegram-relay     # macOS
    systemctl --user status tybo-telegram-relay      # Linux mit systemd
@@ -367,7 +511,7 @@ Bleibt danach etwas unklar, **der Reihe nach von Hand:**
    statt der Zahl vorn heißt: eingerichtet, läuft aber nicht, auch wenn die
    Zahl in der Mitte 0 ist (`tybo pruefen` meldet das als Fehler, siehe
    [Bot-Dienst startet nicht (macOS)](#bot-dienst-startet-nicht-macos)).
-   Fehlt die Zeile ganz, ist der Dienst nicht eingerichtet; dann
+   Fehlt die Zeile auch nach dieser Anmeldung, ist der Dienst nicht geladen; dann
    `tybo setup autostart`.
 
 2. **Was steht im Log?**
@@ -380,7 +524,8 @@ Bleibt danach etwas unklar, **der Reihe nach von Hand:**
    Gesucht sind fehlende Werte, Verbindungsfehler und Abstürze. Kommt die
    Antwort von einem Ersatzmodell oder gar nicht, scheitert meist die Claude
    CLI selbst (Anmeldung, Abo-Limit, `PATH`); siehe
-   [Lange Läufe und Zeitlimit](#lange-läufe-und-zeitlimit).
+   [Claude Code antwortet nicht](#claude-code-antwortet-nicht).
+   Im Reiter „Status“ der Einstellungen kannst du Installation und Anmeldung prüfen.
 
 3. **Gilt der Bot-Token noch, stimmt die Nutzer-ID?** `tybo setup telegram`
    prüft den Token bei Telegram und schickt eine Testnachricht. Nachrichten
@@ -552,7 +697,126 @@ Antwort.
 
 ---
 
+## WebUI: Handy verloren oder alle Geräte abmelden
+
+**Symptom:** Ein altes oder verlorenes Gerät soll keinen Zugang mehr zur
+WebUI haben. Ein Passwortwechsel allein hat den noch laufenden Bot bisher
+nicht erreicht.
+
+**Handy verloren oder Zugang in fremden Händen:** Der
+[Gesamtablauf in der Handy-Anleitung](handy-app.md#handy-verloren-oder-zugang-in-fremden-händen)
+ordnet WebUI-Abmeldung, Push-Abos, Tailscale oder Cloudflare Access,
+Telegram-Sitzung und bei möglichem Fremdzugriff das Anhalten und den
+Schlüsseltausch. Die folgenden Hinweise betreffen nur WebUI-Sitzungen.
+
+**Abhilfe:** In der WebUI **Einstellungen → Status → Angemeldete Geräte →
+Alle Geräte abmelden** öffnen und bestätigen. Unter **Dieses Gerät** bleibt
+**Angemeldet bleiben** vorausgewählt; **Auch dieses Gerät abmelden** beendet
+zusätzlich die eigene Sitzung. Alternativ auf dem Rechner mit tybo:
+
+```bash
+tybo web abmelden
+```
+
+Das beendet alle Browser-Sitzungen, auch bei laufendem Bot. Der lokale
+Terminal-Zugang bleibt gültig. Meldet der Befehl einen Fehler, ist die
+Abmeldung nicht bestätigt: Er verändert bei laufendem Bot die Sitzungsdatei
+nicht direkt. Den gemeldeten Fehler beheben und erneut versuchen. Ist der
+Bot angehalten, leert der Befehl die Datei selbst.
+
+**Passwortwechsel:** `WEB_PASSWORD` in der `.env` ändern. Erst beim nächsten
+Start der WebUI werden das neue Passwort und der Widerruf alter Sitzungen
+wirksam. Für eine sofortige Abmeldung den Knopf oder Befehl nehmen. Beim
+ersten Update von einer Fassung ohne Passwort-Fingerabdruck bleiben alte
+Sitzungen einmal erhalten, auch wenn gleichzeitig das Passwort geändert
+wurde. Dann ausdrücklich alle Geräte abmelden. Nach einem Rückfall auf
+eine ältere Fassung kann derselbe Übergang erneut nötig sein.
+
+**Benachrichtigungen:** Ein verlorenes Gerät zusätzlich unter
+**Einstellungen → Benachrichtigungen → Andere Geräte** entfernen. Die
+Push-Abos sind unabhängig von der WebUI-Anmeldung und enden durch die
+Abmeldung nicht.
+
+**Notweg für ältere Fassungen ohne Knopf und Befehl:** Den Bot mit dem
+zur Installation gehörenden Dienstmanager vollständig anhalten (bei einem
+Start von Hand im Terminal mit Strg+C). Erst danach im Installationsordner
+die Datei `data/web-sessions.json` löschen und den Bot wieder starten.
+Die Datei bei laufendem Bot zu löschen reicht nicht: Er hält Sitzungen im
+Speicher und kann sie wieder in die Datei schreiben.
+
+**Danach:** Abgemeldete Browser zeigen die Anmeldeseite, ihre offenen
+Verbindungen und Telefonhörer-Gespräche sind beendet. Nur die ausdrücklich
+behaltene eigene Sitzung bleibt angemeldet. Einzelheiten und der sichere
+Aufruf für die Entwicklungsumgebung stehen unter
+[Passwort ändern und Geräte abmelden](webui/README.md#passwort-ändern-und-geräte-abmelden).
+
+---
+
 ## Antworten und Zeitlimits
+
+### Claude Code antwortet nicht
+
+**Symptom:** tybo meldet einen Ausfall von Claude Code. Danach antwortet ein
+Ersatzmotor oder Ersatzmodell, oder es kommt nur die feste Meldung, dass der
+Hauptmotor ausgefallen ist und auch die Ersatzmodelle nicht geantwortet haben.
+
+**Zuerst prüfen:** In der WebUI die Einstellungen öffnen und den Reiter
+„Status“ wählen, im Gespräch `/motor` senden oder im Terminal `tybo pruefen`
+ausführen. „Status“ und `tybo pruefen` prüfen Installation und Anmeldung;
+ein erreichtes Nutzungslimit belegen sie nicht. Dafür zählt der gescheiterte
+Lauf: tybo nennt den erkannten Grund im Gespräch.
+
+- **Nicht angemeldet:** Im Terminal auf dem Rechner, auf dem tybo läuft,
+  als derselbe Benutzer `claude` starten, bei übernommener lokaler Datei ohne
+  PATH-Eintrag `~/.local/bin/claude`. In Claude Code `/login` eingeben
+  und die Anmeldung abschließen. `/login` gehört in Claude Code, nicht in
+  den Chat mit tybo. Danach die Nachricht an tybo erneut senden.
+- **Eigener API-Schlüssel fehlt:** Bei `CLAUDE_AUTH=apiKey` ohne
+  `ANTHROPIC_API_KEY` startet kein Claude-Prozess. Die Meldung nennt genau
+  diese Einstellung: den Schlüssel in der `.env` eintragen oder bewusst auf
+  `CLAUDE_AUTH=subscription` wechseln, anschließend tybo neu starten.
+  `/login` allein behebt den fehlenden Schlüssel nicht. Für den Betrieb
+  ohne Bildschirm siehe [Claude Code auf dem Server](#claude-code-antwortet-auf-dem-server-nicht).
+- **Nutzungslimit erreicht:** Die Fehlerarten `usage_limit` und `quota`
+  bezeichnen ein erkanntes Limit beziehungsweise erschöpftes Kontingent.
+  Ist die Rücksetzzeit bekannt, steht sie in der Gesprächsmeldung. Bis zur
+  Rücksetzung warten oder mit `tybo setup modelle` ein Ersatzmodell oder
+  Ersatzstufen einrichten. Ohne bekannte Zeit verspricht tybo keine Dauer.
+  Eine vorübergehende Überlast oder Drosselung ist kein Nachweis eines
+  ausgeschöpften Abos.
+- **Nicht gefunden:** Installation und Suchpfad des Dienstes prüfen.
+  Die Schritte stehen unter
+  [Claude Code ist nicht installiert oder nicht im Suchpfad](#claude-code-ist-nicht-installiert-oder-nicht-im-suchpfad).
+
+Ohne Ersatzstufen kommt der Ursachenhinweis einmal je Gespräch und Motor,
+bis ein Claude-Lauf wieder gelingt. Ein Wechsel des Fehlergrunds allein
+löst keinen neuen Hinweis aus; nach einem Neustart beginnt der Merker neu.
+Mit Ersatzstufen übernimmt die nächste freie Stufe im selben Turn. Die
+erkannte Ursache steht dann im vorhandenen Wechselhinweis vor der Antwort,
+ohne zusätzliche Ursachenmeldung.
+
+**Im Log nachsehen:** Je fehlgeschlagenem Claude-Aufruf im Chat steht eine
+Zeile mit dem Anfang `[ClaudeFailure]` in `logs/telegram-relay.error.log`,
+unter PM2 in `logs/telegram-relay.log`. Sie bleibt auch dann erhalten, wenn
+ein Ersatzmotor anschließend erfolgreich antwortet. Beispiele:
+
+```text
+[ClaudeFailure] errorKind=auth textLength=35 message="Invalid API key · Please run /login"
+[ClaudeFailure] errorKind=usage_limit textLength=28 message="You've hit your weekly limit"
+[ClaudeFailure] errorKind=quota textLength=28 message="You're out of usage credits"
+```
+
+`errorKind` nennt die erkannte Fehlerart, bei unklarer Ursache `unknown`;
+`textLength` ist die Länge der CLI-Ausgabe. `message` enthält nur einen
+bekannten Diagnoseanfang, nach Maskierung auf höchstens 120 Zeichen gekürzt.
+Angehängte Texte werden nicht übernommen. Werte aus der `.env` und geheim
+benannten Umgebungsvariablen werden maskiert. Ist die Geheimnisquelle nicht
+lesbar oder der Text nicht als Diagnose erkennbar, fehlt `message` ganz.
+Das gilt auch für Fehler mit Modelltext statt einer CLI-Diagnose.
+
+**Danach:** Die nächste erfolgreiche Antwort kommt wieder von Claude Code.
+Eine vorhandene Session bleibt ohne Motorwechsel erhalten. Für echte
+Zeitüberschreitungen gilt weiterhin [Lange Läufe und Zeitlimit](#lange-läufe-und-zeitlimit).
 
 ### Lange Läufe und Zeitlimit
 
@@ -622,19 +886,10 @@ Bericht lösen nichts aus.
   Hintergrund-Job ([hintergrund-jobs.md](hintergrund-jobs.md)).
 
 **Wenn gar keine Antwort kommt oder nur die eines Ersatzmodells:** Dann ist
-meist nicht das Zeitlimit schuld, sondern die Claude CLI scheitert. Solche
-Fehler (Anmeldung abgelaufen, Limit erreicht, CLI fehlt) laufen weiter über
-die Ersatzmodelle. Im Terminal prüfen:
-
-```bash
-claude --version                          # antwortet die CLI?
-claude -p "Hallo" --output-format text
-```
-
-Meldet das einen Anmeldefehler, `claude` aufrufen und neu anmelden. Stehen in
-`logs/telegram-relay.error.log` Zeilen mit `429`, `rate_limit_error` oder
-`overloaded_error`, ist das Limit bei Anthropic erreicht: einige Minuten
-warten oder Ersatzmodelle einrichten (`tybo setup modelle`).
+die CLI möglicherweise an Anmeldung, Nutzungslimit oder Suchpfad gescheitert.
+Prüfe Installation und Anmeldung im Reiter „Status“. Die Ursachenmeldungen,
+die Logzeilen mit `[ClaudeFailure]` und die nächsten Schritte stehen unter
+[Claude Code antwortet nicht](#claude-code-antwortet-nicht).
 
 **Danach:** Die nächste Antwort kommt von Claude, ohne Hinweis auf ein
 Ersatzmodell, und ohne Zeitlimit-Bericht.
@@ -841,6 +1096,18 @@ tybo pruefen
 
 **Häufige Ursachen und Abhilfe:**
 
+- **Projekt pausiert (Supabase in der Cloud).** Im
+  [Dashboard von Supabase](https://supabase.com/dashboard) die Organisation
+  und das Projekt öffnen. Ist es pausiert, „Restore project“ bzw.
+  „Resume project“ wählen und warten, bis es wieder bereit ist. Danach
+  `tybo pruefen` erneut ausführen. tybo setzt das Projekt nicht selbst fort.
+  HTTP `540` bedeutet laut [Supabase](https://supabase.com/kb/troubleshooting/http-status-codes#540-project-paused)
+  „Projekt pausiert“. Bei anderen 5xx-Antworten oder einer
+  Zeitüberschreitung ist eine Pause nur eine mögliche Ursache; auch eine
+  Störung oder Überlastung bei Supabase kommt infrage. Ist das Projekt
+  aktiv, die [Statusseite von Supabase](https://status.supabase.com) prüfen
+  und später erneut versuchen. Für Supabase auf diesem Rechner oder einem
+  eigenen Server gibt es diesen Dashboard-Schritt nicht.
 - `SUPABASE_URL` ohne `https://`. `http://` nimmt tybo nur für Supabase auf
   diesem Rechner an (`127.0.0.1` oder `localhost`).
 - In der `.env` steht noch ein Platzhalter aus `.env.example`.
@@ -850,9 +1117,12 @@ tybo pruefen
   vorbei.
 - Tabellen fehlen (`messages`, `memory`, `logs`, `call_transcripts` und
   weitere). Der Cloud-Weg von `tybo setup datenbank` legt das Schema an. Von
-  Hand: im Dashboard **SQL Editor** den Inhalt von `db/schema.sql` ausführen,
-  aber nur bei einer neuen, leeren Datenbank; bei fehlenden Rechten siehe den
-  nächsten Abschnitt.
+  Hand: im Dashboard **SQL Editor** alle Dateien aus der
+  [SQL-Liste](einrichtung.md#sql-dateien-in-reihenfolge) in der angegebenen
+  Reihenfolge ausführen, einschließlich der Migrationen. Bei einer bestehenden
+  Datenbank ab der ersten fehlenden Datei alle späteren ausführen. Das
+  Grundschema allein genügt nicht. Zum Schluss das Schema wie dort beschrieben
+  neu laden; bei fehlenden Rechten siehe „Supabase meldet permission denied“.
 - Netz: Erreicht der Rechner Supabase überhaupt?
 
   ```bash
@@ -860,12 +1130,31 @@ tybo pruefen
   curl -s -o /dev/null -w "%{http_code}\n" "$SUPABASE_URL/rest/v1/" -H "apikey: $SUPABASE_SERVICE_ROLE_KEY"
   ```
 
-  Jede dreistellige Zahl außer `000` heißt: Supabase ist erreichbar, der
-  Fehler liegt bei Schlüssel oder Schema. `000` heißt keine Verbindung: Netz,
-  Proxy oder die Statusseite von Supabase prüfen.
+  `401`, `403` und `404` zeigen: Die HTTP-Schnittstelle antwortet; Schlüssel,
+  Rechte oder den angefragten Pfad prüfen. Dieser Befehl fragt `/rest/v1/`
+  ab, nicht die Tabelle `messages`; ein `404` belegt hier keine fehlende
+  Tabelle. `540` heißt bei Supabase in der Cloud „Projekt pausiert“, andere
+  `5xx` können auf eine Pause, eine Störung oder Überlastung bei Supabase
+  hinweisen. `000` heißt, dass keine HTTP-Antwort ankam: Netz, DNS, Proxy und
+  Adresse prüfen. Eine Zeitüberschreitung allein beweist keine falsche
+  Adresse. Bei einem eigenen Server dessen Erreichbarkeit und Auslastung
+  prüfen.
 
-**Danach:** Der Verbindungstest in `tybo setup datenbank` meldet Lesen und
-Schreiben, und eine neue Nachricht steht im Verlauf.
+In `tybo pruefen` wird eine fertig eingetragene Cloud-Datenbank oder eine
+selbst eingetragene Datenbank bei einem Verbindungsfehler zur Warnung unter
+„Einrichtung / Datenbank“. Sie verweist auf „Datenbank / Verbindung“, wo
+der Fehler und die Abhilfe stehen. Die gespeicherte Einrichtung bleibt
+erhalten.
+
+**Danach:** `tybo pruefen` zeigt die Verbindung wieder als bestanden. Der
+Verbindungstest in `tybo setup datenbank` meldet Lesen und
+Schreiben, und eine neue Nachricht steht im Verlauf. Bei „Zugangsdaten selbst
+eintragen“ prüft er vor jedem Schreiben das Schema und scheitert bei
+fehlenden Migrationen mit dem ersten Dateinamen. Erst danach testet er das
+Anlegen und Löschen einer Gedächtniszeile und einer Nachricht mit
+Gesprächsschlüssel. Scheitert das Aufräumen, nennt die Meldung die Testzeile
+in `messages` oder den Rest in `embedding_reindex_queue`; diese im
+Tabelleneditor anhand der genannten Kennung entfernen und erneut testen.
 
 ### Nach einem Update: „Der Datenbank fehlen … Migrationen“
 
@@ -887,9 +1176,21 @@ je Datei ein Merkmal über die REST-Schnittstelle
   spielt der Befehl die fehlenden Dateien ein und ändert sonst nichts.
   Scheitert eine Datei, endet er mit Exit 1 und nennt sie; die Meldung von
   Postgres zeigt der SQL-Editor in Studio (`tybo datenbank start --studio`).
-- Eigene Zugangsdaten: die genannten Dateien der Reihe nach im SQL-Editor
-  ausführen. `db/schema.sql` dafür nicht neu einspielen, das setzt Policies
-  und Suchfunktionen zurück.
+- Eigene Zugangsdaten: ab der ersten fehlenden Datei **alle späteren
+  Dateien**, auch bereits eingespielte, im SQL-Editor ausführen. Maßgeblich
+  ist die [vollständige SQL-Liste](einrichtung.md#sql-dateien-in-reihenfolge),
+  nicht nur die Auswahl in der Meldung. Eine ältere Datei allein kann neuere
+  Funktionen zurücksetzen. `db/schema.sql` allein nie auf eine bestehende
+  Datenbank anwenden; die ganze Folge in Reihenfolge ist wiederholbar.
+  Danach `notify pgrst, 'reload schema';` im SQL-Editor ausführen und den
+  Verbindungstest wiederholen. Beim Weg „Zugangsdaten selbst eintragen“
+  führt `tybo setup datenbank` selbst keine SQL-Datei aus.
+
+Vorher den Bilder-Ordner in **Storage** prüfen:
+`20260909_security_knowledge.sql` stellt einen öffentlichen Ordner
+`tybo-assets` privat, im SQL-Editor ohne Rückfrage. Seine öffentlichen
+Bildlinks sind danach nicht mehr erreichbar. Der lokale automatische Ablauf
+bricht bei einem öffentlichen Ordner vorher ab.
 
 Danach den Bot neu starten (`bun run restart:request "Schema"` bzw. in der
 WebUI „Neustart anfordern“).
@@ -899,6 +1200,10 @@ WebUI „Neustart anfordern“).
 heißt nicht, dass etwas fehlt. Erst die Zeile „Verbindung“ und den Schlüssel
 prüfen (oben); mit dem öffentlichen statt dem Server-Schlüssel bleibt die
 Probe immer „nicht prüfbar“.
+Auch der Verbindungstest für selbst eingetragene Zugangsdaten meldet das nur
+als Hinweis, ohne eine fehlende Datei zu behaupten. Nach Beheben der Ursache
+erneut testen; erfolgreiche Schreibproben allein belegen kein vollständiges
+Schema.
 
 **Danach:** `tybo pruefen` zeigt `✓ Schema: alle Migrationen eingespielt`,
 und beim nächsten Start kommt keine Meldung mehr.
@@ -925,8 +1230,8 @@ scheiterten.
   die Migration `20261021_base_grants.sql`, spielt der Ablauf sie ein.
 - Sonst: im Dashboard **SQL Editor** den Inhalt von
   `db/migrations/20261021_base_grants.sql` ausführen. Die Datei vergibt nur
-  Rechte, ändert keine Daten und darf mehrfach laufen. `db/schema.sql` dafür
-  nicht neu einspielen; das setzt Policies und Suchfunktionen zurück.
+  Rechte, ändert keine Daten und darf mehrfach laufen. `db/schema.sql` allein
+  dafür nicht neu einspielen; das setzt Policies und Suchfunktionen zurück.
 
 Bleibt die Meldung, stimmt der Schlüssel nicht (siehe oben). Mehr:
 [einrichtung.md](einrichtung.md#rechte-der-tabellen).
@@ -998,22 +1303,118 @@ tail -20 logs/supabase.log   # was der Autostart beim Anmelden gemacht hat
 | `tybo pruefen` meldet „Letzter Aufruf fehlgeschlagen“ (Mac) bzw. „Letzter Start fehlgeschlagen“ (PM2, auch wenn `tybo-supabase` `online` ist) | Der Grund steht in `logs/supabase.log`; die Meldungen dort sind dieselben wie unter „Lokales Supabase startet nicht“. |
 | „läuft“, tybo erinnert sich trotzdem nicht | Zeigt `SUPABASE_URL` in der `.env` auf `http://127.0.0.1:54421`? Mit `tybo setup datenbank` prüfen. Wurden die Volumes gelöscht (etwa mit `supabase stop --no-backup`), hilft nur die letzte Sicherung: [einrichtung.md](einrichtung.md), „Supabase lokal im Alltag“, Wiederherstellen. |
 
-Nachrichten, die ankamen, während Supabase stand, hat tybo ohne Gedächtnis
-beantwortet und nicht im Verlauf gespeichert.
+Nachrichten, die ankamen, während Supabase stand, beantwortet tybo ohne
+verfügbares Datenbankgedächtnis. Er merkt sie lokal vor und trägt sie nach,
+sobald die Datenbank wieder erreichbar ist. Die Grenzen stehen im folgenden
+Abschnitt.
 
 **Danach:** `tybo datenbank status` meldet „läuft“, und tybo kennt frühere
 Gespräche wieder.
 
+### Datenbank-Sicherung scheitert oder ist unvollständig
+
+`tybo datenbank sichern` funktioniert für Cloud, eigenen Server und lokales
+Supabase. Es greift nie auf eine alte Sicherung zurück, wenn die Datenbank
+nicht antwortet. Ein fehlgeschlagener Lauf endet mit Exit 1 und einer
+Fehlerzeile; die Routine meldet den Fehler über ihren Wrapper.
+
+| Meldung oder Beobachtung | Abhilfe |
+|---|---|
+| `SUPABASE_URL fehlt` oder `SUPABASE_SERVICE_ROLE_KEY fehlt` | `tybo setup datenbank` für die gewählte Datenbank abschließen. Keine Schlüssel in einen Chat oder Fehlerbericht kopieren. |
+| Tabelle nicht lesbar, HTTP 401 oder 403 | Schlüssel und Tabellenrechte über die Einrichtung prüfen. Ein öffentlicher Schlüssel genügt nicht. |
+| Tabelle nicht lesbar, HTTP 404 | Datenbankschema mit der aktuellen tybo-Fassung abgleichen; keine fehlende Tabelle als leer behandeln. |
+| Verbindung oder Schreibrechte prüfen | Internet, Erreichbarkeit des Supabase-Projekts, freien Platz und Schreibrecht im Ziel prüfen. Danach erneut starten oder den REST-Export fortsetzen. |
+| Ordner ohne `sicherung.txt` | Kein vollständiger Stand. Bei REST: `tybo datenbank sichern --fortsetzen <Sicherungsordner>`. Lokale Dumps werden nach Abbruch gelöscht und neu begonnen. |
+| Zwischenstand gehört zu anderer Installation, Datenbank oder Programmfassung | Mit `tybo datenbank sichern` neu beginnen. Zwischenstände und Herkunftsdatei nicht von Hand umschreiben. |
+| `config/sicherung.json` ungültig | Mit `config/sicherung.example.json` vergleichen: nur `ziel`, `behaltenTage`, `unvollstaendigTage`, Fristen als ganze Tage von 1 bis 3650. |
+| Sicherung läuft bereits | Lauf abwarten. Eine Sperre eines noch lebenden Prozesses wird nie entfernt; nach einem abgestürzten Prozess kann der nächste Lauf die veraltete Sperre selbst übernehmen. |
+| Fehlend (404) im Inhaltsverzeichnis | Das Bild wurde vor dem Download gelöscht. Der übrige Export ist vorhanden; dieses Bild fehlt. |
+| Lokale Datei ausgelassen | `sicherung.txt` nennt den Grund: etwa `.env`-Wert, Größenlimit, Verknüpfung oder während des Lesens verändert. Betroffene Einstellungen getrennt sichern. |
+| Sicherung vollständig, Erfolgsmeldung nicht zugestellt | Der Sicherungsordner bleibt gültig. Zustellung an WebUI oder Telegram prüfen. |
+| Alte Sicherungen bleiben | Erst nach einem erfolgreichen Lauf wird aufgeräumt. Aktueller und jüngster vollständiger Stand, fremde Ordner und alte Dumps ohne `herkunft.json` bleiben immer. |
+
+Protokolle der Routine: `logs/datenbank-sicherung.log` und
+`logs/datenbank-sicherung.error.log`; Übersicht unter Einstellungen →
+Routinen oder `/routinen datenbank-sicherung`. Bei vielen Bildern ein Ziel
+außerhalb von `data/` wählen. Die `.env` ist nicht enthalten und muss getrennt
+gesichert werden. [Vollständige Anleitung](einrichtung.md#sicherung-und-export).
+
+### Datenbank vorübergehend nicht erreichbar
+
+**Symptom:** tybo meldet einmal: „Die Datenbank ist gerade nicht erreichbar.
+Ich antworte weiter und merke Nachrichten lokal zum Nachtragen vor. Neue
+Fakten, Ziele und Erinnerungen kann ich vorerst nicht speichern.“
+
+**Was weiterläuft:** Nachrichten und sichtbare Meldungen bleiben in einer
+lokalen SQLite-Warteschlange. Sie bekommen beim Eingang eine feste Kennung
+und einen Zeitpunkt. In der geöffneten WebUI erscheinen sie sofort nach
+dem Vormerken, auch gespiegelte Telegram-Nachrichten. Beim Nachtragen
+entsteht kein zweites Live-Ereignis. Fakten, Ziele und Erinnerungen werden
+nicht vorgemerkt. Bei gescheiterten Merk-Tags steht weiterhin die Meldung
+„Teilweise übernommen“ im Gespräch.
+
+Der Bot versucht beim Start und danach alle 30 Sekunden, die Warteschlange
+abzuarbeiten, auch ohne neue Nachricht. Er beginnt beim ältesten Eintrag
+und nutzt die Edge Function, damit nach Möglichkeit Embeddings entstehen.
+Ist die Warteschlange leer, meldet er einmal die Wiederkehr. Der
+Störungszustand übersteht einen Neustart. Die Meldungen stehen auch ohne
+Telegram in der WebUI. Für Telegram wird ein Versandversuch vorab verbucht:
+Ein Absturz genau in diesem Moment kann die Telegram-Meldung auslassen;
+eine unklare Zustellung wird nicht erneut und womöglich doppelt gesendet.
+
+**Fristen:** Gewöhnliche Datenbank- und Edge-Aufrufe warten höchstens zehn
+Sekunden. Das Speichern vor dem Turn hat eine eigene Frist. Sobald der Turn
+die Session-Sperre und einen freien Platz hat, teilen die Kontextleser bis
+zum Motorstart eine Frist ab ihrem ersten Datenbankzugriff, einschließlich
+der Gedächtnissuche. Wartezeit und vorherige Medienvorbereitung zählen nicht
+mit. Ein abgelaufenes Budget ohne gesendete Anfrage gilt nicht als
+Datenbankstörung. Bei bekannter Störung werden Nachrichten sofort vorgemerkt
+und Datenbankleser antworten leer. Dateiübertragungen und Importe haben je Aufruf 120 Sekunden,
+Löschaufrufe 60 Sekunden. Diese Grenzen lassen dem Motor seine eigene Laufzeit.
+
+**Grenzen und Einstellungen:** In der `.env` sind folgende positive ganze
+Zahlen möglich; nach einer Änderung tybo regulär neu starten.
+
+| Einstellung | Standard | Bedeutung |
+|---|---|---|
+| `TYBO_SUPABASE_TIMEOUT_MS` | `10000` | Gewöhnliche Datenbankfrist in Millisekunden |
+| `TYBO_MESSAGE_RETRY_MS` | `30000` | Abstand der Nachträge in Millisekunden |
+| `TYBO_MESSAGE_QUEUE_MAX` | `500` | Höchstzahl vorgemerkter Einträge einschließlich Meldungen |
+| `TYBO_MESSAGE_QUEUE_BYTES` | `20971520` | Höchstsumme der gespeicherten Nachrichteninhalte samt Metadaten in Bytes |
+
+Bei Überfüllung fallen die ältesten Einträge heraus. Im Log steht dann
+`[Nachrichten] Warteschlange voll`, ohne Gesprächsinhalte. Ein einzelner
+Eintrag über der Bytegrenze wird abgewiesen. Die Grenze ist keine Garantie,
+dass eine beliebig lange Störung verlustfrei bleibt. SQLite braucht
+zusätzlich Platz für Tabellen und Verwaltung.
+
+Die Datei `data/message-retry.sqlite` enthält Klartext und ist nur für den
+Besitzer lesbar und schreibbar (0600). Mit `TYBO_MESSAGE_QUEUE_PATH` lässt
+sich ein anderer absoluter Pfad wählen; Bot und Sprach-Brücke müssen
+dieselbe Datei verwenden. Ein Prozess trägt nach, alle dürfen einreihen.
+Gespräch löschen und `tybo daten loeschen` entfernen auch wartende Einträge,
+damit diese beim nächsten Versuch nicht wieder auftauchen.
+
+**Dubletten:** Vor jedem erneuten Schreiben prüft tybo die Kennung im Chat,
+auch wenn die Function gespeichert hat und ihre Antwort verlorenging.
+Die Migration `20261119_message_identity.sql` schützt zusätzlich atomar
+gegen gleichzeitige Schreiber. Einspielen wie unter
+[Neue Migrationen nach einem Update](einrichtung.md#schnellweg-ein-befehl) und in der
+[SQL-Liste](einrichtung.md#sql-dateien-in-reihenfolge) beschrieben.
+
 ### Semantische Suche fällt still auf Textsuche zurück
 
 **Symptom:** tybo speichert Nachrichten und findet frühere Gespräche, aber
-nur bei wörtlichen Treffern. Wissenseinträge bekommen kein Embedding. Im Log
-steht kein Fehler.
+nur bei wörtlichen Treffern. Wissenseinträge bekommen kein Embedding.
 
-**Warum still:** Speichern und Suchen (`src/lib/supabase.ts`) gehen zuerst
+**Warum:** Speichern und Suchen gehen zuerst
 über die Edge Functions `store-telegram-message` und `search-memory`.
-Antworten diese nicht mit Erfolg, speichert tybo direkt ohne Embedding bzw.
-sucht nur nach Text. So läuft tybo weiter, der Fehler bleibt aber unsichtbar.
+Antworten diese nicht mit Erfolg, versucht tybo nach der Dublettenprüfung
+direkt ohne Embedding zu speichern bzw. sucht nur nach Text. Fehlt eine
+Function (HTTP 404), ist dieser Rückfall normal und zählt nicht als
+Datenbankstörung. Andere Embedding-Probleme werden höchstens einmal pro
+Stunde im Gespräch gemeldet. Während einer Datenbankstörung unterbleibt
+diese zusätzliche Warnung; dann gilt die Meldung zum lokalen Nachtragen.
 
 **Häufige Ursachen:**
 
@@ -1216,9 +1617,12 @@ sonst weder Bun noch die Claude CLI findet.
 
 - Kein Dienst zu sehen: `tybo dienste` richtet beide ein, die Zeiten kommen
   aus den Einstellungen von tybo.
-- Dienst da, aber kein Lauf im Log: Der Rechner schlief zur fälligen Zeit, oder
-  unter Linux ohne Linger lief keine Sitzung. Siehe die Abschnitte zu
-  launchd und systemd oben.
+- Dienst da, aber kein Lauf im Log: Der Rechner schlief zur fälligen Zeit,
+  auf dem Mac war nach einem Neustart niemand angemeldet oder unter Linux
+  ohne Linger lief keine Sitzung. Auf dem Mac im Benutzerkonto von tybo am
+  Bildschirm oder per erreichbarer Bildschirmfreigabe anmelden, mit FileVault
+  zuerst den Mac entsperren. Siehe [Autostart auf dem Mac](einrichtung.md#autostart-auf-dem-mac)
+  und den Abschnitt zu systemd oben.
 - Lauf im Log, aber keine Nachricht: Der Check-in entscheidet selbst, ob es
   etwas zu sagen gibt; ein Lauf ohne Nachricht ist kein Fehler. Von Hand
   probieren: `bun run checkin` bzw. `bun run briefing`.
@@ -1232,13 +1636,19 @@ enden. Die Ausgabe nennt dann den Grund, beim Briefing etwa
 |---|---|
 | `window` | außerhalb des Zeitfensters, beim Briefing Standard 09:00 bis 12:00 |
 | `quiet` | in der Ruhezeit, Standard 21:00 bis 08:00 |
+| `quiet` beim Briefing-Beginn | der Dienst startet nur am Fensterbeginn; liegt dieser in der Ruhezeit, kommt an diesem Tag kein Briefing. Ruhezeit spätestens am Briefing-Beginn enden lassen |
 | `done-today` | heute schon zugestellt; das Briefing kommt höchstens einmal je Tag |
 | `snoozed` | gerade schlummern gelegt |
 | `gap` | Check-in: der letzte liegt weniger als 90 Minuten zurück |
 | `disabled` | die Art ist ausgeschaltet |
 
 Zeitfenster und Ruhezeit stehen im Block `proactive` von
-`config/settings.json`. Nur den Inhalt prüfen, ohne Regeln und ohne Versand:
+`config/settings.json` und in der WebUI unter Einstellungen → Routinen →
+„Briefing und Check-in“. Ein [vollständiges Beispiel mit Briefing um 07:30](erweiterungen.md#check-in-und-morgenbriefing)
+erklärt auch die festen Check-in-Startzeiten, die gezielte Einrichtung mit
+`tybo dienste morning-briefing` bzw. `tybo dienste smart-checkin` und den
+Vorrang einer alten `config/schedule.json`.
+Nur den Inhalt prüfen, ohne Regeln und ohne Versand:
 `bun run briefing --dry-run` zeigt den Text, sendet nichts und merkt sich
 nichts.
 
@@ -1553,7 +1963,8 @@ bereit ist.
 | Kein Knopf, „kein Modellweg“ | `tybo setup sprache`, Weg „Telefonhörer“. Braucht `VOICE_ANTHROPIC_API_KEY`, ein angemeldetes Claude Code, `OPENROUTER_API_KEY` oder ein laufendes Ollama. |
 | Kein Knopf, „kein sicherer Zugang“ | `tybo setup zugang`. Über `http://<IP>:3100` aus dem Heimnetz gibt der Browser das Mikrofon nie frei, nur über HTTPS oder `localhost`. |
 | Mikrofon verweigert | In den Website-Einstellungen des Browsers für die tybo-Adresse das Mikrofon erlauben. |
-| Verbindung bricht ab, im Log `Telefonhörer: aufgelegt (verbindung)` | Der Telefonhörer spricht über einen WebSocket unter `/api/call`. Ein eigener Reverse-Proxy (nginx, Caddy, Traefik) muss `Upgrade: websocket` weiterreichen und mehr als 30 Sekunden Leerlauf erlauben; tybo pingt alle 25 Sekunden. Tailscale Serve und Cloudflare Tunnel brauchen nichts weiter. |
+| Verbindung bricht ab, im Log `Telefonhörer: aufgelegt (verbindung)` | Der Telefonhörer spricht über einen WebSocket unter `/api/call`; tybo pingt alle 25 Sekunden. Tailscale Serve und Cloudflare Tunnel mit Cloudflare Access brauchen keine weitere Einstellung. Ein eigener Reverse-Proxy vor der WebUI ist nicht unterstützt, siehe [Zugang von unterwegs](webui/fernzugang.md#eigener-reverse-proxy-nicht-unterstützt). |
+| `Misdirected Request` (421) oder `Fremder Origin` (403) hinter eigenem Proxy | Ein eigener Reverse-Proxy vor der WebUI ist nicht unterstützt: Host mit WebUI-Port und HTTP-Origin passen nicht zur öffentlichen HTTPS-Adresse. Host und Origin nicht umschreiben; stattdessen Tailscale Serve oder Cloudflare Tunnel mit Cloudflare Access nutzen, siehe [Zugang von unterwegs](webui/fernzugang.md#eigener-reverse-proxy-nicht-unterstützt). |
 | Antworten spät | Die Probe im Reiter „Sprechen“ misst den eingestellten Weg. Über 4 Sekunden („zäh“) lohnt ein anderer; der API-Schlüssel ist am gleichmäßigsten. |
 | Gespräch fehlt im Verlauf | Äußerungen und Antworten erscheinen sofort; läuft dort gerade ein Denkauftrag, erst nach dessen Ende. |
 
@@ -1580,17 +1991,21 @@ von tybo über einen eigenen Weg.
 | Wer antwortet | Woher die Server kommen |
 |---|---|
 | Claude Code | `~/.claude.json` (global oder der Eintrag für den Projektordner von tybo) und `.mcp.json` im Projektordner. Claude Code startet immer im Projektordner. |
-| Codex | eigene Codex-Dateien; mit vollem Zugriff zusätzlich `config/mcp-servers.json`, `MCP_CONFIG_PATH`, der Projekt-Eintrag in `~/.claude.json`, freigegebene `.mcp.json` und globale Claude-Server |
+| Codex | eigene Codex-Dateien; mit vollem Zugriff zusätzlich die optionale `config/mcp-servers.json` (ohne Datei: eingebautes `firecrawl`), `MCP_CONFIG_PATH`, der Projekt-Eintrag in `~/.claude.json`, freigegebene `.mcp.json` und globale Claude-Server |
 | OpenCode | eigene Dateien, siehe den Abschnitt zum Motor unten |
-| Ersatzmodelle | `config/mcp-servers.json`, dann `MCP_CONFIG_PATH`, dann `~/.claude.json` (lokale Server dort nur, wenn sie mit Bun laufen) |
+| Ersatzmodelle | die optionale `config/mcp-servers.json` (ohne Datei: eingebautes `firecrawl`), dann `MCP_CONFIG_PATH`, dann `~/.claude.json` (lokale Server dort nur, wenn sie mit Bun laufen) |
 
 **Abhilfe:**
 
 - Nur im Projekt eines anderen Ordners eingetragen: den Server global oder
-  für den Projektordner von tybo eintragen.
+  für den Projektordner von tybo eintragen. Orte, Beispiel und Prüfung:
+  [Für Claude Code (Normalfall)](erweiterungen.md#für-claude-code-normalfall).
 - Server braucht einen Schlüssel: Er erreicht den Subprozess nur, wenn die
-  MCP-Konfiguration ihn als `${NAME}` nennt; bei Codex auch als Wert in `env`
-  oder einer HTTP-Kopfzeile des mitgegebenen Servers, siehe nächster Abschnitt.
+  MCP-Konfiguration ihn als `${NAME}` nennt oder
+  `TYBO_SUBPROCESS_ENV_ALLOW` ihn freigibt, mit den Ausnahmen unter
+  [Subprozess vermisst eine Variable](#subprozess-vermisst-eine-variable).
+  Bei Codex auch als Wert in `env` oder einer HTTP-Kopfzeile des mitgegebenen
+  Servers, siehe dort.
 - Für die Ersatzmodelle: `bun run test:tools` zeigt, welche Werkzeuge sie
   bekommen. Der Bot liest die Liste nur beim Start; nach einer Änderung neu
   starten (WebUI: Neustart anfordern).
@@ -1712,6 +2127,15 @@ erscheinen Hinweis und Meldung bei der zweiten Nachricht nicht erneut.
 Alle Ersatzstufen zu entfernen führt nicht in diesen Zustand, sondern
 schaltet die Wechselregel ab.
 
+**Merken und Erinnern beim Ersatzmodell:** Vor „(Antwort über ...)“ steht bei
+einem erkannten Speicherauftrag ohne aktiven Merk-Tag zusätzlich „Hinweis:
+Das Ersatzmodell hat nichts gespeichert.“ Den Auftrag später wiederholen,
+sobald ein Motor antwortet. Dieser Hinweis kann bei jedem solchen Auftrag
+erscheinen, unabhängig von der einmaligen Meldung zum Motorwechsel. Gibt das
+Modell dennoch einen Merk-Tag aus, entfällt die Zeile und das bestehende
+Merk-Tor entscheidet; die Quittung, der Vorschlag oder die Fehlermeldung
+sind dann maßgeblich. [Mehr dazu in den häufigen Fragen](faq.md#kann-ein-ersatzmodell-etwas-merken-oder-mich-später-erinnern).
+
 **Schon ausgeführte Arbeit:** Ein abgebrochener Versuch kann eine Datei
 bereits gesendet oder einen Eintrag angelegt haben. Der Ersatzmotor bekommt
 eine Bitte zur Prüfung samt höchstens 20 bisherigen Werkzeugaufrufen je
@@ -1799,8 +2223,9 @@ Ohne Zutun durch kommen:
 
 - bei Claude `ANTHROPIC_API_KEY`, allein nach `CLAUDE_AUTH`: bei `apiKey` ja,
   bei `subscription` nie, auch nicht über Freigabeliste oder MCP-Verweis;
-- Variablen, die die MCP-Konfiguration des Motors als `${NAME}` oder `$NAME`
-  nennt, für Claude in `mcpServers` von `~/.claude.json`, `.mcp.json`,
+- Variablen, die die MCP-Konfiguration des Motors als `${NAME}`,
+  `${NAME:-vorgabe}` oder `$NAME` nennt, für Claude in `mcpServers` von
+  `~/.claude.json`, `.mcp.json`,
   `.claude/settings.json`, `.claude/settings.local.json` oder
   `~/.claude/settings.json` (Hooks und Rechte-Regeln zählen nicht).
 
@@ -1816,9 +2241,9 @@ Konflikt mit der Basis-Umgebung oder eine geschützte Variable überspringt
 den Server, siehe Gründe oben. In Codex kann auch ein Shell-Befehl des
 Modells die mitgegebenen Werte lesen, weil sie in dessen Umgebung liegen.
 
-Immer entfernt werden `WEB_PASSWORD`, `CLAUDECODE` und geerbte Werte von
-`TYBO_CHAT_ID`, `TYBO_TOPIC_ID` und `TYBO_CONVERSATION_ID`; gesetzt wird
-immer `TYBO_SUBPROCESS=1`.
+Immer entfernt werden `WEB_PASSWORD`, `WEB_PUSH_PRIVATE_KEY`, `CLAUDECODE`
+und geerbte Werte von `TYBO_CHAT_ID`, `TYBO_TOPIC_ID` und
+`TYBO_CONVERSATION_ID`; gesetzt wird immer `TYBO_SUBPROCESS=1`.
 
 **Nachsehen:** Beim Start nennt der Bot einmal die Namen (nie die Werte):
 
@@ -1835,6 +2260,10 @@ TYBO_SUBPROCESS_ENV_ALLOW=GH_TOKEN,CLOUDFLARE_API_TOKEN
 
 Nur freigeben, was der Subprozess wirklich braucht: Ein freigegebener Wert
 ist für den ganzen Prozess sichtbar, nicht nur für ein Werkzeug.
+
+Das vollständige [Claude-Code-Beispiel](erweiterungen.md#für-claude-code-normalfall)
+zeigt beide Wege zum Schlüssel und die Prüfung im Chat. Zur Sonderregel für
+`ANTHROPIC_API_KEY` siehe [Anmeldung von Claude Code](../CLAUDE.md#anmeldung-von-claude-code).
 
 **Danach:** Die Startzeile führt den Namen nicht mehr unter den entfernten
 Variablen, und der Befehl in der Antwort läuft durch.
@@ -2304,9 +2733,10 @@ Antwort nennt kein Ersatzmodell.
 
 **Symptom:** Jede Antwort kommt von einem Ersatzmodell oder gar nicht.
 
-**Nachsehen:** `tybo pruefen` probiert Claude Code mit der Anmeldung aus der
-`.env`. Ohne Bildschirm lässt sich die Anmeldung im Abo auf einem Server oft nicht
-abschließen.
+**Nachsehen:** Anmeldung, Nutzungslimit und Suchpfad unterscheiden wie unter
+[Claude Code antwortet nicht](#claude-code-antwortet-nicht), über den Reiter
+„Status“ oder `tybo pruefen`. Ohne Bildschirm lässt sich die Anmeldung im
+Abo auf einem Server oft nicht abschließen.
 
 **Abhilfe:** In der `.env` `CLAUDE_AUTH=apiKey` und `ANTHROPIC_API_KEY`
 setzen; mit `apiKey` und ohne Schlüssel startet Claude Code nicht, einen
@@ -2357,16 +2787,23 @@ die Antwort des Servers. Auf dem Server liegt je Lauf ein Protokoll unter
 | `500`, „Deploy nicht gestartet“ | Das Skript (`DEPLOY_SCRIPT`, Standard `deploy.sh`) fehlt oder ist nicht ausführbar; der Grund steht im Log des Bots. |
 | `200` mit `skipped` | Kein Push, oder ein Push auf einen anderen Branch als `DEPLOY_BRANCH`. |
 
-Scheitert `bun run check` oder die Prüfung auf `/health` im neuen Release,
-kehrt `deploy.sh` zur vorigen Fassung zurück; der Grund steht im Protokoll.
+Scheitert `bun --no-env-file run typecheck` oder `bun --no-env-file run test:rauch`,
+bleibt der laufende Prozess unberührt. Der Rauchtest prüft
+`tests/web-config.test.ts` und `tests/server-routes.test.ts`, ohne `.env`,
+Netz oder Bot-Start. Scheitert danach `/health` mit der neuen Revision,
+kehrt `deploy.sh` zur vorigen Fassung zurück. Der Grund steht im Protokoll.
+
+`/deploy` beginnt beim Push auf `DEPLOY_BRANCH`, gleichzeitig mit der CI,
+und wartet nicht auf deren Ergebnis. Den vollen `bun run check` führt die
+CI aus. Beim Deploy schützen Typprüfung, Rauchtest, Health-Prüfung und Rückweg.
 
 **Danach:** `curl -s http://127.0.0.1:3080/health` auf dem Server zeigt in
 `revision` den neuen Stand.
 
 ### Tagesbudget erreicht
 
-**Symptom:** Ersatzmodelle, Sprach-Brücke, Telefonhörer oder der
-Gast-Assistent lehnen ab; im Log steht `Daily API budget reached`.
+**Symptom:** Ersatzmodelle, Sprach-Brücke oder Telefonhörer lehnen ab;
+im Log steht `Daily API budget reached`.
 
 **Nachsehen:** Diese Aufrufe zahlen nach Verbrauch und reservieren vorab
 einen Betrag aus dem Tagesbudget. Ein Tag ist der UTC-Tag; die Buchungen
@@ -2376,7 +2813,7 @@ Abo zählt `/credit` mit.
 **Abhilfe:** `DAILY_API_BUDGET` in der `.env` setzen (Dollar, Standard 5) und
 tybo neu starten, oder bis zum nächsten UTC-Tag warten. Die Reservierung je
 Aufruf stellen `FALLBACK_REQUEST_RESERVATION_USD`,
-`VOICE_REQUEST_RESERVATION_USD` und `GUEST_REQUEST_RESERVATION_USD` ein.
+`VOICE_REQUEST_RESERVATION_USD` und `CALL_REQUEST_RESERVATION_USD` ein.
 
 **Danach:** Der nächste Aufruf läuft wieder durch, ohne `Daily API budget
 reached` im Log.
@@ -2400,9 +2837,11 @@ Unter welchem Namen der Bot läuft, hängt davon ab, wie er auf den Server kam:
 | Setup (`tybo setup autostart`) mit PM2 | `tybo-telegram-relay` | `pm2 list` |
 | Deploy (`deploy.sh`, auch über `/deploy`) | `tybo`, mit `DEPLOY_APP` in der `.env` dieser Name | `pm2 list`; `pm2 describe <name>` zeigt in `exec cwd` einen Ordner unter `.releases/` |
 
-**Abhilfe:** Öffentlich erreichbar sein muss auf einem Server nur der
-Reverse-Proxy oder Tunnel mit `https` (Port 443) und SSH. Die Ports von tybo
-selbst lauschen standardmäßig nur auf 127.0.0.1 und gehören nicht in die
+**Abhilfe:** Für den Telegram-Webhook muss nur der Reverse-Proxy oder Tunnel
+mit `https` (Port 443) öffentlich erreichbar sein, dazu SSH für die Wartung.
+Der eigene Proxy meint hier nur den Webhook auf Port 3080; für die WebUI
+gelten die Wege unter [Zugang von unterwegs](webui/fernzugang.md#eigener-reverse-proxy-nicht-unterstützt).
+Die Ports von tybo selbst lauschen standardmäßig nur auf 127.0.0.1 und gehören nicht in die
 Firewall-Freigabe:
 
 | Port | Wozu | Öffentlich? |
@@ -2424,7 +2863,7 @@ Reihenfolge:
    WEB_HOST=127.0.0.1
    ```
 
-   Proxy und Tunnel auf demselben Rechner erreichen tybo so weiter. Die
+   Proxy und Tunnel auf demselben Rechner erreichen den Webhook so weiter. Die
    Zeilen nur zu löschen reicht nicht: tybo überschreibt beim Start nur die
    Werte, die in der `.env` stehen, ein geerbter Wert bleibt. PM2 hebt die
    Umgebung des ersten `pm2 start` auf und gibt sie bei jedem Neustart und

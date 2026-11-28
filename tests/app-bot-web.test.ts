@@ -50,6 +50,21 @@ async function wire(env: Record<string, string | undefined> = {}, overrides: Par
 }
 
 describe("startBotWeb", () => {
+  test.each([false, true])("Telegram eingerichtet: %s, über startWebUi an den Server", async configured => {
+    const env = configured ? { TELEGRAM_BOT_TOKEN: "123:test", TELEGRAM_USER_ID: "4242" } : {};
+    const { options } = await wire(env);
+    let received: WebServerDeps | undefined;
+    await startWebUi({ ...options,
+      env: { ...env, WEB_ENABLED: "true", WEB_PASSWORD: "test-passwort-lang" },
+      createServer: async (_config, deps) => {
+        received = deps;
+        return { url: "http://127.0.0.1:3199" } as WebServer;
+      },
+      log: () => {}, lanAddresses: () => [],
+    });
+    expect(received?.telegramConfigured).toBe(configured);
+  });
+
   test("OpenRouter-Port gelangt über startWebUi zum Server und liest den Schlüssel zur Aufrufzeit", async () => {
     const env: Record<string, string | undefined> = {};
     const authorizations: string[] = [];
@@ -227,6 +242,7 @@ describe("startBotWeb: Telegram-Gespräche aus dem Browser", () => {
     const conversation = { type: "web", conversationId: id };
     expect(t.hints).toEqual([conversation]);
     expect(t.core.map(o => o.chatId)).toEqual([`web:${id}`]);
+    expect(t.goals).toEqual([`web:${id}:general`]);
     expect(t.core[0].turnHint).toContain(HINT);
     expect(t.notes).toHaveLength(1);
     expect(t.notes[0]).toMatchObject({ conversation, userText: "Frage", reply: "Antwort" });

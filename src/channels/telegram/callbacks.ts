@@ -42,9 +42,9 @@ import { taskResumeRecord, taskTarget, type MacResumeOutcome } from "../../lib/t
 import { installTelegramChoices, type TelegramChoices } from "../../lib/telegram-choices";
 import type { TurnTools } from "../../lib/turn-tools";
 
-/** Feste Texte; englisch wie bisher, die Knöpfe stammen aus dieser Zeit */
+/** Fehlermeldung für das Fortsetzen eines alten Auftrags */
 export const CALLBACK_TEXT = {
-  resumeFailed: "Error resuming task. Please try again.",
+  resumeFailed: "Der Auftrag konnte nicht fortgesetzt werden. Prüfe den Stand im Gespräch, bevor du ihn erneut schickst. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status.",
 } as const;
 
 // ---------------------------------------------------------------------------

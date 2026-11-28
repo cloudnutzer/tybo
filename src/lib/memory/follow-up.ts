@@ -6,14 +6,14 @@
  * ihr nicht, sonst stünde bei jeder Nachricht etwas Unpassendes im Prompt.
  */
 import { storeOr } from "../store";
-import type { FactWish, HitsWithFacts, MemoryItem } from "../store/types";
+import type { FactWish, HitsWithFacts, MemoryItem, MessageSearchOptions } from "../store/types";
 
 /** So viele gemeinsame Wörter braucht ein Fakt ohne Vektor (bei kürzeren Nachrichten alle) */
 const MIN_SHARED_WORDS = 2;
 
-export async function followUpSearch(chatId: string, query: string, limit: number, facts: FactWish): Promise<HitsWithFacts> {
+export async function followUpSearch(chatId: string, query: string, limit: number, facts: FactWish, options?: MessageSearchOptions): Promise<HitsWithFacts> {
   const nothing: HitsWithFacts = { messages: [], facts: null };
-  const found = await storeOr(nothing, store => store.messages.searchWithFacts(chatId, query, limit, facts)).catch(() => nothing);
+  const found = await storeOr(nothing, store => store.messages.searchWithFacts(chatId, query, limit, facts, options)).catch(() => nothing);
   if (found.facts?.length) return found;
   const byWords = await storeOr<MemoryItem[]>([], store =>
     store.memory.searchFacts(query, facts.limit, { excludeIds: facts.excludeIds, minTerms: MIN_SHARED_WORDS }),

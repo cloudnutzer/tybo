@@ -9,6 +9,11 @@
  * 4. Die Quelle in src/lib/sources/list.ts in SOURCES aufnehmen; die
  *    Stelle in der Liste ist die Stelle des Abschnitts
  *
+ * Die Liste ist versioniert: Der Installer bricht danach mit „lokale Änderungen“
+ * ab. Vor Updates Quelldatei und Listenänderung außerhalb des Projektordners
+ * sichern, git restore src/lib/sources/list.ts ausführen, aktualisieren und
+ * die Quelle wieder eintragen. Beim nächsten Update gilt die Sperre erneut.
+ *
  * Regeln:
  * - ready() prüft nur, ob Zugangsdaten da sind: kein Netz, keine Datei
  * - collect() liefert Einträge, kein fertiges Markdown; wie sie aussehen,
@@ -53,7 +58,7 @@ export const exampleSource: Source = {
       if (entry.url) item.link = entry.url;
       items.push(item);
     }
-    if (items.length === 0) return { items, note: "Nothing new today" };
+    if (items.length === 0) return { items, note: "Heute keine neuen Einträge." };
     return { items };
   },
 };

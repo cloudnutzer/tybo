@@ -5,8 +5,13 @@
 
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmod, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { OLLAMA_TAGS_URL, OPENROUTER_KEY_URL, createProviders } from "../src/setup/providers";
 import { modelsStep } from "../src/setup/steps/models";
+import { checkStep, existingFieldValues, setupOverview } from "../src/setup/steps";
+import { resolveValues } from "../src/setup/model";
+import { readEnvFile } from "../src/lib/env-file";
+import { resolveSessionMode } from "../src/lib/session-mode";
 import { isValidTimeZone, profileStep, renderProfile, updateProfile } from "../src/setup/steps/profile";
 import { webuiStep } from "../src/setup/steps/webui";
 import { backupsOf, cleanup, FAKE, fakeRun, leakedSecrets, makeCtx } from "./setup-fixture";
@@ -197,6 +202,91 @@ describe("Schritt profil", () => {
 const SETTINGS_WITH_AGENTS = JSON.stringify({ agents: { research: { model: "agenten-modell" } }, aux: { judge: "claude:judge-modell" } });
 
 describe("Schritt modelle", () => {
+  test("K3-Frage erscheint mit Schlüssel; Vorschlag Ja übergeht keine bestehende Wahl", async () => {
+    const ctx = await makeCtx({ env: "SESSION_MODE=off\n" });
+    const existing = await existingFieldValues(modelsStep, ctx);
+    const field = modelsStep.fields.find(f => f.name === "FALLBACK_K3")!;
+    expect(field.visible?.({})).toBe(false);
+    expect(field.visible?.({ OPENROUTER_API_KEY: FAKE.openrouterKey })).toBe(true);
+    expect(resolveValues(modelsStep.fields, {}, existing)).toEqual({});
+    expect(resolveValues(modelsStep.fields, { OPENROUTER_API_KEY: FAKE.openrouterKey }, existing).FALLBACK_K3).toBe("true");
+    for (const k3 of [true, false]) {
+      const ctx = await makeCtx({ env: `OPENROUTER_API_KEY=${FAKE.openrouterKey}\nFALLBACK_K3=false\nSESSION_MODE=off\n`, settings: JSON.stringify({ fallback: { k3 } }) });
+      const values = await existingFieldValues(modelsStep, ctx);
+      expect(values.FALLBACK_K3).toBe(String(k3));
+      expect(resolveValues(modelsStep.fields, {}, values)).toEqual({});
+      expect((await modelsStep.apply!({}, ctx)).changed).toEqual([]);
+    }
+  });
+
+  test.each(["false", "FALSE", " false ", "0", ""])("K3 liest .env wie die Kette: %s", async value => {
+    const ctx = await makeCtx({ env: `FALLBACK_K3="${value}"\n` });
+    expect((await modelsStep.savedValues!(ctx)).FALLBACK_K3).toBe(String(value !== "false"));
+  });
+
+  test.each(["true", "false"])("K3 %s schreibt nur fallback.k3 und erhält andere Einstellungen", async value => {
+    const before = "FALLBACK_K3=false\n";
+    const ctx = await makeCtx({ env: before, settings: JSON.stringify({ fallback: { ollamaModel: "qwen3:8b" }, defaults: { effort: "low" } }) });
+    expect((await modelsStep.apply!({ FALLBACK_K3: value }, ctx)).ok).toBe(true);
+    expect(JSON.parse(await readFile(ctx.settingsPath, "utf8"))).toEqual({ fallback: { k3: value === "true", ollamaModel: "qwen3:8b" }, defaults: { effort: "low" } });
+    expect(await readFile(ctx.envPath, "utf8")).toBe(before);
+    expect((await modelsStep.apply!({ FALLBACK_K3: "nein" }, ctx)).ok).toBe(false);
+  });
+
+  test.each([["true", "resume"], ["false", "off"]])("Session-Antwort %s schreibt %s nur in .env, auch bei kaputten Einstellungen", async (answer, mode) => {
+    const before = "# SESSION_MODE=resume\nUSER_NAME=Alex\n";
+    const ctx = await makeCtx({ env: before, settings: "{kaputt" });
+    const result = await modelsStep.apply!({ SESSION_MODE: answer }, ctx);
+    expect(result).toEqual({ ok: true, message: "Gespeichert.", changed: ["SESSION_MODE"] });
+    expect(await readFile(ctx.settingsPath, "utf8")).toBe("{kaputt");
+    // Kein Katalogeintrag: ans Dateiende, die auskommentierte Vorlage bleibt erhalten.
+    expect(await readFile(ctx.envPath, "utf8")).toBe(`${before}SESSION_MODE=${mode}\n`);
+    expect((await stat(ctx.envPath)).mode & 0o777).toBe(0o600);
+    const backups = await backupsOf(ctx);
+    expect(backups).toHaveLength(1);
+    expect(await readFile(join(ctx.backupDir, backups[0]), "utf8")).toBe(before);
+    expect((await modelsStep.apply!({ SESSION_MODE: answer }, ctx)).changed).toEqual([]);
+    expect(await backupsOf(ctx)).toEqual(backups);
+  });
+
+  test.each([["resume", "true"], ["off", "false"], ["unbekannt", "false"], ["your_secret_here", "false"]])("vorhandenes %s wird als Ja/Nein gelesen und bei leerem Formular erhalten", async (mode, answer) => {
+    const before = `SESSION_MODE=${mode}\n`;
+    const ctx = await makeCtx({ env: before });
+    expect((await modelsStep.savedValues!(ctx)).SESSION_MODE).toBe(answer);
+    const existing = await existingFieldValues(modelsStep, ctx);
+    expect(existing.SESSION_MODE).toBe(answer);
+    expect(resolveValues(modelsStep.fields, {}, existing)).toEqual({});
+    expect((await modelsStep.test!({}, ctx)).ok).toBe(true);
+    expect((await modelsStep.apply!({}, ctx)).changed).toEqual([]);
+    const status = await modelsStep.status(ctx);
+    expect(status.state).toBe("erledigt");
+    expect(status.detail).toContain("Session-Modus");
+    expect(status.fields.find(f => f.name === "SESSION_MODE")?.set).toBe(true);
+    expect(await readFile(ctx.envPath, "utf8")).toBe(before);
+    expect(await backupsOf(ctx)).toEqual([]);
+  });
+
+  test("bestehende .env ohne Wert: Status, Übersicht, Test und Gesamtprüfung schreiben nichts", async () => {
+    const before = "# bestehende Installation\nUSER_NAME=Alex\n";
+    const ctx = await makeCtx({ env: before });
+    expect((await modelsStep.status(ctx)).state).toBe("fehlt");
+    await setupOverview(ctx);
+    await modelsStep.test!({}, ctx);
+    await checkStep.status(ctx);
+    await checkStep.test!({}, ctx);
+    expect(await readFile(ctx.envPath, "utf8")).toBe(before);
+    expect(resolveSessionMode((await readEnvFile(ctx.envPath)).SESSION_MODE).enabled).toBe(false);
+    expect(await backupsOf(ctx)).toEqual([]);
+    expect(await Bun.file(ctx.settingsPath).exists()).toBe(false);
+  });
+
+  test("ungültige Formulareingabe wird vor dem Schreiben abgelehnt", async () => {
+    const ctx = await makeCtx({ env: "SESSION_MODE=off\n" });
+    expect((await modelsStep.apply!({ SESSION_MODE: "resume" }, ctx)).ok).toBe(false);
+    expect(await readFile(ctx.envPath, "utf8")).toBe("SESSION_MODE=off\n");
+    expect(await backupsOf(ctx)).toEqual([]);
+  });
+
   test("Status leer und fertig", async () => {
     const empty = await modelsStep.status(await makeCtx());
     expect(empty).toMatchObject({ state: "fehlt", detail: "Nichts eingestellt, es gelten die Standardwerte." });

@@ -26,6 +26,7 @@ import type { TextUpdate } from "../channels/telegram/text-inbox";
 import { decideReview } from "../lib/intent-gate";
 import { setMemoryAsker, setMemoryFailureNotice } from "../lib/memory";
 import { createMemoryAsker, createMemoryChoices, MEMORY_SOURCE } from "../lib/memory/choices";
+import { createKnowledgeChoices } from "../lib/knowledge-choices";
 import { CORE_SOURCE, createCoreChoices } from "../lib/memory/core-choices";
 import { createCleanupChoices, factCleanupFile } from "../lib/memory/fact-cleanup";
 import { createSecretChoices, secretDecisionsFile } from "../lib/memory/secret-review";
@@ -313,6 +314,14 @@ export function wireBotChoices(deps: BotChoicesDeps) {
   });
   onChoiceDecided("core", coreChoices.handler);
   deps.services.core = { offerDraft: coreChoices.offerDraft };
+
+  const knowledgeChoices = createKnowledgeChoices({
+    store: () => getStore().backend === "supabase" ? getStore().knowledge : null,
+    sendChoice, postWeb,
+    notify: (conversation, text) => deliverOrThrow({ ...threadTarget(conversation), text, source: "wissen", format: "plain" }),
+  });
+  onChoiceDecided("knowledge", knowledgeChoices.handler);
+  deps.services.knowledge = knowledgeChoices;
 
   // Sprachagenten (Issue #492): /sprachagent und das Löschen mit Rückfrage. Ohne
   // ELEVENLABS_API_KEY gibt es keine Sprachschicht, Liste und Archiv gehen trotzdem

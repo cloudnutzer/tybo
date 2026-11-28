@@ -22,6 +22,27 @@ export const noTools: ApiToolHost = {
 
 export const sse = (e: Record<string, unknown>) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`;
 
+/** Regulärer Stopp an max_tokens, auch mitten in Denken oder Werkzeug-JSON. */
+export function maxTokensReply(opts: {
+  text?: string;
+  thinking?: { text: string; signature?: string };
+  tools?: { id: string; name: string; json: string }[];
+} = {}): string {
+  let out = sse({ type: "message_start", message: { usage: { input_tokens: 10 } } });
+  let index = 0;
+  const block = (content: object, delta?: object) => {
+    out += sse({ type: "content_block_start", index, content_block: content });
+    if (delta) out += sse({ type: "content_block_delta", index, delta });
+    out += sse({ type: "content_block_stop", index });
+    index++;
+  };
+  if (opts.thinking) block({ type: "thinking", thinking: opts.thinking.text, ...(opts.thinking.signature ? { signature: opts.thinking.signature } : {}) });
+  if (opts.text) block({ type: "text", text: opts.text });
+  for (const tool of opts.tools ?? []) block({ type: "tool_use", id: tool.id, name: tool.name, input: {} }, { type: "input_json_delta", partial_json: tool.json });
+  out += sse({ type: "message_delta", delta: { stop_reason: "max_tokens" }, usage: { output_tokens: 32_000 } });
+  return out + sse({ type: "message_stop" });
+}
+
 /** Vollständige Antwort mit einem Textblock je Eintrag, optional mit usage in message_start und message_delta */
 export function textReply(first: string, more: string[] = [], usage: { start?: object; end?: object } = {}): string {
   const blocks = [first, ...more];
@@ -85,9 +106,18 @@ export interface ApiFake {
 }
 
 /** Antwort mit Werkzeugaufrufen (stop_reason tool_use), optional mit Text davor und usage */
-export function toolReply(uses: { id: string; name: string; input?: object }[], opts: { text?: string; usage?: { start?: object; end?: object } } = {}): string {
+export function toolReply(uses: { id: string; name: string; input?: object }[], opts: {
+  text?: string;
+  thinking?: { text: string; signature: string };
+  usage?: { start?: object; end?: object };
+} = {}): string {
   let out = sse({ type: "message_start", message: { id: "msg_t", ...(opts.usage?.start ? { usage: opts.usage.start } : {}) } });
   let index = 0;
+  if (opts.thinking) {
+    out += sse({ type: "content_block_start", index, content_block: { type: "thinking", thinking: opts.thinking.text, signature: opts.thinking.signature } });
+    out += sse({ type: "content_block_stop", index });
+    index++;
+  }
   if (opts.text) {
     out += sse({ type: "content_block_start", index, content_block: { type: "text", text: "" } });
     out += sse({ type: "content_block_delta", index, delta: { type: "text_delta", text: opts.text } });

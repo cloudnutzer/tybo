@@ -15,6 +15,7 @@
  */
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { supabaseFetch } from "./supabase-request";
 
 let shared: SupabaseClient | undefined;
 
@@ -22,7 +23,7 @@ let shared: SupabaseClient | undefined;
 export function getSupabase(env: Record<string, string | undefined> = process.env): SupabaseClient | null {
   if (shared) return shared;
   const { SUPABASE_URL: url, SUPABASE_SERVICE_ROLE_KEY: serviceKey } = env;
-  if (url && serviceKey) shared = createClient(url, serviceKey);
+  if (url && serviceKey) shared = createClient(url, serviceKey, { db: { retry: false }, global: { fetch: supabaseFetch as typeof fetch } });
   return shared ?? null;
 }
 

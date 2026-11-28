@@ -190,13 +190,16 @@ export function setupApp(options: Options = {}) {
     return Response.json({ error: "unbekannt" }, { status: 404 });
   };
 
-  const settings = { open: false };
-  const createSettingsView = () => ({
-    show() { settings.open = true; },
-    hide() { settings.open = false; },
-    isOpen: () => settings.open,
-    hasUnsavedChanges: () => false,
-  });
+  const settings = { open: false, logout: () => Promise.resolve() };
+  const createSettingsView = (deps: { logout: () => Promise<void> }) => {
+    settings.logout = deps.logout;
+    return {
+      show() { settings.open = true; },
+      hide() { settings.open = false; },
+      isOpen: () => settings.open,
+      hasUnsavedChanges: () => false,
+    };
+  };
   const settingsTabFromHash = (hash: string) => (String(hash).startsWith("#/einstellungen") ? "agenten" : null);
   const settingsHash = (tab: string) => "#/einstellungen/" + tab;
   const setInterval = (fn: () => void) => { intervals.push(fn); return intervals.length; };
@@ -316,7 +319,7 @@ describe("Anwesenheit aus app.js (Issue #226)", () => {
   test("Abmelden nimmt die Anwesenheit zurück, bevor abgemeldet wird", async () => {
     const app = setupApp({ stored: "dm" });
     await settle();
-    app.elements["logout"].dispatch("click");
+    await app.settings.logout();
     await settle();
     await app.beaconsDone();
     expect(app.beacons.at(-1)!.body).toMatchObject({ gone: true });

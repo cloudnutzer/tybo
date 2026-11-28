@@ -24,6 +24,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { ClientSource } from "../store/supabase/messages";
 import { byDue, changeRow, FIXED_ID_PATTERN, newRow, validCondition, type ScheduledTask, type ScheduleKind, type ScheduleStatus, type ScheduleStore } from "./contract";
+import { DELIVERY_NOTICE_PREFIX, PLANNER_ERRORS } from "./delivery-notice";
 
 const TABLE = "scheduled_tasks";
 
@@ -175,11 +176,19 @@ export function supabaseScheduleStore(clientSource: ClientSource): ScheduleStore
           after = String((result.data as Row[])[result.data.length - 1].id);
         }
       }),
-    due: (now, limit, kind) =>
+    recentUnconfirmed: (since, limit) => withClient<ScheduledTask[] | null>(null, async client => {
+      if (!Number.isFinite(since.getTime()) || !(limit > 0)) return [];
+      const result = await answered(() => client.from(TABLE).select("*").eq("kind", "reminder")
+        .gte("updated_at", since.toISOString()).or(`status.eq.failed,last_error.like.${DELIVERY_NOTICE_PREFIX}*,and(status.eq.done,last_error.in.("${PLANNER_ERRORS.unclear}","${PLANNER_ERRORS.orphaned}"))`)
+        .order("updated_at", { ascending: false }).order("id", { ascending: true }).limit(Math.floor(limit)));
+      return result && Array.isArray(result.data) ? rows(result) : null;
+    }),
+    due: (now, limit, kind, retryNotSentBefore) =>
       withClient<ScheduledTask[]>([], async client => {
         if (!Number.isFinite(now.getTime()) || !(limit > 0)) return [];
         let query = client.from(TABLE).select("*").eq("status", "pending").lte("due_at", now.toISOString());
         if (kind !== undefined) query = query.eq("kind", kind);
+        if (retryNotSentBefore) query = query.or(`last_error.is.null,and(last_error.neq."${PLANNER_ERRORS.notSent}",last_error.neq."${DELIVERY_NOTICE_PREFIX + PLANNER_ERRORS.notSent}"),updated_at.lte.${retryNotSentBefore.toISOString()}`);
         return rows(
           await answered(() =>
             query

@@ -15,8 +15,13 @@ import { enteredChanges, envValues, invalid, writeEnv } from "./common";
 import { ensurePushKeys, PUSH_KEY_TEXT } from "../../web/bot-push";
 import type { ApplyResult } from "../model";
 import type { SetupContext } from "../context";
+import { publicNetwork } from "../network";
 
-const enabled = (v: SetupValues) => v.WEB_ENABLED === "true";
+const enabled = (v: SetupValues) => v.WEB_ENABLED?.trim().toLowerCase() === "true";
+export const PUBLIC_NETWORK_CONFIRM = "WEB_PUBLIC_NETWORK_CONFIRM";
+export const PUBLIC_NETWORK_WARNING = "Dieser Rechner hat eine öffentliche Adresse. Mit „Heimnetz“ kann die WebUI aus dem Internet erreichbar sein, ohne HTTPS und nur durch das Passwort geschützt.";
+export const NETWORK_UNKNOWN_WARNING = "Die Netzadressen ließen sich nicht prüfen. Eine öffentliche Adresse ist nicht ausgeschlossen. Bitte erneut versuchen oder „Nur dieser Rechner“ wählen.";
+const allInterfaces = (v: SetupValues) => enabled(v) && v.WEB_HOST?.trim() === "0.0.0.0";
 
 export const WEBUI_FIELDS: SetupField[] = [
   {
@@ -54,9 +59,28 @@ export const WEBUI_FIELDS: SetupField[] = [
     visible: enabled,
     validate: v => (/^\d{1,5}$/.test(v) && Number(v) >= 1 && Number(v) <= 65535 ? null : "Port muss eine Zahl von 1 bis 65535 sein"),
   },
+  {
+    name: PUBLIC_NETWORK_CONFIRM,
+    label: `${PUBLIC_NETWORK_WARNING} Trotzdem?`,
+    kind: "confirm",
+    transient: true,
+    help: "Nur für dieses Speichern. Eine Firewall kann den Zugang verhindern; tybo prüft sie nicht und richtet keine ein.",
+    visible: allInterfaces,
+  },
 ];
 
-const NAMES = WEBUI_FIELDS.map(f => f.name);
+const NAMES = WEBUI_FIELDS.filter(f => !f.transient).map(f => f.name);
+
+function describeFields(ctx: SetupContext): SetupField[] {
+  const network = publicNetwork(ctx);
+  return WEBUI_FIELDS.map(field => {
+    if (field.name === PUBLIC_NETWORK_CONFIRM) return { ...field, visible: (v: SetupValues) => network === "public" && allInterfaces(v) };
+    if (field.name === "WEB_HOST" && network !== "local") {
+      return { ...field, help: `${field.help} ${network === "public" ? PUBLIC_NETWORK_WARNING : NETWORK_UNKNOWN_WARNING}` };
+    }
+    return field;
+  });
+}
 
 export const webuiStep: SetupStep = {
   id: "webui",
@@ -64,6 +88,7 @@ export const webuiStep: SetupStep = {
   description: "Optional: mit dem Bot im Browser chatten, auch vom Handy im Heimnetz.",
   optional: true,
   fields: WEBUI_FIELDS,
+  describeFields,
 
   async status(ctx) {
     const existing = await envValues(ctx, NAMES);
@@ -81,8 +106,17 @@ export const webuiStep: SetupStep = {
     const merged = mergeValues(existing, values);
     const config = loadWebConfig(merged);
     if (config.status === "invalid") return { ok: false, message: config.reason, changed: [] };
+    // Vor .env, Sicherung und Push-Schlüsseln: gespeicherter Host und
+    // Wiederaktivierung zählen ebenso; eine alte Zustimmung zählt nie.
+    if (allInterfaces(merged)) {
+      const network = publicNetwork(ctx);
+      if (network === "unknown") return { ok: false, message: `${NETWORK_UNKNOWN_WARNING} Nichts wurde geändert.`, changed: [] };
+      if (network === "public" && values[PUBLIC_NETWORK_CONFIRM] !== "true") {
+        return { ok: false, message: `${PUBLIC_NETWORK_WARNING} Bitte ausdrücklich bestätigen. Nichts wurde geändert.`, changed: [] };
+      }
+    }
     const result = await writeEnv(ctx, enteredChanges(WEBUI_FIELDS, values, merged));
-    if (!result.ok || merged.WEB_ENABLED !== "true") return result;
+    if (!result.ok || !enabled(merged)) return result;
     return withPushKeys(result, ctx);
   },
 };

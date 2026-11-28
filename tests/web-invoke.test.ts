@@ -217,6 +217,28 @@ async function listen(ctx: Ctx, id: string) {
 }
 
 describe("[INVOKE:critic|…] aus einer Antwort im Browser", () => {
+  test("Beispiele bleiben live, im Kopiertext, nach Neuladen und im Telegram-Spiegel", async () => {
+    const example = "```text\n[REMEMBER: Nur ein Beispiel]\n[INVOKE:critic|Nur erklärt?]\n```";
+    const ctx = await start({ replies: { general: `${example}\n\n[REMEMBER: Wirksamer Fakt]` } });
+    const sse = await listen(ctx, "topic-30");
+    expect((await api(ctx, "/api/conversations/topic-30/messages", { text: "Tags erklären" })).status).toBe(202);
+    await sse.settled();
+    await sse.close();
+    expect(ctx.calls.map(c => c.agent)).toEqual(["general"]);
+    const live = sse.messages().filter((m: any) => m.role === "assistant");
+    expect(live).toHaveLength(1);
+    expect(live[0].copyText).toBe(example);
+    expect(live[0].html).toContain("[REMEMBER: Nur ein Beispiel]");
+    expect(live[0].html).toContain("[INVOKE:critic|Nur erklärt?]");
+    expect(live[0].html).not.toContain("Wirksamer Fakt");
+    const history = await (await api(ctx, "/api/conversations/topic-30/messages")).json();
+    expect(history.messages.find((m: any) => m.id === live[0].id).copyText).toBe(example);
+    expect(ctx.telegram).toEqual([
+      `plain ${GROUP} 30 Du (Web): Tags erklären`,
+      `send general ${GROUP} 30 ${example}`,
+    ]);
+  });
+
   test("erscheint als eigene Nachricht von Critic, live und nach dem Neuladen; Telegram vom Critic-Bot", async () => {
     const ctx = await start({
       budget: 3,

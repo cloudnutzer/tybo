@@ -53,7 +53,7 @@ const STEP_VARIABLES: Record<string, string[]> = {
   datenbank: ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_ANON_KEY"],
   suche: ["EMBEDDING_PROVIDER", "EMBEDDING_MODEL", "OPENAI_API_KEY", "GEMINI_API_KEY", "OLLAMA_URL"],
   profil: ["USER_NAME", "USER_TIMEZONE"],
-  modelle: ["OPENROUTER_API_KEY", "OPENROUTER_MODEL", "OLLAMA_MODEL", "FALLBACK_OFFLINE_ONLY"],
+  modelle: ["OPENROUTER_API_KEY", "FALLBACK_K3", "OPENROUTER_MODEL", "OLLAMA_MODEL", "FALLBACK_OFFLINE_ONLY", "SESSION_MODE"],
   sprache: ["SPEECH_STT", "SPEECH_TTS", "SPEECH_CALL_MODEL", "ELEVENLABS_API_KEY"],
   webui: ["WEB_ENABLED", "WEB_PASSWORD", "WEB_HOST", "WEB_PORT"],
   zugang: ["WEB_PUBLIC_ORIGIN", "WEB_ACCESS_TEAM", "WEB_ACCESS_AUD"],
@@ -113,6 +113,28 @@ describe("Gliederung nach tybo setup", () => {
     }
     expect([...seen].filter(([, n]) => n > 1).map(([name]) => name)).toEqual([]);
   });
+
+  test("Kimi K3 steht mit Standardwerten und Wirkung im Modellabschnitt", () => {
+    const section = all.find(s => s.step === "modelle")!;
+    const block = LINES.slice(section.start, section.end).join("\n");
+    for (const [name, value] of Object.entries({
+      FALLBACK_K3: "true", FALLBACK_K3_MODEL: "moonshotai/kimi-k3", FALLBACK_K3_PROVIDER: "Fireworks",
+    })) expect(block.split("\n")).toContain(`# ${name}=${value}`);
+    expect(block).toContain("Reihenfolge: Kimi K3, Claude-CLI, OpenRouter-Modell, Ollama.");
+    expect(block).toContain("Nur genau false");
+    expect(block).toContain("fallback.k3 in config/settings.json geht vor (auch true)");
+    expect(block).toContain("nur mit OpenRouter-Schlüssel und ohne „Nur offline“");
+    expect(block).toContain("OpenRouter darf ausweichen");
+  });
+});
+
+describe("Ersatzstufen in der Repo-Dokumentation", () => {
+  for (const path of ["docs/architecture.md", "docs/faq.md", "docs/erweiterungen.md", "docs/einrichtung.md", "docs/webui/README.md"]) {
+    test(`${path} nennt dieselbe Reihenfolge wie .env.example und die Einstellungen`, () => {
+      const text = readFileSync(join(ROOT, path), "utf8").replace(/\s+/g, " ");
+      expect(text).toContain("Reihenfolge: Kimi K3, Claude-CLI, OpenRouter-Modell, Ollama.");
+    });
+  }
 });
 
 describe("entfallene Inhalte", () => {

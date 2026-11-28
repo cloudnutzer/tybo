@@ -45,7 +45,14 @@ describe("startWebUi", () => {
 
 describe("Server importiert src/lib nicht", () => {
   test("settings.ts, instructions.ts und models.ts ohne Importe aus src/lib, src/agents oder src/bot", async () => {
-    for (const name of ["settings.ts", "engines.ts", "instructions.ts", "models.ts", "openrouter-key.ts", "server.ts"]) {
+    for (const name of ["settings.ts", "engines.ts", "instructions.ts", "models.ts", "openrouter-key.ts", "server.ts", "file-routes.ts", "route-http.ts",
+      "conversation-message-routes.ts", "conversation-action-routes.ts", "conversation-list-routes.ts",
+      "conversation-routes.ts", "topic-routes.ts", "conversation-route-types.ts",
+      "speech-routes.ts", "tts-routes.ts", "voice-routes.ts", "call-probe-routes.ts",
+      "voice-agent-routes.ts", "voice-wizard-routes.ts",
+      "server-access.ts", "server-api-routes.ts", "server-apis.ts", "server-call.ts",
+      "server-conversations.ts", "server-http.ts", "server-lifecycle.ts", "server-listener.ts",
+      "server-push.ts", "server-request.ts", "server-subscriptions.ts", "server-types.ts"]) {
       const src = await Bun.file(join(repo, "src", "web", name)).text();
       const imports = [...src.matchAll(/^import[^;]*from\s+"([^"]+)"/gm)].map(m => m[1]);
       for (const path of imports) {

@@ -8,12 +8,14 @@
  *   tybo --topic <x>       direkt in ein Gespräch: Name, topic-<n>, <n> oder dm
  *   tybo --dev             gegen `bun run web:dev` (Port 3199, eigener
  *                          Schlüssel data/web-dev/cli-token, liest keine .env)
+ *   tybo web abmelden     alle Browser-Sitzungen beenden, auch bei laufendem Bot;
+ *                          mit --dev nur web:dev (Port 3199)
  *   tybo setup             Einrichtung im Terminal (Issue #65, src/setup/terminal.ts);
  *                          tybo setup <schritt> und tybo setup --liste
  *   tybo setup --web       Einrichtung im Browser (Issue #66, src/setup/web-mode.ts)
  *   tybo job …             Hintergrund-Jobs (Issue #103), wie `bun run job …`
- *   tybo datenbank …       Supabase auf diesem Rechner: start, stop, status,
- *                          sichern (Issue #165, src/setup/local-supabase.ts)
+ *   tybo datenbank …       Supabase sichern (Cloud, eigener Server, lokal),
+ *                          lokal auch start, stop, status (Issues #165, #611)
  *   tybo suche …           Embeddings nach Anbieterwechsel neu berechnen,
  *                          Stand, Abschnitte langer Nachrichten
  *                          (Issue #168, src/setup/search-reindex.ts)
@@ -36,8 +38,9 @@
  *                          ruft denselben Befehl
  *   tybo wartung [--dry-run]
  *                          sichere Posten aufräumen (Test-Simulatoren, Caches,
- *                          eigene Logs) und melden; --dry-run zeigt nur
- *                          (Issue #485, src/lib/maintenance/run.ts)
+ *                          eigene Logs), Ablagen nach 90 Tagen, Verlauf und
+ *                          Uploads nach Einstellung; --dry-run zeigt nur
+ *                          (Issues #485/#579, src/lib/maintenance/run.ts)
  *   tybo erinnerungen importieren [datei]
  *   tybo gedaechtnis ziele-nachholen
  *   tybo gedaechtnis bereinigen --datei <Pfad> | archiv | zurueckholen <Kennung> ...
@@ -121,6 +124,8 @@ export interface TyboOptions {
   maintenance?: Partial<Omit<import("../src/lib/maintenance/items").MaintenanceDeps, "services">> & {
     services?: Partial<Omit<import("../src/lib/maintenance/services").ServiceDeps, "env">>;
   };
+  /** Nur für Tests: Datenlöschung mit Supabase- und Terminal-Attrappen */
+  dataDelete?: Partial<import("../src/lib/store/delete-data").DataDeleteDeps>;
   /** Nur für Tests: tybo deinstallieren mit Attrappen statt launchctl, systemctl, crontab, PM2 und Dateien */
   uninstall?: Partial<import("../src/setup/services/uninstall").UninstallDeps>;
 }
@@ -149,17 +154,19 @@ function usage(): string {
     `  ${BRAND.cli}                  Chat mit dem laufenden Bot (zuletzt genutztes Gespräch, sonst Direktchat)`,
     `  ${BRAND.cli} --topic <Name>   direkt in ein Topic (auch topic-<n>, <n> oder dm)`,
     `  ${BRAND.cli} --dev            gegen bun run web:dev auf Port ${DEV_PORT}`,
+    `  ${BRAND.cli} web abmelden     alle WebUI-Geräte abmelden; --dev nur web:dev (${BRAND.cli} web help)`,
     `  ${BRAND.cli} setup            Einrichtung: Übersicht, dann die offenen Schritte`,
     `  ${BRAND.cli} setup <Schritt>  nur ein Schritt (etwa telegram); --liste nur die Übersicht`,
     `  ${BRAND.cli} setup --web      Einrichtung im Browser (nur dieser Rechner, mit Einmal-Code)`,
     `  ${BRAND.cli} job <start|list|stop|log>  Hintergrund-Jobs (${BRAND.cli} job help)`,
-    `  ${BRAND.cli} datenbank <start|stop|status|sichern>  Supabase auf diesem Rechner (${BRAND.cli} datenbank help)`,
+    `  ${BRAND.cli} datenbank <start|stop|status|sichern>  Supabase sichern; lokal auch steuern (${BRAND.cli} datenbank help)`,
     `  ${BRAND.cli} suche <neu-berechnen|status|abschnitte>  Suche nach Anbieterwechsel neu berechnen, Abschnitte langer Nachrichten (${BRAND.cli} suche help)`,
     `  ${BRAND.cli} routinen         Routinen wie /routinen; einbinden|ausbinden <Label> (${BRAND.cli} routinen help)`,
     `  ${BRAND.cli} dienste [Dienst]  Dienste einrichten (launchd, unter Linux PM2 und systemd-Timer), ohne Angabe alle (${BRAND.cli} dienste help)`,
     `  ${BRAND.cli} pruefen          Prüfbericht über die ganze Einrichtung, Exit-Code 1 bei Fehlern (${BRAND.cli} pruefen help)`,
+    `  ${BRAND.cli} daten loeschen    Datenbank und Bilderordner nach Rückfrage leeren (${BRAND.cli} daten help)`,
     `  ${BRAND.cli} deinstallieren   Hintergrunddienste entfernen; Projektordner, .env und Daten bleiben (${BRAND.cli} deinstallieren help)`,
-    `  ${BRAND.cli} wartung          sichere Posten aufräumen, veraltete Dienste neu starten, melden; --dry-run zeigt nur (${BRAND.cli} wartung help)`,
+    `  ${BRAND.cli} wartung          Caches, Logs, alte Ablagen und auf Wunsch Verlauf aufräumen, Dienste prüfen; --dry-run zeigt nur (${BRAND.cli} wartung help)`,
     `  ${BRAND.cli} erinnerungen importieren [Datei]  alte config/reminders.json einmal übernehmen (${BRAND.cli} erinnerungen help)`,
     `  ${BRAND.cli} gedaechtnis ziele-nachholen  [GOAL:]-Tags aus alten Antworten als Vorschläge vorlegen (${BRAND.cli} gedaechtnis help)`,
     `  ${BRAND.cli} gedaechtnis bereinigen --datei <Pfad>  Fakten per Knöpfen archivieren oder umschreiben; archiv, zurueckholen (${BRAND.cli} gedaechtnis help)`,
@@ -334,6 +341,74 @@ async function chat(options: TyboOptions, root: string, env: Env, args: ChatArgs
     // /wechsel und /neu (Issue #61): beim nächsten Start dort weiter
     onSwitch: conversation => saveState(file, { conversationId: conversation.id }),
   });
+}
+
+/** Widerruf aller Browser-Sitzungen; keine eigenen Browser-Sitzungen im Terminal. */
+async function web(options: TyboOptions, root: string, env: Env, args: string[]): Promise<number> {
+  const out = options.out ?? console.log;
+  const err = options.err ?? console.error;
+  const help = `${BRAND.cli} web abmelden [--dev]\nAlle WebUI-Geräte sofort abmelden. Der Terminal-Zugang bleibt gültig.\nOhne laufenden Bot wird die Sitzungsdatei geleert. --dev spricht nur web:dev auf Port ${DEV_PORT} an.`;
+  if (args.length === 0 || (args.length === 1 && ["help", "--help", "-h"].includes(args[0]))) {
+    out(help);
+    return 0;
+  }
+  if (args[0] !== "abmelden" || args.length > 2 || (args.length === 2 && args[1] !== "--dev")) {
+    err(help);
+    return 2;
+  }
+  const dev = args[1] === "--dev";
+  const success = (count: number) => out(`Alle WebUI-Geräte abgemeldet (${count} ${count === 1 ? "Sitzung" : "Sitzungen"}). Der Terminal-Zugang bleibt gültig.`);
+  if (!dev && !(await botProcessRunning(root))) {
+    const { createProcessLock } = await import("../src/app/lifecycle");
+    const { SessionStore } = await import("../src/web/auth");
+    // Dieselbe Sperre wie beim Bot-Start: kein Start zwischen Lesen und Schreiben.
+    const lock = createProcessLock({ path: join(root, "bot.lock"), root, pid: process.pid });
+    try {
+      if (!(await lock.tryAcquire()).ok) {
+        err("Der Bot wird gerade gestartet. Bitte die Abmeldung erneut versuchen.");
+        return 1;
+      }
+      let count: number;
+      try {
+        const sessions = new SessionStore({ file: join(root, "data", "web-sessions.json") });
+        await sessions.load();
+        count = (await sessions.revokeAll()).length;
+      } finally { await lock.release(); }
+      success(count);
+      return 0;
+    } catch {
+      err("Die WebUI-Sitzungen konnten nicht dauerhaft abgemeldet werden. Schreibrechte im Projektordner prüfen.");
+      return 1;
+    }
+  }
+  // --dev hat keine Bot-Sperre und verwendet immer den Endpunkt, nie die Produktionsdatei.
+  const target = dev ? devTarget(root, options.env) : botTarget(root, env, err);
+  if (typeof target === "number") {
+    if (dev) err("TYBO_DEV_PORT ist keine gültige Portnummer.");
+    return target;
+  }
+  if (!(await readCliToken(target.tokenFile))) {
+    err(`Kein lokaler Schlüssel in ${target.tokenFile}. Die Sitzungsdatei bleibt unverändert.`);
+    return 1;
+  }
+  const failed = await checkLogin(options, root, target);
+  if (failed !== null) return failed;
+  try {
+    const client = new ApiClient({ base: target.base, getToken: tokenFromFile(target.tokenFile), fetch: options.fetch, timeoutMs: options.timeoutMs });
+    const res = await client.request("POST", "/api/logout-all", { keepCurrent: false });
+    if (res.status !== 200) {
+      await res.body?.cancel().catch(() => {});
+      err(`Abmeldung nicht bestätigt (HTTP ${res.status}). Die Sitzungsdatei wird nicht direkt geändert.`);
+      return 1;
+    }
+    const data = await res.json();
+    if (data?.ok !== true || !Number.isSafeInteger(data.revoked) || data.revoked < 0) throw new Error("Ungültige Antwort");
+    success(data.revoked);
+    return 0;
+  } catch {
+    err("Abmeldung nicht bestätigt. Die WebUI antwortet nicht oder ihre Antwort ist ungültig. Bitte erneut versuchen; die Sitzungsdatei wird nicht direkt geändert.");
+    return 1;
+  }
 }
 
 /**
@@ -683,26 +758,54 @@ async function wartung(options: TyboOptions, root: string, env: Env, args: strin
   return runMaintenanceCommand(args, { deps, out: options.out ?? console.log, err: options.err ?? console.error });
 }
 
+/** Datenlöschung verwendet nur die Umgebung des gewählten Projekts, nie den Bot. */
+async function daten(options: TyboOptions, env: Env, args: string[]): Promise<number> {
+  const { runDataDelete } = await import("../src/lib/store/delete-data");
+  const { assetsBucket } = await import("../src/lib/assets/bucket");
+  const { createClient } = await import("@supabase/supabase-js");
+  const { createTerminalPrompter } = await import("../src/setup/prompt");
+  const input = options.stdin ?? process.stdin;
+  const output = options.stdout ?? process.stdout;
+  let prompter: ReturnType<typeof createTerminalPrompter> | undefined;
+  try {
+    return await runDataDelete(args, {
+      isTTY: !!input.isTTY && !!output.isTTY,
+      bucket: assetsBucket(env),
+      client: () => env.SUPABASE_URL?.trim() && env.SUPABASE_SERVICE_ROLE_KEY?.trim()
+        ? createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false, autoRefreshToken: false } }) : null,
+      ask: question => {
+        prompter ??= createTerminalPrompter(input, output);
+        return prompter.ask(question);
+      },
+      out: options.out ?? console.log,
+      ...options.dataDelete,
+    });
+  } finally { prompter?.close(); }
+}
+
 /** Verteilt die Unterbefehle; gibt den Exit-Code zurück */
 export async function runTybo(options: TyboOptions): Promise<number> {
   const out = options.out ?? console.log;
   const err = options.err ?? console.error;
   const root = options.root ?? projectRoot(options.env);
-  const dotenv = parseEnvFile(await readFile(join(root, ".env"), "utf8").catch(() => ""));
-  const env: Env = { ...options.env, ...dotenv };
   const [command, ...rest] = options.args;
+  const dotenv = command === "web" && rest.includes("--dev")
+    ? {} : parseEnvFile(await readFile(join(root, ".env"), "utf8").catch(() => ""));
+  const env: Env = { ...options.env, ...dotenv };
 
   if (command === "help" || command === "--help" || command === "-h") {
     out(usage());
     return 0;
   }
   if (command === "setup") return setup(options, root, rest);
+  if (command === "web") return web(options, root, env, rest);
   if (command === "job") return job(options, root, rest);
   if (command === "datenbank") return datenbank(options, root, env, rest);
   if (command === "suche") return suche(options, root, env, rest);
   if (command === "routinen") return routinen(options, root, env, rest);
   if (command === "dienste") return dienste(options, root, rest);
   if (command === "pruefen") return pruefen(options, root, rest);
+  if (command === "daten") return daten(options, env, rest);
   if (command === "deinstallieren") return deinstallieren(options, root, rest);
   if (command === "wartung") return wartung(options, root, env, rest);
   if (command === "erinnerungen") return erinnerungen(options, root, env, rest);

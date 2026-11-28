@@ -49,6 +49,9 @@ describe("/voice", () => {
     let turns = 0;
     await createVoiceReply(voiceDeps({ enabled: () => false, runTurn: async () => (turns++, "") }), typing(ctx.log))(ctx, "1", undefined, "general", "hi");
     expect(ctx.log).toEqual([`reply:${VOICE_TEXT.off}`]);
+    expect(ctx.log[0]).toContain("Die Sprachausgabe ist noch nicht eingerichtet.");
+    expect(ctx.log[0]).toContain("lokale Stimme mit tybo setup sprache");
+    expect(ctx.log[0]).toContain("Cloud-Stimme ELEVENLABS_API_KEY plus ELEVENLABS_VOICE_ID oder GEMINI_API_KEY");
     expect(turns).toBe(0);
   });
 
@@ -68,13 +71,18 @@ describe("/voice", () => {
     const ctx = chat();
     await createVoiceReply(voiceDeps({ speak: async () => null }), typing(ctx.log))(ctx, "1", undefined, "general", "x");
     expect(ctx.log).toEqual(["typing:start", `reply:${VOICE_TEXT.noAudio}`, "text:Antwort auf x", "typing:stop"]);
+    expect(ctx.log[1]).toContain("Prüfe die Stimme mit tybo setup sprache.");
+    expect(ctx.log[1]).toContain("Hier ist die Antwort als Text:");
   });
 
-  test("Fehler: Entschuldigung, Tippen endet", async () => {
+  test("Fehler: deutscher Hinweis mit nächstem Schritt, Tippen endet", async () => {
     const ctx = chat();
     const errors: string[] = [];
     await createVoiceReply(voiceDeps({ runTurn: async () => { throw new Error("weg"); }, logError: m => errors.push(m) }), typing(ctx.log))(ctx, "1", undefined, "general", "x");
     expect(ctx.log).toEqual(["typing:start", `reply:${VOICE_TEXT.failed}`, "typing:stop"]);
+    expect(ctx.log[1]).toContain("Deine Sprachanfrage konnte nicht verarbeitet werden.");
+    expect(ctx.log[1]).toContain("tybo pruefen");
+    expect(ctx.log[1]).toContain("Einstellungen, Status");
     expect(errors).toEqual(["/voice command error:"]);
   });
 });
@@ -148,7 +156,9 @@ describe("createTelegramCommands", () => {
       board: boardDeps([]),
     });
     const ctx = chat();
-    await run(ctx, "-100", 7, "/probe x", match);
+    await run(ctx, "-100", 7, "/probe@research_bot x", match);
+    expect(context!.text).toBe("/probe@research_bot x");
+    expect(context!.args).toBe("x");
     expect(context!.channel).toBe("telegram");
     expect(context!.agent).toBe("finance");
     expect(context!.sessionKey).toBe(sessionKeyFor("-100", 7));

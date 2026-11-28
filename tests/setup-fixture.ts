@@ -12,7 +12,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandResult, CommandRunner, SetupContext } from "../src/setup/context";
-import type { ProbeResult, Providers } from "../src/setup/providers";
+import type { Providers } from "../src/setup/providers";
 
 export const root = await mkdtemp(join(tmpdir(), "tybo-setup-"));
 export const cleanup = () => rm(root, { recursive: true, force: true });
@@ -55,13 +55,14 @@ export interface Call {
   args: unknown[];
 }
 
-export type FakeProviders = Providers & { calls: Call[]; results: Partial<Record<keyof Providers, ProbeResult & Record<string, unknown>>> };
+type ProviderResults = { [K in keyof Providers]?: Awaited<ReturnType<Providers[K]>> };
+export type FakeProviders = Providers & { calls: Call[]; results: ProviderResults };
 
 /** Anbieter-Attrappe: standardmäßig alles ok, einzelne Ergebnisse überschreibbar */
 export function fakeProviders(results: FakeProviders["results"] = {}): FakeProviders {
   const calls: Call[] = [];
   const make =
-    (method: keyof Providers, fallback: ProbeResult & Record<string, unknown>) =>
+    <K extends keyof Providers>(method: K, fallback: Awaited<ReturnType<Providers[K]>>) =>
     async (...args: unknown[]) => {
       calls.push({ method, args });
       return (results[method] ?? fallback) as any;
@@ -74,6 +75,8 @@ export function fakeProviders(results: FakeProviders["results"] = {}): FakeProvi
     telegramCheckGroup: make("telegramCheckGroup", { ok: true, message: "Forum-Gruppe gefunden, der Bot ist Admin." }),
     supabaseQuery: make("supabaseQuery", { ok: true, message: "Supabase erreichbar." }),
     supabaseWriteProbe: make("supabaseWriteProbe", { ok: true, message: "Schreibprobe bestanden." }),
+    supabaseSchemaProbe: make("supabaseSchemaProbe", { state: "ok" }),
+    supabaseMessageWriteProbe: make("supabaseMessageWriteProbe", { ok: true, message: "Nachrichten-Schreibprobe bestanden." }),
     claudeVersion: make("claudeVersion", { ok: true, message: "Claude CLI 2.1.300" }),
     claudeProbe: make("claudeProbe", { ok: true, message: "Claude CLI ist angemeldet und antwortet." }),
     engineCheck: make("engineCheck", { ok: true, message: "Codex 0.155.1 ist angemeldet." }),
@@ -123,6 +126,7 @@ export async function makeCtx(
     settingsPath,
     home: join(dir, "home"),
     platform: "darwin" as NodeJS.Platform,
+    networkAddresses: () => [],
     bunVersion: "1.3.12",
     launchAgentsDir: join(dir, "home", "Library", "LaunchAgents"),
     // Ausdrücklich im Testordner, nie PM2_HOME oder ~/.pm2 des Rechners

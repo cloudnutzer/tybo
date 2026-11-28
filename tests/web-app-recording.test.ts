@@ -93,6 +93,7 @@ function domError(name: string) {
 }
 
 interface Options {
+  narrow?: boolean;
   secure?: boolean;
   /** false: navigator.mediaDevices fehlt */
   devices?: boolean;
@@ -226,7 +227,7 @@ function setup(options: Options = {}) {
       getItem: (key: string) => store[key] ?? null,
       setItem: (key: string, value: string) => { store[key] = value; },
     },
-    matchMedia: () => ({ matches: false }),
+    matchMedia: (query: string) => ({ matches: !!options.narrow && query === "(max-width: 55.99rem)" }),
     getComputedStyle: () => ({ lineHeight: "22", paddingTop: "0", paddingBottom: "0", borderTopWidth: "0", borderBottomWidth: "0" }),
     addEventListener(type: string, fn: (e: any) => void) { (windowListeners[type] ??= []).push(fn); },
     location: { href: "/", hash: "" },
@@ -373,6 +374,33 @@ describe("Knopf nur im sicheren Kontext (Issue #109, Schritt 1)", () => {
 });
 
 describe("Aufnahme-Ablauf (Issue #109, Schritt 2)", () => {
+  test("Handy: Text während der Mikrofonfreigabe lässt Aufnahme, Stopp und Verwerfen erreichbar (Issue #593)", async () => {
+    for (const discard of [false, true]) {
+      const app = setup({ narrow: true, microphone: "manual" });
+      await settle();
+      app.tapRecord();
+      app.type("Text während der Freigabe");
+      expect(app.record.hidden).toBe(true);
+      app.microphoneCalls[0].resolve(app.streams[0]);
+      await settle();
+      expect(app.recorderShown()).toBe(true);
+      expect(app.elements["recorder-stop"].disabled).toBe(false);
+      expect(app.elements["recorder-discard"].hidden).toBe(false);
+      app.advance(3000);
+      if (discard) app.tapDiscard();
+      else app.tapStop();
+      app.recorders[0].deliver(WEBM);
+      await settle();
+      expect(app.recorderShown()).toBe(false);
+      expect(allStopped(app.streams)).toBe(true);
+      expect(app.chips()).toHaveLength(discard ? 0 : 1);
+      expect(app.input.value).toBe("Text während der Freigabe");
+      expect(app.record.hidden).toBe(true);
+      app.type("");
+      expect(app.record.hidden).toBe(false);
+    }
+  });
+
   test("Antippen fragt das Mikrofon an und startet WebM; Zeile mit Zeit statt Feld; die Zeit läuft mit der Uhr", async () => {
     const app = setup();
     await settle();

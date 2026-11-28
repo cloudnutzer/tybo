@@ -146,6 +146,7 @@ describe("Sitzungen", () => {
       ["Pause ohne Frage am Ende", (s) => (s.pause = { toolUseId: "x1", mark: "abcdefabcdef", results: [], uses: [] })],
       ["kein Verlauf", (s) => (s.messages = [])],
       ["Modell leer", (s) => (s.model = "")],
+      ["Systemtext ist kein Text", (s) => (s.system = {})],
       ["Zeitpunkt unlesbar", (s) => (s.updatedAt = "gestern")],
     ];
     const paused: [string, Harm][] = [
@@ -223,6 +224,8 @@ describe("Sitzungen", () => {
 
     /** Sitzung anlegen, dann einen Speicher einsetzen, der vor dem Umbenennen anhält */
     async function heldSave() {
+      // Das Angebot steht vor dem ersten Turn fest; hier wird nur das Schreiben geprüft.
+      fake.use({ tools: reader });
       fake.respond(textReply("erste"));
       const first = await createApiEngine().run(request({ prompt: "Eins" }));
       const before = readFileSync(fileOf(first.sessionId!), "utf8");
@@ -298,7 +301,7 @@ describe("Sitzungen", () => {
     expect(statSync(fake.sessionDir).mode & 0o777).toBe(0o700);
   });
 
-  test("Werkzeugergebnisse gekürzt gespeichert, an die API im selben Lauf ungekürzt", async () => {
+  test("Werkzeugergebnisse vor dem ersten Senden gekürzt, im Folgeturn bytegleich", async () => {
     const long = "x".repeat(TOOL_RESULT_KEEP + 500);
     fake.use({
       tools: {
@@ -310,8 +313,13 @@ describe("Sitzungen", () => {
     fake.respond(toolReply([{ id: "g1", name: "t_gross" }]));
     fake.respond(textReply("ok"));
     const r = await createApiEngine().run(request());
-    expect(fake.lastBody().messages[2].content[0].content).toBe(long);
+    const sent = fake.lastBody().messages[2].content[0].content;
     const stored = readSession(r.sessionId!).messages[2].content[0].content as string;
+    expect(stored).toBe(sent);
+    fake.respond(textReply("weiter"));
+    const next = await createApiEngine().run(request({ prompt: "Weiter", resumeSessionId: r.sessionId }));
+    expect(next.sessionId).toBe(r.sessionId);
+    expect(fake.lastBody().messages[2].content[0].content).toBe(sent);
     expect(stored.length).toBeLessThan(long.length);
     expect(stored.startsWith("x".repeat(TOOL_RESULT_KEEP))).toBe(true);
   });

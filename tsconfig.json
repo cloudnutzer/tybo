@@ -6,6 +6,8 @@
     "target": "ES2022",
     "module": "ES2022",
     "moduleResolution": "bundler",
+    // Gemeinsame Module aus den Edge Functions brauchen Deno-Importpfade mit .ts.
+    "allowImportingTsExtensions": true,
     "esModuleInterop": true,
     "types": ["bun-types"],
 
@@ -17,7 +19,7 @@
     "rootDir": ".",
     "outDir": "dist"
   },
-  // Bot, Skripte, setup/ und deploy/; tests/ läuft nur unter bun test
+  // Produktcode für Deploy und Schnellprüfung; Tests zusätzlich in tsconfig.tests.json.
   "include": [
     "src/**/*.ts",
     "scripts/**/*.ts",

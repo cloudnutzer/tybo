@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { BRAND } from "../src/brand";
 import { SHARE_ACCEPT, SHARE_FILES_FIELD, SHARE_TARGET_PATH, webManifest } from "../src/web/manifest";
+import { DOCUMENTS } from "./document-fixture";
 import { ACCESS_DENIED_TEXT, createWebServer, type WebServer } from "../src/web/server";
 import { renderServiceWorker } from "../src/web/service-worker";
 import { ACCESS, FakeCerts, validJwt } from "./access-fixture";
@@ -175,8 +176,10 @@ describe("Manifest", () => {
       enctype: "multipart/form-data",
       params: { title: "title", text: "text", url: "url", files: [{ name: "dateien", accept: SHARE_ACCEPT }] },
     });
-    // Nur die Arten der Büroklammer: Bilder, PDF, Sprachdateien in den Formaten, die der Server erkennt
-    expect(SHARE_ACCEPT.every(t => /^(image\/(png|jpeg|gif|webp)|application\/pdf|(audio|video)\/[a-z0-9-]+)$/.test(t))).toBe(true);
+    // Einzelne Typen und die neuen Endungen, keine pauschalen Dokumenttypen.
+    for (const doc of DOCUMENTS) expect(SHARE_ACCEPT).toEqual(expect.arrayContaining([doc.mime, "." + doc.ext]));
+    expect(SHARE_ACCEPT).toContain("application/vnd.ms-excel");
+    expect(SHARE_ACCEPT).not.toEqual(expect.arrayContaining(["text/html", "image/svg+xml", ".exe", ".docm"]));
     expect(SHARE_ACCEPT).not.toContain("audio/*");
     expect(SHARE_ACCEPT).toEqual(expect.arrayContaining(["video/mp4", "video/quicktime", "video/webm", "video/x-matroska"]));
   });
@@ -184,11 +187,39 @@ describe("Manifest", () => {
   test("sw.js kennt genau die Typen aus dem Manifest", () => {
     const block = /const SHARE_TYPES = \{([^}]+)\}/.exec(template)![1];
     const types = [...block.matchAll(/"([a-z]+\/[a-z0-9.+-]+)":/g)].map(m => m[1]);
-    expect(types.sort()).toEqual([...SHARE_ACCEPT].sort());
+    expect(types.sort()).toEqual(SHARE_ACCEPT.filter(t => !t.startsWith(".")).sort());
   });
 });
 
 describe("Service Worker legt ab und leitet um", () => {
+  test("Office, CSV und TXT mit variierenden MIME-Typen: fünf Dokumente, nichts ans Netz", async () => {
+    for (const mime of ["passend", "", "application/octet-stream", "application/vnd.ms-excel"]) {
+      const sw = load();
+      const files = DOCUMENTS.map(doc => new File([doc.bytes], doc.name, { type: mime === "passend" ? doc.mime : mime }));
+      expect((await sw.send(shareRequest({ files })))?.status).toBe(303);
+      const [handoff] = await sw.handoffs();
+      expect(handoff.meta.files.map((f: any) => [f.name, f.kind])).toEqual(DOCUMENTS.map(doc => [doc.name, "document"]));
+      expect(handoff.meta.rejected).toEqual([]);
+      expect(sw.netCalls).toEqual([]);
+    }
+  });
+
+  test("Dokumente ohne Endung, HTML und über 20 MB werden beim Teilen abgewiesen", async () => {
+    const sw = load();
+    const files = [
+      new File([DOCUMENTS[0].bytes], "angebot", { type: DOCUMENTS[0].mime }),
+      new File(["Text"], "notiz.html", { type: "text/plain" }),
+      new File([new Uint8Array(20 * MB + 1)], "gross.docx", { type: DOCUMENTS[0].mime }),
+      new File([new Uint8Array(20 * MB)], "grenze.txt", { type: "text/plain" }),
+    ];
+    await sw.send(shareRequest({ files }));
+    const [handoff] = await sw.handoffs();
+    expect(handoff.meta.files.map((f: any) => f.name)).toEqual(["grenze.txt"]);
+    expect(handoff.meta.rejected).toEqual([
+      { name: "angebot", reason: "type" }, { name: "notiz.html", reason: "type" },
+      { name: "gross.docx", reason: "size", kind: "document" },
+    ]);
+  });
   test("Text und zwei Bilder: eine Übergabe im eigenen Cache, 303 auf /#/teilen, nichts ans Netz", async () => {
     const sw = load();
     const res = (await sw.send(shareRequest({ title: "Seite", text: "Schau mal", url: "https://example.org/a", files: [png("a.png"), png("b.png", 80)] })))!;
@@ -231,7 +262,7 @@ describe("Service Worker legt ab und leitet um", () => {
   test("nicht erlaubte, leere, zu große und mehr als fünf Dateien: mit Grund abgewiesen, der Rest bleibt", async () => {
     const sw = load();
     const files = [
-      new File(["x"], "notiz.txt", { type: "text/plain" }),
+      new File(["<html>"], "seite.html", { type: "text/html" }),
       new File([], "leer.png", { type: "image/png" }),
       new File([new Uint8Array(20 * MB + 1).fill(1)], "riesig.jpg", { type: "image/jpeg" }),
       new File([new Uint8Array(21 * MB).fill(1)], "lang.m4a", { type: "audio/mp4" }),
@@ -246,7 +277,7 @@ describe("Service Worker legt ab und leitet um", () => {
     expect(handoff.meta.files.map((f: any) => f.name)).toEqual(["lang.m4a", "brief.pdf", "ohne-typ.webp", "1.png", "2.png"]);
     // Leere Dateien liest Bun aus FormData ohne Namen (Chrome behält ihn): hier nur der Grund
     expect(handoff.meta.rejected.map((r: any) => (r.reason === "empty" ? { reason: r.reason } : r))).toEqual([
-      { name: "notiz.txt", reason: "type" },
+      { name: "seite.html", reason: "type" },
       { reason: "empty" },
       { name: "riesig.jpg", reason: "size", kind: "image" },
       { name: "3.png", reason: "count" },

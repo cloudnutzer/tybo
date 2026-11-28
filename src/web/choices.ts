@@ -92,8 +92,8 @@ export interface ChoiceChange {
 }
 
 /** Arten aus src/lib/choices.ts; andere Werte fallen weg */
-export type ChoiceKindName = "tool" | "review" | "goal" | "topicmap" | "routine" | "thread" | "memory" | "reminder" | "proactive" | "ask" | "call" | "cleanup" | "core" | "secret" | "sprachagent" | "job";
-const CHOICE_KIND_NAMES: readonly ChoiceKindName[] = ["tool", "review", "goal", "topicmap", "routine", "thread", "memory", "reminder", "proactive", "ask", "call", "cleanup", "core", "secret", "sprachagent", "job"];
+export type ChoiceKindName = "tool" | "review" | "goal" | "topicmap" | "routine" | "thread" | "memory" | "reminder" | "proactive" | "ask" | "call" | "cleanup" | "core" | "secret" | "sprachagent" | "job" | "knowledge";
+const CHOICE_KIND_NAMES: readonly ChoiceKindName[] = ["tool", "review", "goal", "topicmap", "routine", "thread", "memory", "reminder", "proactive", "ask", "call", "cleanup", "core", "secret", "sprachagent", "job", "knowledge"];
 /** Höchstens so viele gemerkte neue Fragen (gegen doppelte Meldung aus Zuhörer und Abgleich) */
 const ANNOUNCED_LIMIT = 500;
 

@@ -5,17 +5,20 @@
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmod, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { PROJECT_ROOT } from "../src/setup/context";
+import { defaultRun, PROJECT_ROOT } from "../src/setup/context";
+import { readEnvFile } from "../src/lib/env-file";
 import { createProviders } from "../src/setup/providers";
 import { checkStep } from "../src/setup/steps";
+import { collectReport, formatReport, reportExitCode } from "../src/setup/checks/report";
+import { servicesCheck } from "../src/setup/checks/specials";
 import { autostartStep, PM2_INSTALL } from "../src/setup/steps/autostart";
 import {
   CLAUDE_INSTALL,
   CLAUDE_INSTALL_WINDOWS,
   CLAUDE_NOT_IN_PATH,
-  LOCAL_BIN_PATH_FIX,
+  localBinPathFix,
   MIN_BUN_VERSION,
   prerequisitesStep,
   versionAtLeast,
@@ -147,11 +150,10 @@ describe("Schritt voraussetzungen", () => {
     expect(CLAUDE_INSTALL_WINDOWS).toBe("npm install -g @anthropic-ai/claude-code");
   });
 
-  test("schreibt nichts", async () => {
+  test("Prüfungen schreiben nichts und bieten im Normalfall keine Bestätigung an", async () => {
     const ctx = await makeCtx();
-    await prerequisitesStep.status(ctx);
+    expect((await prerequisitesStep.status(ctx)).canConfirm).toBe(false);
     await prerequisitesStep.test!({}, ctx);
-    expect(prerequisitesStep.apply).toBeUndefined();
     expect(await Bun.file(ctx.envPath).exists()).toBe(false);
   });
 });
@@ -170,8 +172,9 @@ describe("Schritt voraussetzungen: Claude CLI in ~/.local/bin", () => {
    * Kontext mit Antworten je Pfad: "claude" (Suche im PATH) und die Datei in
    * ~/.local/bin. localFile: Datei anlegen (sonst fehlt sie).
    */
-  async function ctxWith(options: { inPath: Answer; local?: Answer; localFile?: boolean; env?: string; platform?: NodeJS.Platform }) {
-    const ctx = await makeCtx({ env: options.env, overrides: { platform: options.platform ?? "linux" } });
+  async function ctxWith(options: { inPath: Answer; local?: Answer; localFile?: boolean; env?: string; platform?: NodeJS.Platform; homeWithSpaces?: boolean }) {
+    const ctx = await makeCtx({ env: options.env, overrides: { platform: options.platform ?? "linux", shell: "/bin/bash" } });
+    if (options.homeWithSpaces) ctx.home = join(ctx.home, "Alex Test");
     const local = join(ctx.home, ".local", "bin", "claude");
     if (options.localFile !== false) {
       await mkdir(dirname(local), { recursive: true });
@@ -188,21 +191,108 @@ describe("Schritt voraussetzungen: Claude CLI in ~/.local/bin", () => {
 
   const claudeOf = (items?: { label: string; ok: boolean; detail: string; fix?: string }[]) => items?.find(i => i.label === "Claude CLI");
 
+  test.each([false, true])("Zustimmung speichert absoluten Einstiegspfad, auch mit Leerzeichen (%s)", async homeWithSpaces => {
+    const example = await readFile(join(PROJECT_ROOT, ".env.example"), "utf8");
+    const { ctx, local } = await ctxWith({ inPath: NOT_FOUND, env: example, homeWithSpaces });
+    expect((await prerequisitesStep.status(ctx)).canConfirm).toBe(true);
+    expect(await readFile(ctx.envPath, "utf8")).toBe(example);
+    expect(await backupsOf(ctx)).toEqual([]);
+    const result = await prerequisitesStep.apply!({ useLocalClaude: "true", CLAUDE_PATH: "/fremdes/programm" }, ctx);
+    expect(result).toMatchObject({ ok: true, changed: ["CLAUDE_PATH"] });
+    expect((await readEnvFile(ctx.envPath)).CLAUDE_PATH).toBe(local);
+    expect((await readFile(ctx.envPath, "utf8")).match(/^CLAUDE_PATH=/gm)).toHaveLength(1);
+    expect(await backupsOf(ctx)).toHaveLength(1);
+    const status = await prerequisitesStep.status(ctx);
+    expect(status).toMatchObject({ state: "erledigt", canConfirm: false });
+    expect((await prerequisitesStep.test!({}, ctx)).ok).toBe(true);
+    expect(JSON.stringify([result, status])).not.toContain(ctx.home);
+    expect((await prerequisitesStep.apply!({ useLocalClaude: "true" }, ctx)).changed).toEqual([]);
+    expect(await backupsOf(ctx)).toHaveLength(1);
+  });
+
+  test("speichert den Link statt des aufgelösten Versionspfads", async () => {
+    const { ctx, local } = await ctxWith({ inPath: NOT_FOUND });
+    const version = join(ctx.home, "claude-version");
+    await writeFile(version, "#!/bin/sh\n", { mode: 0o755 });
+    await rm(local);
+    await symlink(version, local);
+    expect((await prerequisitesStep.apply!({ useLocalClaude: "true" }, ctx)).ok).toBe(true);
+    expect((await readEnvFile(ctx.envPath)).CLAUDE_PATH).toBe(local);
+  });
+
+  test.each([{}, { useLocalClaude: "false" }, { useLocalClaude: "ja" }, { CLAUDE_PATH: "/fremd" }])("ohne ausdrückliche Zustimmung keine Änderung: %j", async values => {
+    const before = "# bleibt\n";
+    const { ctx } = await ctxWith({ inPath: NOT_FOUND, env: before });
+    expect((await prerequisitesStep.apply!(values, ctx)).changed).toEqual([]);
+    expect(await readFile(ctx.envPath, "utf8")).toBe(before);
+    expect(await backupsOf(ctx)).toEqual([]);
+  });
+
+  test.each(["defekt", "gelöscht", "Ordner", "konfiguriert", "anderer Motor"])("prüft vor dem Schreiben erneut: %s", async change => {
+    const { ctx, local } = await ctxWith({ inPath: NOT_FOUND, env: "# bleibt\n" });
+    expect((await prerequisitesStep.status(ctx)).canConfirm).toBe(true);
+    if (change === "defekt") ctx.providers.claudeVersion = async path => path === local ? BROKEN : NOT_FOUND;
+    if (change === "gelöscht" || change === "Ordner") await rm(local);
+    if (change === "Ordner") await mkdir(local);
+    if (change === "konfiguriert") await writeFile(ctx.envPath, "CLAUDE_PATH=/anderes/claude\n");
+    if (change === "anderer Motor") await writeFile(ctx.settingsPath, JSON.stringify({ engine: { default: "codex" } }));
+    const before = await readFile(ctx.envPath, "utf8");
+    expect((await prerequisitesStep.status(ctx)).canConfirm).toBe(false);
+    expect(await prerequisitesStep.apply!({ useLocalClaude: "true" }, ctx)).toMatchObject({ ok: false, changed: [] });
+    expect(await readFile(ctx.envPath, "utf8")).toBe(before);
+    expect(await backupsOf(ctx)).toEqual([]);
+  });
+
+  test("Anmeldehinweise nach Übernahme nennen den ohne PATH erreichbaren Befehl", async () => {
+    const { ctx } = await ctxWith({ inPath: NOT_FOUND });
+    await prerequisitesStep.apply!({ useLocalClaude: "true" }, ctx);
+    ctx.providers.results.claudeProbe = { ok: false, message: "Claude CLI ist nicht angemeldet. Im Terminal „claude“ starten und /login ausführen." };
+    const result = await prerequisitesStep.test!({}, ctx);
+    expect(result.message).toContain("„~/.local/bin/claude“");
+    expect(result.items?.find(i => i.label === "Claude-Anmeldung")?.fix).toBe("~/.local/bin/claude  (dann /login)");
+    ctx.noModelCalls = true;
+    const browser = await prerequisitesStep.test!({}, ctx);
+    expect(browser.ok).toBe(true);
+    expect(browser.message).toContain("„~/.local/bin/claude“");
+    expect(browser.message).not.toContain(ctx.home);
+  });
+
+  test.each([
+    ["lauffähig", "printf '2.1.300 (Claude Code)\\n'", 0o755, true],
+    ["Startfehler", "exit 1", 0o755, false],
+    ["ohne Ausgabe", "exit 0", 0o755, false],
+    ["nicht ausführbar", "printf '2.1.300\\n'", 0o644, false],
+  ] as const)("echter Versionsaufruf einer Testdatei: %s", async (_name, body, mode, expected) => {
+    const { ctx, local } = await ctxWith({ inPath: NOT_FOUND });
+    await writeFile(local, `#!/bin/sh\n${body}\n`);
+    await chmod(local, mode);
+    const provider = createProviders({
+      fetch: ctx.fetch,
+      run: (cmd, options) => cmd[0] === "claude"
+        ? Promise.resolve({ code: -1, stdout: "", stderr: "", spawnError: "ENOENT" })
+        : defaultRun(cmd, options),
+    });
+    ctx.providers.claudeVersion = provider.claudeVersion;
+    expect((await prerequisitesStep.status(ctx)).canConfirm).toBe(expected);
+    expect((await prerequisitesStep.apply!({ useLocalClaude: "true" }, ctx)).ok).toBe(expected);
+    expect((await readEnvFile(ctx.envPath)).CLAUDE_PATH).toBe(expected ? local : undefined);
+  });
+
   test("vorhanden, nicht im PATH: PATH-Hinweis statt Installationsbefehl (status und test)", async () => {
     const { ctx, local, asked } = await ctxWith({ inPath: NOT_FOUND });
     const s = await prerequisitesStep.status(ctx);
     const item = claudeOf(s.items);
     expect(item?.ok).toBe(false);
-    expect(item?.detail).toStartWith("Claude CLI liegt in ~/.local/bin, das ist noch nicht im PATH: neue Sitzung öffnen.");
-    expect(item?.detail).toBe(CLAUDE_NOT_IN_PATH);
-    expect(item?.fix).toBe(LOCAL_BIN_PATH_FIX);
-    expect(item?.fix).toBe('export PATH="$HOME/.local/bin:$PATH"');
+    expect(item?.detail).toStartWith(CLAUDE_NOT_IN_PATH);
+    expect(item?.detail).toContain("Unter Linux zuerst eine neue Sitzung öffnen.");
+    expect(item?.fix).toBe(localBinPathFix(ctx));
+    expect(item?.fix).toBe(`echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc`);
     expect(asked).toEqual(["claude", local]);
 
     const r = await prerequisitesStep.test!({}, ctx);
     expect(r.ok).toBe(false);
     expect(r.message).toContain(CLAUDE_NOT_IN_PATH);
-    expect(claudeOf(r.items)?.fix).toBe(LOCAL_BIN_PATH_FIX);
+    expect(claudeOf(r.items)?.fix).toBe(localBinPathFix(ctx));
     // Kein Probeaufruf, keine Installation
     expect(ctx.providers.calls.map(c => c.method)).not.toContain("claudeProbe");
     expect(ctx.run.calls).toEqual([["git", "--version"], ["git", "--version"]]);
@@ -214,6 +304,27 @@ describe("Schritt voraussetzungen: Claude CLI in ~/.local/bin", () => {
     const r = await prerequisitesStep.test!({}, ctx);
     expect(r.ok).toBe(false);
     expect(r.message).toContain(CLAUDE_NOT_IN_PATH);
+  });
+
+  test.each([
+    ["darwin", "/bin/zsh", ".zshrc"],
+    ["darwin", "/bin/bash", ".bash_profile"],
+    ["linux", "/usr/bin/bash", ".bashrc"],
+    ["linux", "/usr/bin/zsh", ".zshrc"],
+  ] as const)("kopierbare Zeile für %s mit %s", async (platform, shell, file) => {
+    const { ctx } = await ctxWith({ inPath: NOT_FOUND, platform });
+    ctx.shell = shell;
+    const item = claudeOf((await prerequisitesStep.status(ctx)).items);
+    expect(item?.fix).toBe(`echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/${file} && source ~/${file}`);
+    expect(item?.detail.includes("neue Sitzung")).toBe(platform === "linux");
+  });
+
+  test("unbekannte Shell: beschriftete Alternativen, keine geratenen Startdateien", () => {
+    const fix = localBinPathFix({ platform: "darwin", shell: "/bin/fish" });
+    expect(fix).toContain("Für zsh: echo");
+    expect(fix).toContain("Für bash: echo");
+    expect(fix).toContain("~/.bash_profile");
+    expect(fix).not.toContain("~/.bashrc");
   });
 
   test("fehlt ganz: Installationsbefehl", async () => {
@@ -374,6 +485,25 @@ async function writePlist(ctx: { launchAgentsDir: string }, content = "<plist/>"
 }
 
 describe("Schritt autostart (macOS)", () => {
+  test("Prüfbericht: Anmeldungshinweis einmal als pass, ohne Warnung und mit Exit 0", async () => {
+    const ctx = await makeCtx({ env: FULL_ENV, overrides: { run: fakeRun(MAC_COMMANDS) } });
+    await writePlist(ctx);
+    const report = await collectReport({ ctx, steps: [autostartStep], specials: [servicesCheck] });
+    expect(report.lines.filter(l => l.detail.includes("Nach einem Mac-Neustart"))).toEqual([{
+      section: "Einrichtung",
+      label: "Autostart",
+      status: "pass",
+      detail: "launchd-Dienst ist eingerichtet und geladen. Hinweis: Nach einem Mac-Neustart startet tybo erst mit deiner Anmeldung am Bildschirm oder per Bildschirmfreigabe.",
+    }]);
+    expect(report.lines.filter(l => l.status === "warn")).toEqual([]);
+    expect(reportExitCode(report)).toBe(0);
+    const text = formatReport(report).join("\n");
+    expect(text.match(/Nach einem Mac-Neustart/g)).toHaveLength(1);
+    expect(text).not.toContain("Warnungen");
+    expect(text).toEndWith("Alles in Ordnung, tybo kann starten.");
+    expect(ctx.run.calls.every(c => c.join(" ") === "launchctl list")).toBe(true);
+  });
+
   test("Status: leer, geladen, nur Datei, Zustand unbekannt", async () => {
     const ctx = await makeCtx({ overrides: { run: fakeRun({ "launchctl list": LOADED }) } });
     expect((await autostartStep.status(ctx)).state).toBe("fehlt");
@@ -397,7 +527,7 @@ describe("Schritt autostart (macOS)", () => {
     const ctx = await makeCtx({ overrides: { run: fakeRun(MAC_COMMANDS) } });
     const r = await autostartStep.apply!({}, ctx);
     const plist = join(ctx.launchAgentsDir, "ai.tybo.telegram-relay.plist");
-    expect(r).toEqual({ ok: true, message: "Autostart eingerichtet: tybo läuft jetzt und startet mit dem Rechner.", changed: [plist] });
+    expect(r).toEqual({ ok: true, message: "Autostart eingerichtet: tybo läuft jetzt und startet, sobald du an diesem Mac angemeldet bist.", changed: [plist] });
     expect(await readdir(ctx.launchAgentsDir)).toEqual(["ai.tybo.telegram-relay.plist"]);
     const content = await readFile(plist, "utf8");
     expect(content).toContain(`<string>${ctx.root}</string>`);
@@ -449,7 +579,7 @@ describe("Schritt autostart (macOS)", () => {
     answers["launchctl load"] = {};
     ctx.run.calls.length = 0;
     const ok = await autostartStep.apply!({}, ctx);
-    expect(ok).toEqual({ ok: true, message: "Autostart eingerichtet: tybo läuft jetzt und startet mit dem Rechner.", changed: [plist] });
+    expect(ok).toEqual({ ok: true, message: "Autostart eingerichtet: tybo läuft jetzt und startet, sobald du an diesem Mac angemeldet bist.", changed: [plist] });
     expect(ctx.run.calls).toEqual([["launchctl", "list"], ["launchctl", "load", plist]]);
     expect(await readFile(plist, "utf8")).toBe(written);
     answers["launchctl list"] = LOADED;

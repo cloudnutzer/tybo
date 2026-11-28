@@ -9,13 +9,25 @@
  * seit #518). Das echte Schema prüft memory-goals-pg.test.ts. Jeder Fall läuft gegen
  * jeden Weg in WAYS; kein Netz, supabase-js gegen die Attrappe aus
  * memory-fixture.ts.
+ * #578 ergänzt denselben Vertrag für Datei und Supabase: mehrdeutige Suche
+ * und Änderungen per ID, einschließlich des echten Befehlsdienstes.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createBotCommandServices } from "../src/app/command-services";
+import { commandRegistry } from "../src/lib/commands/builtin";
+import { runTelegramCommand } from "../src/lib/commands/telegram";
+import { decideChoice, listChoices } from "../src/lib/choices";
+import { readJsonState } from "../src/lib/json-state";
 import { FACT_DATE_NOTE, memoryDelta } from "../src/lib/memory/context";
 import { getStore, resetStore } from "../src/lib/store";
-import { supabaseMemory } from "../src/lib/store/supabase/memory";
+import { fileMemory } from "../src/lib/store/file/memory";
+import { resetMissingSimilaritiesReport, supabaseMemory } from "../src/lib/store/supabase/memory";
 import type { MemoryItem } from "../src/lib/store/types";
 import { pad, useMemoryTable, type MemoryTableOptions, type Row } from "./memory-fixture";
+import { memoryCommandChoices } from "./memory-command-choices-fixture";
 
 /** Ein Weg zu Fakten und Zielen, in der Sprache des Stores */
 interface Way {
@@ -208,6 +220,7 @@ describe("ohne Supabase: Adapter ohne Client", () => {
     expect(await memory.cancelGoal("x")).toBe(false);
     expect(await memory.changedSince(new Date(0))).toEqual([]);
     expect(await memory.factVectors({ vector: [1], config: { provider: "openai", model: "text-embedding-3-small" } })).toBeNull();
+    expect(await memory.factSimilarities({ vector: [1], config: { provider: "openai", model: "text-embedding-3-small" } })).toBeNull();
     expect(fake.requests).toEqual([]);
   });
 });
@@ -275,4 +288,214 @@ describe("factVectors (#311)", () => {
     expect([...vectors!]).toEqual([["1", [1, 2]]]);
     expect(fake.tableRequests()[0].url.searchParams.get("select")).toBe("id,embedding");
   });
+});
+
+describe("factSimilarities (#742)", () => {
+  const query = { vector: pad([1, 0]), config: { provider: "openai" as const, model: "text-embedding-3-small" } };
+  const warnings = () => {
+    resetMissingSimilaritiesReport();
+    const spy = spyOn(console, "warn").mockImplementation(() => {});
+    cleanups.push(() => spy.mockRestore());
+    return spy;
+  };
+
+  test("Ähnlichkeit je Fakt aus der RPC, mit Anbieter, Modell und Suchvektor; die Tabelle wird nicht gelesen", async () => {
+    const fake = table({
+      rows: [{ type: "fact", content: "a", embedding: "[9]" }],
+      factSimilarities: () => new Response(JSON.stringify([{ id: 1, similarity: 0.75 }, { id: 2, similarity: 0 }, { id: 3, similarity: -0.5 }])),
+    });
+    const similarities = await freshMemory().factSimilarities(query);
+    expect(similarities).not.toBe("fehlt");
+    expect([...(similarities as Map<string, number>)]).toEqual([["1", 0.75], ["2", 0], ["3", -0.5]]);
+    expect(JSON.parse(fake.factSimilarityRequests()[0].body)).toEqual({ p_provider: "openai", p_model: "text-embedding-3-small", query_embedding: pad([1, 0]) });
+    expect(fake.factVectorRequests()).toEqual([]);
+    expect(fake.tableRequests()).toEqual([]);
+  });
+
+  test("Zeilen ohne id oder ohne endliche Zahl zählen nicht", async () => {
+    table({
+      factSimilarities: () => new Response('[{"id":1,"similarity":0.5},{"id":2,"similarity":"NaN"},{"id":3,"similarity":null},{"similarity":0.9},{"id":null,"similarity":0.9},{"id":4}]'),
+    });
+    expect([...((await freshMemory().factSimilarities(query)) as Map<string, number>)]).toEqual([["1", 0.5]]);
+  });
+
+  test("leere Antwort, Fehler oder unlesbare Antwort: null, kein Rückgriff auf die Vektoren", async () => {
+    const spy = warnings();
+    for (const answer of [() => new Response("[]"), () => new Response("x", { status: 500 }), () => new Response("kein json"), () => new Response('{"id":1}'), () => new Response("x", { status: 404 })]) {
+      const fake = table({ rows: [{ type: "fact", content: "a", embedding: "[9]" }], factSimilarities: answer });
+      expect(await freshMemory().factSimilarities(query)).toBeNull();
+      expect(fake.factVectorRequests()).toEqual([]);
+      expect(fake.tableRequests()).toEqual([]);
+      cleanups.pop()!();
+    }
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  test("Datenbank ohne die Funktion (PGRST202 oder 42883): „fehlt“, eine Zeile im Log je Prozess, ohne Inhalte", async () => {
+    const spy = warnings();
+    for (const code of ["PGRST202", "42883"]) {
+      table({ rows: [{ type: "fact", content: "geheimer Fakt", embedding: "[9]" }], factSimilarities: () => new Response(JSON.stringify({ code }), { status: 404 }) });
+      expect(await freshMemory().factSimilarities(query)).toBe("fehlt");
+      expect(await freshMemory().factSimilarities(query)).toBe("fehlt");
+      cleanups.pop()!();
+    }
+    expect(spy).toHaveBeenCalledTimes(1);
+    const line = String(spy.mock.calls[0][0]);
+    expect(line).toContain("20261122_fact_similarities.sql");
+    expect(line).toContain("tybo setup datenbank");
+    expect(line).not.toContain("geheimer Fakt");
+  });
+
+  test("Datei-Ablage: „fehlt“, ohne Anfrage und ohne Zeile im Log", async () => {
+    const spy = warnings();
+    const dir = mkdtempSync(join(tmpdir(), "tybo-similarities-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const memory = fileMemory(() => join(dir, "memory.json"));
+    expect(await memory.factSimilarities(query)).toBe("fehlt");
+    expect(await memory.factVectors(query)).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+/** Ein Datensatz in Anlage-Reihenfolge; Supabase darf ihn in beliebiger Tabellenreihenfolge ablegen. */
+function searchFixture(backend: "file" | "supabase", rows: Row[]) {
+  const seeded = rows.map((row, i) => ({
+    id: String(i + 1), created_at: new Date(Date.UTC(2026, 0, i + 1)).toISOString(), ...row,
+  }));
+  if (backend === "supabase") {
+    const fake = table({ rows: [...seeded].reverse() });
+    return { memory: freshMemory(), rows: () => fake.table };
+  }
+  const dir = mkdtempSync(join(tmpdir(), "tybo-suchvertrag-"));
+  const file = join(dir, "memory.json");
+  const previous = process.env.MEMORY_FILE_PATH;
+  process.env.MEMORY_FILE_PATH = file;
+  cleanups.push(() => {
+    if (previous === undefined) delete process.env.MEMORY_FILE_PATH;
+    else process.env.MEMORY_FILE_PATH = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const converted = seeded.map(row => ({ id: row.id, text: row.content, createdAt: row.created_at,
+    ...(row.archived_at ? { archivedAt: row.archived_at } : {}),
+    ...(row.deadline ? { deadline: row.deadline } : {}),
+    ...(row.completed_at ? { completedAt: row.completed_at } : {}),
+  }));
+  const ofType = (type: string) => converted.filter((_, i) => seeded[i].type === type);
+  writeFileSync(file, JSON.stringify({ facts: ofType("fact"), goals: ofType("goal"), completedGoals: ofType("completed_goal") }));
+  resetStore();
+  expect(getStore().backend).toBe("file");
+  return {
+    memory: getStore().memory,
+    rows: (): Row[] => {
+      const stored = readJsonState<{ facts: Row[]; goals: Row[]; completedGoals: Row[] }>(file)!;
+      return [
+        ...stored.facts.map(row => ({ ...row, type: "fact", content: row.text })),
+        ...stored.goals.map(row => ({ ...row, type: "goal", content: row.text })),
+        ...stored.completedGoals.map(row => ({ ...row, type: "completed_goal", content: row.text, completed_at: row.completedAt })),
+      ];
+    },
+  };
+}
+
+describe.each(["file", "supabase"] as const)("Suchvertrag #578: %s", backend => {
+  test("Suche: nur aktive Fakten und offene Ziele, ohne Groß-/Kleinschreibung, älteste zuerst und limit", async () => {
+    const { memory } = searchFixture(backend, [
+      { type: "fact", content: "Auto archiviert", archived_at: "2026-03-01T00:00:00Z" },
+      { type: "completed_goal", content: "Auto schon erledigt" },
+      { type: "fact", content: "Rechnungen automatisch an Steuerberater" },
+      { type: "goal", content: "Auto prüfen" },
+      { type: "fact", content: "Ich fahre ein altes Auto" },
+      { type: "goal", content: "Auto verkaufen" },
+      { type: "fact", content: "Fahrrad behalten" },
+    ]);
+    expect(contents(await memory.matchingFacts("aUtO", 10))).toEqual(["Rechnungen automatisch an Steuerberater", "Ich fahre ein altes Auto"]);
+    expect(contents(await memory.matchingGoals("aUtO", 10))).toEqual(["Auto prüfen", "Auto verkaufen"]);
+    expect(contents(await memory.matchingFacts("auto", 1))).toEqual(["Rechnungen automatisch an Steuerberater"]);
+    expect(contents(await memory.matchingGoals("auto", 1))).toEqual(["Auto prüfen"]);
+    expect(await memory.matchingFacts("auto", 0)).toEqual([]);
+    expect(await memory.matchingGoals("auto", 0)).toEqual([]);
+    expect(await memory.matchingFacts("Motorrad", 10)).toEqual([]);
+    expect(await memory.matchingGoals("Motorrad", 10)).toEqual([]);
+  });
+
+  for (const type of ["fact", "goal"] as const) {
+    test(`${type}: Prozent, Unterstrich und Backslash sind wörtlich`, async () => {
+      const { memory } = searchFixture(backend, [
+        { type, content: "Quote 100%" }, { type, content: "Quote 1000" },
+        { type, content: "Datei a_b" }, { type, content: "Datei axb" },
+        { type, content: "Pfad C:\\temp" }, { type, content: "Pfad C:temp" },
+      ]);
+      const matching = type === "fact" ? memory.matchingFacts : memory.matchingGoals;
+      expect(contents(await matching("%", 10))).toEqual(["Quote 100%"]);
+      expect(contents(await matching("a_b", 10))).toEqual(["Datei a_b"]);
+      expect(contents(await matching("\\", 10))).toEqual(["Pfad C:\\temp"]);
+    });
+  }
+
+  test("Lesen per ID: Originaltext, richtige Art, kein Archiv oder erledigtes Ziel", async () => {
+    const secret = `Auto Zugang ghp_${"Ab3dE6gH9k".repeat(4)}`;
+    const { memory } = searchFixture(backend, [
+      { type: "fact", content: secret }, { type: "goal", content: "Auto prüfen" },
+      { type: "fact", content: "Auto archiviert", archived_at: "2026-03-01T00:00:00Z" },
+      { type: "completed_goal", content: "Auto erledigt" },
+    ]);
+    expect(await memory.entryById("fact", "1")).toMatchObject({ content: secret, type: "fact" });
+    expect(await memory.entryById("goal", "2")).toMatchObject({ content: "Auto prüfen", type: "goal" });
+    for (const [type, id] of [["goal", "1"], ["fact", "2"], ["fact", "3"], ["goal", "4"], ["fact", "999"], ["goal", "999"]] as const) {
+      expect(await memory.entryById(type, id)).toBeNull();
+    }
+  });
+
+  for (const action of ["forget", "done", "cancel"] as const) {
+    const type = action === "forget" ? "fact" : "goal";
+    test(`${action}: genau gewählte ID, gleiche Texte bleiben unterscheidbar, zweiter Aufruf wirkt nicht`, async () => {
+      const fixture = searchFixture(backend, [
+        { type, content: "Auto prüfen" }, { type, content: "Auto prüfen" },
+        { type: "fact", content: "Archiv bleibt", archived_at: "2026-03-01T00:00:00Z" },
+        { type: "completed_goal", content: "Erledigt bleibt" },
+        { type: type === "fact" ? "goal" : "fact", content: "Andere Art bleibt" },
+      ]);
+      const memory = fixture.memory;
+      const apply = action === "forget" ? memory.deleteFactById : action === "done" ? memory.completeGoalById : memory.cancelGoalById;
+      const before = fixture.rows().map(row => [row.id, row.type, row.content]);
+      for (const id of ["3", "4", "5", "999"]) expect(await apply(id)).toBe(false);
+      expect(fixture.rows().map(row => [row.id, row.type, row.content])).toEqual(before);
+      expect(await apply("2")).toBe(true);
+      expect(await apply("2")).toBe(false);
+      expect(await memory.entryById(type, "2")).toBeNull();
+      expect(await memory.entryById(type, "1")).not.toBeNull();
+      const changed = fixture.rows().find(row => row.id === "2");
+      if (action === "done") {
+        expect(changed?.type).toBe("completed_goal");
+        expect(Number.isFinite(Date.parse(String(changed?.completed_at)))).toBe(true);
+      } else expect(changed).toBeUndefined();
+    });
+
+    test(`${action}: echter Befehlsdienst fragt, Auswahl per ID und Bestätigung mit Text`, async () => {
+      const { memory } = searchFixture(backend, [
+        { type, content: "Rechnungen automatisch an Steuerberater" },
+        { type, content: "Ich fahre ein altes Auto" },
+      ]);
+      const choices = memoryCommandChoices();
+      cleanups.push(() => choices.restore());
+      const replies: string[] = [];
+      const services = createBotCommandServices({ routineMenu: async () => { throw new Error("unerwartet"); } });
+      const text = `/${action} Auto`;
+      await runTelegramCommand({
+        chat: { reply: async text => void replies.push(text) }, chatId: "4711", sessionKey: "dm:4711", agent: "general", text,
+        match: commandRegistry.match(text, "telegram")!, services,
+        working: () => () => {}, resetSession: async () => ({ status: "unavailable" }),
+        agentTurn: async () => undefined, boardMeeting: async () => {},
+      });
+      const matching = type === "fact" ? memory.matchingFacts : memory.matchingGoals;
+      expect(await matching("Auto", 10)).toHaveLength(2);
+      expect(replies).toEqual(["Mehrere Treffer, bitte wähle einen Eintrag in der Auswahl."]);
+      const [choice] = await listChoices();
+      expect(JSON.parse(choice.ref!)).toEqual(["1", "2"]);
+      await decideChoice(choice.id, "e1", "telegram");
+      expect(contents(await matching("Auto", 10))).toEqual(["Rechnungen automatisch an Steuerberater"]);
+      const title = { forget: "Vergessen", done: "Ziel erledigt", cancel: "Ziel gestrichen" }[action];
+      expect(choices.notes.map(n => n.text)).toEqual([`${title}: „Ich fahre ein altes Auto".`]);
+    });
+  }
 });

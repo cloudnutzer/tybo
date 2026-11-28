@@ -1,8 +1,14 @@
 /**
  * Supabase-Adapter für die lesenden Nachrichten-Methoden aus Issue #310:
- * Suche (Edge Function search-memory, sonst eigene Textsuche), Verlauf und
+ * Suche (Edge Function search-memory, sonst dieselbe Stichwortsuche), Verlauf und
  * Topic-Aktivität für die WebUI, Meldungs-Seiten, jüngste Meldung und
  * Dateinachweis. Speichern, recent und boardRows stehen in messages.ts.
+ * Ausschlüsse per Zeilen-ID gelten auch für Antworten älterer Functions;
+ * bleiben dadurch keine Treffer, übernimmt die direkte Textsuche.
+ * Optional nimmt die Prompt-Suche eine eigene Chatliste an. Die Listen-RPC
+ * sortiert Stichworttreffer vor dem Limit, ohne Kennungen in der URL.
+ * Alte Functions und fehlende RPCs lassen die Suche im Einzelchat weiterlaufen,
+ * einmal je Prozess protokolliert. Ohne Liste bleibt das bisherige Verhalten.
  *
  * Wer bei einem Fehler leer antwortet und wer wirft, ist Absicht:
  * - Suche: leer. Ohne Treffer arbeitet der Prompt einfach ohne Fundstellen.
@@ -20,8 +26,11 @@
  */
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { shapeHits } from "../../../../supabase/functions/_shared/chunks";
-import { containsPattern } from "../../../../supabase/functions/_shared/like-pattern";
+import { messageCandidateLimit, messageTextArgs, messageTextQuery, MESSAGE_SEARCH_COLUMNS, rankMessageTextHits, selectMessageHits, validSearchChatIds, withoutMessageIds } from "../../../../supabase/functions/_shared/message-search";
+import { MISSING_FUNCTION_CODES } from "../../../../supabase/functions/_shared/embedding";
+import { warnMemorySearchFallback } from "../../memory-search-scope";
 import { supabaseHeaders } from "../../supabase-keys";
+import { supabaseFetch } from "../../supabase-request";
 import { isDisplayOnly, sessionKeyFor, withoutDisplayOnly, withoutJobReports } from "../message-rules";
 import type { MessageStore } from "../ports";
 import type {
@@ -34,11 +43,12 @@ import type {
   HitsWithFacts,
   MemoryItem,
   Message,
+  MessageSearchOptions,
   TopicActivity,
   TopicActivityChanges,
 } from "../types";
 import { factFromRow } from "./memory";
-import { edgeKey, NOT_DISPLAY_ONLY_FILTER, NOT_JOB_REPORT_FILTER, type ClientSource } from "./messages";
+import { edgeKey, type ClientSource } from "./messages";
 
 const TABLE = "messages";
 const SEARCH_FUNCTION = "search-memory";
@@ -107,6 +117,15 @@ async function rowsOrThrow<T>(task: string, run: () => PromiseLike<QueryResult>)
 interface EdgeAnswer {
   messages: Message[] | null;
   facts: MemoryItem[] | null;
+  singleChat?: boolean;
+}
+
+/** Ungültige Optionen erweitern die Suche nie. */
+function checkedSearchOptions(chatId: string, options: MessageSearchOptions): MessageSearchOptions {
+  if (options.chatIds === undefined) return options;
+  const chatIds = validSearchChatIds(options.chatIds, chatId);
+  if (!chatIds) warnMemorySearchFallback();
+  return { ...options, chatIds };
 }
 
 /**
@@ -118,52 +137,71 @@ interface EdgeAnswer {
  * Antwort aus der Textsuche einer älteren Function, die erst nach dem Limit
  * filtert, und es fehlen womöglich echte Treffer. Der Suchtext geht roh hinaus.
  */
-async function edgeAnswer(chatId: string, query: string, limit: number, facts?: FactWish): Promise<EdgeAnswer> {
+async function edgeAnswer(chatId: string, query: string, limit: number, facts?: FactWish, options: MessageSearchOptions = {}): Promise<EdgeAnswer> {
   const nothing: EdgeAnswer = { messages: null, facts: null };
   let body: unknown;
   try {
     const wish = facts ? { facts: { limit: facts.limit, exclude_ids: facts.excludeIds } } : {};
-    const response = await fetch(`${process.env.SUPABASE_URL}/functions/v1/${SEARCH_FUNCTION}`, {
+    const exclusions = options.excludeIds?.length ? { exclude_ids: options.excludeIds } : {};
+    const textRules = options.minTerms ? { min_terms: options.minTerms } : {};
+    const scope = options.chatIds ? { chat_ids: options.chatIds } : {};
+    const response = await supabaseFetch(`${process.env.SUPABASE_URL}/functions/v1/${SEARCH_FUNCTION}`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...supabaseHeaders(edgeKey()) },
-      body: JSON.stringify({ chat_id: chatId, query: query.slice(0, SEARCH_TEXT_LIMIT), limit, ...wish }),
+      // Ältere Functions kennen exclude_ids nicht; mehr anfordern und hier filtern.
+      body: JSON.stringify({ chat_id: chatId, query: query.slice(0, SEARCH_TEXT_LIMIT), limit: options.chatIds ? limit : messageCandidateLimit(limit, options.excludeIds), ...wish, ...exclusions, ...textRules, ...scope }),
     });
     if (!response.ok) return nothing;
     body = await response.json();
   } catch {
     return nothing;
   }
-  const combined = !Array.isArray(body) && body !== null && typeof body === "object" ? (body as { messages?: unknown; facts?: unknown }) : null;
+  const combined = !Array.isArray(body) && body !== null && typeof body === "object" ? (body as { messages?: unknown; facts?: unknown; memory_scope?: unknown }) : null;
+  const singleChat = !!options.chatIds && combined?.memory_scope !== "own";
+  if (singleChat) warnMemorySearchFallback();
   const rows = combined ? combined.messages : body;
-  const messages = Array.isArray(rows) && !rows.some(row => isDisplayOnly(row?.metadata)) ? withoutJobReports(rows as Message[]) : null;
-  return { messages, facts: Array.isArray(combined?.facts) ? combined.facts.map(factFromRow) : null };
+  // Die Listen-RPC ordnet den Volltext. Ein bereits gekürzter Ausschnitt muss
+  // nicht mehr alle Suchwörter enthalten und darf den SQL-Rang nicht verlieren.
+  const select = (rows: Message[]) => options.chatIds && combined?.memory_scope === "own"
+    ? withoutMessageIds(rows, options.excludeIds).slice(0, limit) : selectMessageHits(rows, query, limit, options);
+  const messages = Array.isArray(rows) && !rows.some(row => isDisplayOnly(row?.metadata)) ? select(withoutJobReports(rows as Message[])) : null;
+  // Nur ausgeschlossene Treffer einer alten Function dürfen den Text-Rückfall nicht verhindern.
+  const filteredAll = Array.isArray(rows) && rows.length > 0 && messages?.length === 0;
+  return { messages: filteredAll ? null : messages, facts: Array.isArray(combined?.facts) ? combined.facts.map(factFromRow) : null, singleChat };
 }
 
 /**
- * Eigene Textsuche: Suchtext wörtlich (Platzhalterzeichen maskiert), ohne
- * Meldungen schon in der Abfrage, damit sie keine echten Treffer aus dem
- * Limit drängen. Neueste zuerst.
+ * Dieselbe Stichwortsuche wie in der Function, ohne Meldungen und Job-Berichte
+ * schon in der Abfrage. Nur ohne thematische Wörter bleibt der Suchtext
+ * wörtlich (Platzhalterzeichen maskiert), etwa für PIN oder VPN?.
  */
-function textQuery(client: SupabaseClient, chatId: string, query: string, limit: number) {
-  const matching = client.from(TABLE).select("*").eq("chat_id", chatId).ilike("content", containsPattern(query));
-  return matching.or(NOT_DISPLAY_ONLY_FILTER).or(NOT_JOB_REPORT_FILTER).order("created_at", { ascending: false }).limit(limit);
+function textQuery(client: SupabaseClient, chatId: string, query: string, limit: number, options: MessageSearchOptions = {}) {
+  return messageTextQuery(client.from(TABLE).select(MESSAGE_SEARCH_COLUMNS).eq("chat_id", chatId), query, limit, options);
 }
 
 /** Textsuche; Fehler ergeben eine leere Liste */
-async function textHits(client: SupabaseClient, chatId: string, query: string, limit: number): Promise<Message[]> {
-  const outcome = await readRows<Message>(() => textQuery(client, chatId, query, limit));
-  return outcome.ok ? withoutJobReports(withoutDisplayOnly(outcome.rows)) : [];
+async function textHits(client: SupabaseClient, chatId: string, query: string, limit: number, options: MessageSearchOptions = {}): Promise<Message[]> {
+  if (options.chatIds) {
+    const outcome = await readRows<Message>(() => client.rpc("search_messages_in_chats", messageTextArgs(options.chatIds!, query, limit, options)));
+    if (outcome.ok) return outcome.rows;
+    if (!MISSING_FUNCTION_CODES.includes(causeCode(outcome.cause))) return [];
+    warnMemorySearchFallback();
+  }
+  const outcome = await readRows<Message>(() => textQuery(client, chatId, query, limit, options));
+  return outcome.ok ? rankMessageTextHits(withoutJobReports(withoutDisplayOnly(outcome.rows)), query, limit, options) : [];
 }
 
 /**
- * Suche in einem Chat: erst nach Bedeutung über die Edge Function, sonst nach
+ * Suche in einem Chat oder optional in der eigenen Chatliste: erst nach Bedeutung über die Edge Function, sonst nach
  * Text. Die Edge Function durchsucht auch die Abschnitte langer Nachrichten
  * (message_chunks). Treffer langer Nachrichten kommen in beiden Wegen nur als
  * Ausschnitt um die Suchbegriffe (excerpt: true), nie als ganzer Text; das
  * kürzt auch Antworten einer älteren Edge Function ohne Ausschnitte.
  */
-export async function searchChat(client: SupabaseClient, chatId: string, query: string, limit: number): Promise<Message[]> {
-  return shapeHits((await edgeAnswer(chatId, query, limit)).messages ?? (await textHits(client, chatId, query, limit)), query);
+export async function searchChat(client: SupabaseClient, chatId: string, query: string, limit: number, options: MessageSearchOptions = {}): Promise<Message[]> {
+  options = checkedSearchOptions(chatId, options);
+  const answer = await edgeAnswer(chatId, query, limit, undefined, options);
+  return shapeHits(answer.messages ?? (await textHits(client, chatId, query, limit, answer.singleChat ? { ...options, chatIds: undefined } : options)), query);
 }
 
 /**
@@ -176,13 +214,14 @@ export async function searchChatChecked(client: SupabaseClient, chatId: string, 
   const { messages } = await edgeAnswer(chatId, query, limit);
   if (messages?.length) return shapeHits(messages, query);
   const rows = await rowsOrThrow<Message>("Nachrichten suchen", () => textQuery(client, chatId, query, limit));
-  return shapeHits(withoutJobReports(withoutDisplayOnly(rows)), query);
+  return shapeHits(rankMessageTextHits(withoutJobReports(withoutDisplayOnly(rows)), query, limit), query);
 }
 
 /** Wie searchChat, dazu Fakten aus demselben Vektor; der Bot rechnet dafür keinen eigenen */
-export async function searchChatWithFacts(client: SupabaseClient, chatId: string, query: string, limit: number, facts: FactWish): Promise<HitsWithFacts> {
-  const answer = await edgeAnswer(chatId, query, limit, facts);
-  return { messages: shapeHits(answer.messages ?? (await textHits(client, chatId, query, limit)), query), facts: answer.facts };
+export async function searchChatWithFacts(client: SupabaseClient, chatId: string, query: string, limit: number, facts: FactWish, options: MessageSearchOptions = {}): Promise<HitsWithFacts> {
+  options = checkedSearchOptions(chatId, options);
+  const answer = await edgeAnswer(chatId, query, limit, facts, options);
+  return { messages: shapeHits(answer.messages ?? (await textHits(client, chatId, query, limit, answer.singleChat ? { ...options, chatIds: undefined } : options)), query), facts: answer.facts };
 }
 
 // ---------------------------------------------------------------------------
@@ -367,13 +406,13 @@ export function supabaseMessageReads(clientSource: ClientSource): SupabaseMessag
     return client;
   };
   return {
-    async search(chatId, query, limit) {
+    async search(chatId, query, limit, options) {
       const client = clientSource();
-      return client ? searchChat(client, chatId, query, limit) : [];
+      return client ? searchChat(client, chatId, query, limit, options) : [];
     },
-    async searchWithFacts(chatId, query, limit, facts) {
+    async searchWithFacts(chatId, query, limit, facts, options) {
       const client = clientSource();
-      return client ? searchChatWithFacts(client, chatId, query, limit, facts) : { messages: [], facts: null };
+      return client ? searchChatWithFacts(client, chatId, query, limit, facts, options) : { messages: [], facts: null };
     },
     async history(chatId, topicId, options) {
       const client = clientSource();

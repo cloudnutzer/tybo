@@ -71,10 +71,11 @@ export interface ModelAndEffort {
 
 /** Form von config/settings.json (Settings in src/lib/settings.ts) */
 export interface SettingsData {
+  retention?: { history?: string };
   defaults?: ModelAndEffort;
   agents?: Record<string, ModelAndEffort & { engine?: string }>;
   aux?: { judge?: string; distill?: string; review?: string; threads?: string; "call-summary"?: string };
-  fallback?: { openrouterModel?: string; ollamaModel?: string; offlineOnly?: boolean };
+  fallback?: { k3?: boolean; openrouterModel?: string; ollamaModel?: string; offlineOnly?: boolean };
   /** Motor (Entscheidungen 0018/0019): Standard, Ausnahmen je Session-Schlüssel, Codex- und OpenCode-Einstellungen */
   engine?: {
     default?: string;
@@ -99,6 +100,23 @@ export interface SettingsData {
   };
   /** Offene Fäden (Issue #293): an/aus, Erinnerung nach Tagen (1 bis 14), Ruhezeit in vollen Stunden Ortszeit */
   threads?: { enabled?: boolean; remindDays?: number; quietHours?: { from: number; to: number } };
+  /** Briefing und Check-in (Issue #597): Zeiträume in HH:MM, Startzeiten separat. */
+  proactive?: {
+    quietHours?: ClockRange;
+    briefing?: { enabled?: boolean; window?: ClockRange };
+    checkin?: { enabled?: boolean; window?: ClockRange; times?: string[]; minGapMinutes?: number };
+  };
+}
+
+export interface ClockRange { from: string; to: string }
+
+/** Werte aus proactiveConfig, mit der Zeitzone der Regeln und der Dienst-Systemzeit. */
+export interface ProactiveEffective {
+  quietHours: ClockRange;
+  briefing: { enabled: boolean; window: ClockRange };
+  checkin: { enabled: boolean; window: ClockRange; times: string[]; minGapMinutes: number };
+  timeZone: string;
+  systemTimeZone: string;
 }
 
 export const SPEECH_FIELDS = ["stt", "tts", "language"] as const;
@@ -113,13 +131,14 @@ export interface EffectiveSettings {
   agents: Record<string, { model: Sourced<string>; effort: Sourced<string | null> }>;
   /** Format <claude|openrouter|ollama>:<modell> */
   aux: Record<AuxPurpose, Sourced<string>>;
-  fallback: { openrouterModel: Sourced<string>; ollamaModel: Sourced<string>; offlineOnly: Sourced<boolean> };
+  fallback: { k3: Sourced<boolean>; k3Model: Sourced<string>; k3Provider: Sourced<string>; openrouterModel: Sourced<string>; ollamaModel: Sourced<string>; offlineOnly: Sourced<boolean> };
   /** Standard-Motor wie defaultEngineSetting (Issue #126); fehlt bei Ports ohne Motor-Wahl */
   engine?: { default: Sourced<string> };
   /** Hören und Sprechen (Issue #248): Datei, SPEECH_STT/SPEECH_TTS, auto; fehlt bei Ports ohne Sprach-Schnittstelle */
   speech?: Record<SpeechField, Sourced<string>>;
   /** Offene Fäden (Issue #293): Datei, THREADS/THREADS_REMIND_DAYS/THREADS_QUIET_HOURS, Standard; fehlt bei Ports ohne Fäden */
   threads?: ThreadsEffective;
+  proactive?: ProactiveEffective;
 }
 
 export const THREADS_FIELDS = ["enabled", "remindDays", "quietHours"] as const;
@@ -221,7 +240,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 
 class PatchError extends Error {}
 
-type LeafKind = "string" | "boolean" | "number" | "hours";
+type LeafKind = "string" | "boolean" | "number" | "hours" | "clock" | "times";
 
 /**
  * Wechsel von speech.tts (Issue #253), derselbe Übergang für „Verwenden" der
@@ -268,6 +287,11 @@ export function applySettingsPatch(
     } else if (kind === "hours" && isPlainObject(raw) && Object.keys(raw).every(k => k === "from" || k === "to") && typeof raw.from === "number" && typeof raw.to === "number") {
       // Ruhezeit nur als Ganzes; Bereich und „verschieden" prüft das Schema
       target[key] = { from: raw.from, to: raw.to };
+    } else if (kind === "clock" && isPlainObject(raw) && Object.keys(raw).every(k => k === "from" || k === "to") && typeof raw.from === "string" && typeof raw.to === "string") {
+      // Zeiträume als Ganzes; HH:MM und verschiedene Grenzen prüft das Schema.
+      target[key] = { from: raw.from, to: raw.to };
+    } else if (kind === "times" && Array.isArray(raw)) {
+      target[key] = structuredClone(raw);
     } else {
       throw new PatchError(`Falscher Typ: ${path}`);
     }
@@ -294,12 +318,23 @@ export function applySettingsPatch(
   const MODEL_EFFORT = { model: "string", effort: "string" } as const;
   try {
     for (const key of Object.keys(patch)) {
-      if (!["defaults", "agents", "aux", "fallback", "engine", "speech", "threads"].includes(key)) throw new PatchError(`Unbekanntes Feld: ${safeName(key)}`);
+      if (!["defaults", "agents", "aux", "fallback", "engine", "speech", "threads", "retention", "proactive"].includes(key)) throw new PatchError(`Unbekanntes Feld: ${safeName(key)}`);
     }
     section("defaults", patch.defaults, MODEL_EFFORT, next, "defaults");
+    section("retention", patch.retention, { history: "string" }, next, "retention");
     section("aux", patch.aux, { judge: "string", distill: "string", review: "string", threads: "string", "call-summary": "string" }, next, "aux");
     section("threads", patch.threads, { enabled: "boolean", remindDays: "number", quietHours: "hours" }, next, "threads");
-    section("fallback", patch.fallback, { openrouterModel: "string", ollamaModel: "string", offlineOnly: "boolean" }, next, "fallback");
+    const proactivePatch = isPlainObject(patch.proactive)
+      ? Object.fromEntries(Object.entries(patch.proactive).filter(([k]) => k !== "briefing" && k !== "checkin")) : patch.proactive;
+    section("proactive", proactivePatch, { quietHours: "clock" }, next, "proactive");
+    if (isPlainObject(patch.proactive)) {
+      section("briefing", patch.proactive.briefing, { enabled: "boolean", window: "clock" }, next.proactive, "proactive.briefing");
+      section("checkin", patch.proactive.checkin, { enabled: "boolean", window: "clock", times: "times", minGapMinutes: "number" }, next.proactive, "proactive.checkin");
+      for (const name of ["briefing", "checkin"]) {
+        if (isPlainObject(next.proactive[name]) && Object.keys(next.proactive[name]).length === 0) delete next.proactive[name];
+      }
+    }
+    section("fallback", patch.fallback, { k3: "boolean", openrouterModel: "string", ollamaModel: "string", offlineOnly: "boolean" }, next, "fallback");
     // speech.call ist verschachtelt (Issue #256): erst die flachen Felder, dann der Unterabschnitt
     const speechPatch = isPlainObject(patch.speech) ? Object.fromEntries(Object.entries(patch.speech).filter(([k]) => k !== "call")) : patch.speech;
     section("speech", speechPatch, { stt: "string", tts: "string", language: "string", model: "string", effort: "string" }, next, "speech");
@@ -362,7 +397,7 @@ export function applySettingsPatch(
       if (isPlainObject(entry) && Object.keys(entry).length === 0) delete next.agents[name];
     }
   }
-  for (const key of ["defaults", "agents", "aux", "fallback", "engine", "speech", "threads"]) {
+  for (const key of ["defaults", "agents", "aux", "fallback", "engine", "speech", "threads", "retention", "proactive"]) {
     if (isPlainObject(next[key]) && Object.keys(next[key]).length === 0) delete next[key];
   }
   return { ok: true, value: next as SettingsData, changed };
@@ -406,6 +441,7 @@ export function inheritedAgentValues(
  * heißt: Ohne Standardwert gilt je Agent etwas anderes (Agenten-Dateien).
  */
 export interface InheritedGlobalValues {
+  proactive?: ProactiveEffective;
   defaults: { model: Sourced<string> | null; effort: Sourced<string | null> | null };
   aux: Record<AuxPurpose, Sourced<string>>;
   fallback: EffectiveSettings["fallback"];
@@ -454,12 +490,13 @@ export function inheritedGlobalValues(
     const eff = after({ aux: { [purpose]: null } }, settings.aux?.[purpose]);
     aux[purpose] = (eff ?? effective).aux[purpose];
   }
-  const fallback = {} as InheritedGlobalValues["fallback"];
-  for (const key of ["openrouterModel", "ollamaModel", "offlineOnly"] as const) {
+  const fallback = { ...effective.fallback };
+  for (const key of ["k3", "openrouterModel", "ollamaModel", "offlineOnly"] as const) {
     const eff = after({ fallback: { [key]: null } }, settings.fallback?.[key]);
     (fallback as Record<string, unknown>)[key] = (eff ?? effective).fallback[key];
   }
   const out: InheritedGlobalValues = { defaults: { model: defaultsFor("model"), effort: defaultsFor("effort") }, aux, fallback };
+  if (effective.proactive) out.proactive = (after({ proactive: null }, settings.proactive) ?? effective).proactive;
   const engineDefault = (after({ engine: { default: null } }, settings.engine?.default) ?? effective).engine?.default;
   if (engineDefault) out.engine = { default: engineDefault };
   if (effective.speech) {
@@ -570,8 +607,16 @@ export function createSettingsApi(
         }
         // Nur Feldnamen ins Log, nie Werte
         if (merged.changed.length) log(`Einstellungen geändert: ${merged.changed.join(", ")}`);
-        // Alle Werte dieses Meilensteins greifen ohne Neustart (Hot-Reload an den Aufrufstellen)
-        return { status: 200, body: view(checked.value, false, { restartRequired: false }) };
+        // Nur geänderte Startzeiten brauchen eine neue Dienste-Einrichtung, nie einen Bot-Neustart.
+        const before = port.effective(current).proactive;
+        const after = port.effective(checked.value).proactive;
+        const proactiveSetup: string[] = [];
+        if (before && after) {
+          if (before.briefing.window.from !== after.briefing.window.from) proactiveSetup.push("morning-briefing");
+          const times = (values: string[]) => [...new Set(values)].sort().join(",");
+          if (times(before.checkin.times) !== times(after.checkin.times)) proactiveSetup.push("smart-checkin");
+        }
+        return { status: 200, body: view(checked.value, false, { restartRequired: false, proactiveSetup }) };
       }).then(async result => {
         // Erst nach Freigabe der Einstellungssperre. Gespeichert bleibt gespeichert.
         if (result.status === 200 && afterPatch) {

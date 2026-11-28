@@ -39,7 +39,7 @@ export interface FinishedRun extends EngineRun {
 export interface CreditSettings {
   /** CREDIT_GUARD nicht off/false/0/no */
   guardOn: boolean;
-  /** Claude Code mit eigenem API-Schlüssel angemeldet (CLAUDE_AUTH): kein Abo-Guthaben */
+  /** Claude Code mit eigenem API-Schlüssel angemeldet (CLAUDE_AUTH): kein Abo-Zähler */
   apiKey: boolean;
   /** CREDIT_RESET_DAY, Standard 1 */
   resetDay: number;
@@ -94,13 +94,17 @@ async function deliver(text: string): Promise<void> {
   try {
     await notifier(text);
   } catch (problem) {
-    console.warn(`[spend] Guthaben-Meldung nicht zugestellt: ${problem instanceof Error ? problem.message : String(problem)}`);
+    console.warn(`[spend] Zähler-Meldung nicht zugestellt: ${problem instanceof Error ? problem.message : String(problem)}`);
   }
 }
 
 // ---------------------------------------------------------------------------
 // Texte
 // ---------------------------------------------------------------------------
+
+const SUBSCRIPTION_INFO = "Claude Code mit Abo-Anmeldung (claude -p) zählt gegen die Limits des Abos: https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan";
+const METER_INFO = "Die Dollarwerte im Abo-Zähler sind rechnerische Kostenmeldungen, keine Abbuchungen vom Abo.";
+const LIMIT_WINDOWS = "Echte Limit-Fenster, soweit gemessen: /motor oder Einstellungen → Status. Beim Anbieter: https://claude.ai/settings/usage";
 
 const decimal = (value: number, digits: number): string =>
   value.toLocaleString("de-DE", { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -114,13 +118,13 @@ export const limitDollars = (value: number): string =>
 
 export function warningText(spendUsd: number, ceilingUsd: number): string {
   const percent = Math.round((100 * spendUsd) / ceilingUsd);
-  return `💳 Du hast ${percent} % deines Claude-Guthabens verbraucht (${dollars(spendUsd)} von ${limitDollars(ceilingUsd)} in diesem Zyklus). Mehr mit /credit.`;
+  return `💳 Dein Claude-Verbrauchszähler steht bei ${percent} % der Obergrenze (${dollars(spendUsd)} von ${limitDollars(ceilingUsd)} in diesem Zählerzyklus). Die Obergrenze ist selbst gesetzt oder aus einem Limit-Fehler gelernt, kein nachgewiesenes Monatslimit. Mehr mit /credit.`;
 }
 
 export function planChangedText(spendUsd: number, configuredUsd: number): string {
   return (
-    `💳 Dein Claude-Guthaben war bei etwa ${dollars(spendUsd)} aufgebraucht, unter den eingestellten ${limitDollars(configuredUsd)}. ` +
-    `Dein Plan hat sich offenbar geändert; ${BRAND.name} rechnet in diesem Zyklus mit dem gemessenen Wert. Mehr mit /plan.`
+    `💳 Claude meldete einen Limit-Fehler beim Zählerstand ${dollars(spendUsd)}, unter deiner eingestellten Obergrenze von ${limitDollars(configuredUsd)}. ` +
+    `${BRAND.name} rechnet in diesem Zählerzyklus mit ${dollars(spendUsd)} als Obergrenze. Das ist kein nachgewiesenes Monatslimit. Mehr mit /plan.`
   );
 }
 
@@ -266,26 +270,26 @@ function daysUntilNextCycle(startMs: number, nowMs: number): number {
 }
 
 function subscriptionLines(settings: CreditSettings, nowMs: number): string[] {
-  if (settings.apiKey) return ["Eigener API-Schlüssel (ANTHROPIC_API_KEY): kein Abo-Guthaben zu beobachten."];
+  if (settings.apiKey) return ["Eigener API-Schlüssel (ANTHROPIC_API_KEY): diese Läufe zählen nicht in den Abo-Zähler."];
   if (!settings.guardOn) {
-    return ["Messung ist aus (CREDIT_GUARD). Deine echten Limits siehst du auf claude.ai → Settings → Usage."];
+    return ["Messung ist aus (CREDIT_GUARD): kein Abo-Zähler, keine Warnung."];
   }
   const start = cycleStartUtc(settings.resetDay, nowMs);
   if (!Number.isFinite(start)) return ["Kein gültiger Reset-Tag (CREDIT_RESET_DAY), darum kein Zyklus. Mehr mit /plan."];
   const cycle = readCycle(settings.resetDay, nowMs);
   if (!cycle) return ["Stand gerade nicht lesbar."];
   const spend = cycle.cycleSpendUsd;
-  const left = `Noch ${counted(daysUntilNextCycle(start, nowMs), "Tag", "Tage")} bis zum Reset.`;
+  const left = `Noch ${counted(daysUntilNextCycle(start, nowMs), "Tag", "Tage")} bis zum Zurücksetzen des Zählers.`;
   const ceiling = cycleCeiling(cycle, settings);
   if (ceiling == null) {
     return [
-      `${dollars(spend)} in diesem Zyklus. ${left}`,
-      "Kein Limit eingestellt, darum keine Warnung. Wie du es setzt, steht unter /plan; sonst messe ich es, sobald das Guthaben einmal aufgebraucht ist.",
+      `${dollars(spend)} in diesem Zählerzyklus. ${left}`,
+      "Keine Obergrenze gesetzt oder gelernt, darum keine Warnung. Eine eigene Obergrenze setzt du wie unter /plan beschrieben; sonst gilt der Stand beim ersten Limit-Fehler für diesen Zählerzyklus.",
     ];
   }
   const learned = cycle.observedCeilingUsd != null && cycle.observedCeilingUsd > 0;
   const percent = Math.round((100 * spend) / ceiling);
-  return [`${dollars(spend)} von ${limitDollars(ceiling)} (${percent} %)${learned ? ", Limit in diesem Zyklus gemessen" : ""}. ${left}`];
+  return [`${dollars(spend)} von ${limitDollars(ceiling)} (${percent} %), ${learned ? "Obergrenze: Stand beim Limit-Fehler, kein nachgewiesenes Monatslimit" : "selbst gesetzte Obergrenze"}. ${left}`];
 }
 
 function tokenText(tally: EngineTally): string {
@@ -325,33 +329,39 @@ export function creditReport(nowMs: number = Date.now()): string {
   return [
     "💳 **Claude-Abo**",
     ...subscriptionLines(settings, nowMs),
+    METER_INFO,
+    SUBSCRIPTION_INFO,
+    LIMIT_WINDOWS,
     "",
     `⚙️ **Motoren seit ${dateOf(engines.since)}**`,
     ...engines.lines,
   ].join("\n");
 }
 
-/** Text für /plan: Limit, gemessenes Limit, Reset-Tag und wie man sie setzt (Markdown). Wirft nie. */
+/** Text für /plan: eigene Obergrenze, Stand beim Limit-Fehler und Zählerzyklus (Markdown). Wirft nie. */
 export function planReport(nowMs: number = Date.now()): string {
   const settings = creditSettings();
-  const title = "💳 **Claude-Abo: Limit und Zyklus**";
+  const title = "💳 **Claude-Abo: Verbrauchszähler und Obergrenze**";
   if (settings.apiKey) {
-    return `${title}\nDu nutzt einen eigenen API-Schlüssel (ANTHROPIC_API_KEY). Es gibt kein Abo-Guthaben, also nichts einzustellen.`;
+    return `${title}\nDu nutzt einen eigenen API-Schlüssel (ANTHROPIC_API_KEY). Der Abo-Zähler gilt für diese Läufe nicht. API-Abrechnung: https://platform.claude.com/docs/en/about-claude/pricing\n${SUBSCRIPTION_INFO}`;
   }
   const start = cycleStartUtc(settings.resetDay, nowMs);
   const cycle = Number.isFinite(start) ? readCycle(settings.resetDay, nowMs) : null;
   const learned = cycle?.observedCeilingUsd;
   const lines = [
     title,
-    `Eingestelltes Limit: ${settings.ceilingUsd != null ? `${limitDollars(settings.ceilingUsd)} (CREDIT_CEILING_USD)` : "keins (CREDIT_CEILING_USD nicht gesetzt)"}`,
-    ...(learned != null && learned > 0 ? [`Gemessenes Limit in diesem Zyklus: ${dollars(learned)} (gilt vor dem eingestellten)`] : []),
+    `Eigene Obergrenze: ${settings.ceilingUsd != null ? `${limitDollars(settings.ceilingUsd)} (CREDIT_CEILING_USD)` : "keine (CREDIT_CEILING_USD nicht gesetzt)"}`,
+    ...(learned != null && learned > 0 ? [`Stand beim Limit-Fehler: ${dollars(learned)} (gilt in diesem Zählerzyklus vor der eigenen Obergrenze, kein nachgewiesenes Monatslimit)`] : []),
     Number.isFinite(start)
-      ? `Reset-Tag: ${new Date(start).getUTCDate()}. des Monats (CREDIT_RESET_DAY)`
-      : "Reset-Tag: ungültig (CREDIT_RESET_DAY), darum kein Zyklus",
+      ? `Zähler-Reset: ${new Date(start).getUTCDate()}. des Monats (CREDIT_RESET_DAY), unabhängig von den Limit-Fenstern des Abos`
+      : "Zähler-Reset: ungültig (CREDIT_RESET_DAY), darum kein Zyklus",
     ...(settings.guardOn ? [] : ["Messung ist aus (CREDIT_GUARD): kein Abo-Zähler, keine Warnung."]),
     "",
-    `So stellst du es ein: CREDIT_CEILING_USD (monatliches Guthaben deines Plans in Dollar) und CREDIT_RESET_DAY (Tag 1 bis 28, an dem dein Abrechnungszyklus beginnt) in die .env schreiben, dann ${BRAND.name} neu starten. Richtwerte: Pro 20 $, Max 5x 100 $, Max 20x 200 $.`,
-    `Ist das Guthaben einmal aufgebraucht, merke ich mir den Stand als Limit für diesen Zyklus. Die Warnung kommt ab ${Math.round(settings.warnShare * 100)} %.`,
+    `Wenn du eine eigene Obergrenze möchtest: CREDIT_CEILING_USD (Dollarwert für deinen Verbrauchszähler) und CREDIT_RESET_DAY (Beginn des Zählerzyklus, Tag 1 bis 28) in die .env schreiben, dann ${BRAND.name} neu starten. Es gibt keinen vorgegebenen Betrag je Abo.`,
+    `Beim ersten Limit-Fehler merke ich mir den Zählerstand als Obergrenze für diesen Zählerzyklus. Ohne eigene oder gelernte Obergrenze gibt es keine Warnung; mit ihr kommt die Warnung ab ${Math.round(settings.warnShare * 100)} %.`,
+    METER_INFO,
+    SUBSCRIPTION_INFO,
+    LIMIT_WINDOWS,
   ];
   return lines.join("\n");
 }

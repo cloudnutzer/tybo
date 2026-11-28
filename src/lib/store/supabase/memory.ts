@@ -7,8 +7,8 @@
  *
  * Teiltext-Suchen behandeln `%`, `_` und `\` wörtlich (like-pattern.ts,
  * #310). deleteFact, completeGoal und cancelGoal nehmen den ersten Treffer;
- * der Gedächtnis-Dienst (#316) fragt stattdessen alle Treffer ab
- * (matchingFacts, matchingGoals) und ändert dann genau eine Zeile per ID.
+ * Suchbefehle und Merk-Tags im Gedächtnis-Dienst (#316, #578) fragen alle Treffer ab
+ * (matchingFacts, matchingGoals) und ändern dann genau eine Zeile per ID.
  * Änderungen an Zielen gelten nur für offene Ziele und zählen als Erfolg nur,
  * wenn sie wirklich eine Zeile getroffen haben: von zwei gleichzeitigen
  * Aufrufen gewinnt einer.
@@ -21,6 +21,8 @@
  * anderes heißt als „gescheitert“, wirft der Adapter GoalStoreError:
  * completeGoal, cancelGoal, matchingGoals und die ById-Methoden. addGoal kennt
  * keinen Treffer, dort heißt false „nicht gespeichert“.
+ * entryById liest den Text für die Bestätigung einer Auswahl und wirft bei
+ * Lesefehlern für beide Arten, damit vor einem Fehler nichts geändert wird.
  *
  * Archiv (Issue #520): Jede Abfrage auf Fakten filtert auf archived_at IS NULL.
  * Fehlt die Spalte noch (Code vor der Migration eingespielt), läuft die Abfrage
@@ -36,7 +38,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { embeddingColumns, FACT_MATCH_THRESHOLD, MISSING_COLUMN_CODES, MISSING_FUNCTION_CODES, type FetchLike, type RegistryTarget } from "../../../../supabase/functions/_shared/embedding";
 import { containsPattern } from "../../../../supabase/functions/_shared/like-pattern";
-import { embedWithConfig, factVectorsFor, parseVector, registryTarget, type ConfiguredEmbedding } from "../../embedding";
+import { embedWithConfig, factSimilaritiesFor, factVectorsFor, parseVector, registryTarget, type ConfiguredEmbedding } from "../../embedding";
 import type { MemoryStore } from "../ports";
 import { factTerms, rankFactsByTerms } from "../fact-search";
 import { containsSecret } from "../../memory/secrets";
@@ -53,6 +55,18 @@ type Kind = MemoryItem["type"];
 const OPEN_GOAL: Kind = "goal";
 const DONE_GOAL = "completed_goal";
 const FACT: Kind = "fact";
+
+/**
+ * Spalten, die Fakten und Ziele als MemoryItem brauchen (Issue #738). Nie "*":
+ * Die Zeile trägt auch embedding, 1.536 Zahlen und rund 19 KB je Fakt. Mit "*"
+ * wog die Faktenliste bei 945 Fakten rund 19 MB je Abruf, und das bei jedem
+ * Prompt. Wer die Vektoren braucht, holt sie eigens (storedFactVectors).
+ */
+export const FACT_COLUMNS = "id, type, content, created_at, revised_at";
+/** Vor der Migration des Archivs (Issue #520) gibt es revised_at und archived_at noch nicht */
+const LEGACY_FACT_COLUMNS = "id, type, content, created_at";
+const ARCHIVED_FACT_COLUMNS = `${FACT_COLUMNS}, archived_at`;
+export const GOAL_COLUMNS = "id, type, content, deadline, completed_at, created_at";
 
 /** Die Datenbank hat eine Abfrage zu Zielen nicht ausgeführt, nicht zu verwechseln mit „kein Treffer“ */
 export class GoalStoreError extends Error {
@@ -105,15 +119,20 @@ const onlyActive: ActiveFilter = query => (query as unknown as { is(column: stri
 
 const lacksColumn = (error: unknown) => MISSING_COLUMN_CODES.includes(String((error as { code?: unknown } | null)?.code ?? ""));
 
-/** Abfrage auf nicht archivierte Fakten (siehe oben); wirft der Client, kommt null */
-async function activeFacts<T extends { error: unknown }>(run: (active: ActiveFilter) => PromiseLike<T>): Promise<T | null> {
-  const result = await attempt(() => run(onlyActive));
-  return result && lacksColumn(result.error) ? attempt(() => run(query => query)) : result;
+/**
+ * Abfrage auf nicht archivierte Fakten (siehe oben); wirft der Client, kommt
+ * null. run bekommt dazu die Spalten für ganze Fakten: FACT_COLUMNS, im
+ * Nachlauf ohne Archiv die Spalten von davor, denn revised_at kam mit
+ * derselben Migration wie archived_at.
+ */
+async function activeFacts<T extends { error: unknown }>(run: (active: ActiveFilter, columns: string) => PromiseLike<T>): Promise<T | null> {
+  const result = await attempt(() => run(onlyActive, FACT_COLUMNS));
+  return result && lacksColumn(result.error) ? attempt(() => run(query => query, LEGACY_FACT_COLUMNS)) : result;
 }
 
 /** Alle nicht archivierten Fakten, neueste zuerst; Fehler ergeben [], mit strict wirft jeder */
 async function listFacts(client: SupabaseClient, strict: boolean): Promise<MemoryItem[]> {
-  const result = await activeFacts(active => active(scoped(client, FACT, "*")).order("created_at", { ascending: false }));
+  const result = await activeFacts((active, columns) => active(scoped(client, FACT, columns)).order("created_at", { ascending: false }));
   if (!result || result.error || !Array.isArray(result.data)) {
     if (strict) throw new Error(`Supabase: Fakten lesen gescheitert (${result ? errorDetail(result.error) : "Ausnahme"})`);
     return [];
@@ -131,7 +150,7 @@ export async function readOpenGoals(clientSource: ClientSource): Promise<MemoryI
   const client = clientSource();
   if (!client) throw new Error("Supabase nicht erreichbar: kein Client");
   // Ohne Wiederholungen (1 s, 2 s, 4 s): der Rückfall soll im Zeitlimit der Quelle bleiben
-  const result = await goalQuery("Ziele lesen", () => scoped(client, OPEN_GOAL, "*").order("created_at", { ascending: true }).retry(false));
+  const result = await goalQuery("Ziele lesen", () => scoped(client, OPEN_GOAL, GOAL_COLUMNS).order("created_at", { ascending: true }).retry(false));
   if (!Array.isArray(result.data)) throw new GoalStoreError("Ziele lesen", "Antwort ohne Liste");
   return result.data as unknown as MemoryItem[];
 }
@@ -146,8 +165,8 @@ async function firstFact(client: SupabaseClient, searchText: string): Promise<st
 
 /** Höchstens limit Fakten, deren Inhalt den Text wörtlich enthält, älteste zuerst; Fehler ergeben [] */
 async function matchingFactRows(client: SupabaseClient, searchText: string, limit: number): Promise<MemoryItem[]> {
-  const result = await activeFacts(active =>
-    active(scoped(client, FACT, "*")).ilike("content", containsPattern(searchText)).order("created_at", { ascending: true }).limit(limit),
+  const result = await activeFacts((active, columns) =>
+    active(scoped(client, FACT, columns)).ilike("content", containsPattern(searchText)).order("created_at", { ascending: true }).limit(limit),
   );
   if (!result || result.error || !Array.isArray(result.data)) return [];
   return result.data as unknown as MemoryItem[];
@@ -156,7 +175,7 @@ async function matchingFactRows(client: SupabaseClient, searchText: string, limi
 /** Höchstens limit offene Ziele, deren Inhalt den Text wörtlich enthält, älteste zuerst; wirft bei Fehlern */
 async function matchingGoalRows(client: SupabaseClient, searchText: string, limit: number): Promise<MemoryItem[]> {
   const result = await goalQuery("Ziele suchen", () =>
-    scoped(client, OPEN_GOAL, "*").ilike("content", containsPattern(searchText)).order("created_at", { ascending: true }).limit(limit),
+    scoped(client, OPEN_GOAL, GOAL_COLUMNS).ilike("content", containsPattern(searchText)).order("created_at", { ascending: true }).limit(limit),
   );
   return Array.isArray(result.data) ? (result.data as unknown as MemoryItem[]) : [];
 }
@@ -212,7 +231,7 @@ async function cancelGoalRow(client: SupabaseClient, id: string): Promise<boolea
  * solange der Text noch content lautet: Ein verspäteter Vektor landet nie an
  * einem inzwischen umgeschriebenen Fakt (Issue #520).
  */
-async function attachEmbedding(client: SupabaseClient, id: string, content: string): Promise<void> {
+export async function attachEmbedding(client: SupabaseClient, id: string, content: string): Promise<void> {
   try {
     const embedded = await embedWithConfig(content.slice(0, EMBEDDING_TEXT_LIMIT));
     if (!embedded) return;
@@ -253,6 +272,44 @@ export async function lookupFactVectors(query: ConfiguredEmbedding, deps: FactVe
   if (answer === "fehlt") return { vectors: await deps.raw(), checked: false };
   if (!answer || answer.size === 0) return null;
   return { vectors: answer, checked: true };
+}
+
+/** Einmal je Prozess im Log, wenn der Datenbank embedding_fact_similarities fehlt */
+let missingSimilaritiesReported = false;
+
+/** Nur für Tests: die Meldung zur fehlenden Funktion wieder zulassen */
+export function resetMissingSimilaritiesReport(): void {
+  missingSimilaritiesReported = false;
+}
+
+export interface FactSimilarityDeps {
+  /** Datenbank für die RPC; null: keine Rangfolge nach Vektoren */
+  target: RegistryTarget | null;
+  fetch?: FetchLike;
+  warn?: (line: string) => void;
+}
+
+/**
+ * Ähnlichkeit der Fakten zu diesem Suchvektor, in der Datenbank gerechnet
+ * (Issue #742, RPC embedding_fact_similarities). Leer (Anbieterwechsel,
+ * laufende Umstellung, kein Fakt mit Vektor), nicht lesbar oder ohne
+ * Datenbank: null, wie bei lookupFactVectors. Fehlt der Datenbank die
+ * Funktion: „fehlt“, dazu einmal je Prozess eine Zeile im Log; der Aufrufer
+ * nimmt dann den bisherigen Weg über die Vektoren.
+ */
+export async function lookupFactSimilarities(query: ConfiguredEmbedding, deps: FactSimilarityDeps): Promise<Map<string, number> | "fehlt" | null> {
+  if (!deps.target) return null;
+  const answer = await factSimilaritiesFor(query, deps.target, deps.fetch);
+  if (answer === "fehlt") {
+    if (!missingSimilaritiesReported) {
+      missingSimilaritiesReported = true;
+      (deps.warn ?? console.warn)(
+        "[memory] Der Datenbank fehlt die Migration 20261122_fact_similarities.sql: Die Rangfolge der Fakten lädt weiter die Vektoren aller Fakten. Nachholen mit `tybo setup datenbank`.",
+      );
+    }
+    return "fehlt";
+  }
+  return answer && answer.size > 0 ? answer : null;
 }
 
 /** Vektoren aus der Spalte embedding aller nicht archivierten Fakten; Fehler ergeben eine leere Zuordnung */
@@ -397,7 +454,7 @@ export function supabaseMemory(clientSource: ClientSource): MemoryStore {
     archivedFacts: async () => {
       const client = clientSource();
       if (!client) throw new Error("Supabase nicht erreichbar: kein Client");
-      const result = await attempt(() => scoped(client, FACT, "*").not("archived_at", "is", null).order("archived_at", { ascending: false }));
+      const result = await attempt(() => scoped(client, FACT, ARCHIVED_FACT_COLUMNS).not("archived_at", "is", null).order("archived_at", { ascending: false }));
       if (!result || result.error || !Array.isArray(result.data)) {
         throw new Error(`Supabase: Archiv lesen gescheitert (${result ? errorDetail(result.error) : "Ausnahme"})`);
       }
@@ -468,8 +525,19 @@ export function supabaseMemory(clientSource: ClientSource): MemoryStore {
         const lookup = await lookupFactVectors(query, { target: registryTarget(), raw: () => storedFactVectors(client) });
         return lookup ? lookup.vectors : null;
       }),
+    factSimilarities: query => withClient<Map<string, number> | "fehlt" | null>(null, () => lookupFactSimilarities(query, { target: registryTarget() })),
     matchingFacts: (searchText, limit) => withClient<MemoryItem[]>([], client => matchingFactRows(client, searchText, limit)),
     matchingGoals: (searchText, limit) => withClient<MemoryItem[]>([], client => matchingGoalRows(client, searchText, limit)),
+    async entryById(type, id) {
+      const client = clientSource();
+      if (!client) throw new Error("Supabase nicht erreichbar: kein Client");
+      const query = () => scoped(client, type, "*").eq("id", id).limit(1);
+      const result = type === FACT
+        ? await activeFacts(active => active(query()))
+        : await goalQuery("Ziel lesen", query);
+      if (!result || result.error || !Array.isArray(result.data)) throw new Error("Supabase: Eintrag lesen gescheitert");
+      return (result.data[0] as unknown as MemoryItem | undefined) ?? null;
+    },
     searchFacts: async (query, limit, options = {}) => {
       const client = clientSource();
       if (!client) throw new Error("Supabase nicht erreichbar: kein Client");

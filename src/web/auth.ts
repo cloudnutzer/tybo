@@ -3,11 +3,12 @@
  * Host-/Origin-Prüfungen (docs/webui/decisions/0002-sicherheit.md).
  *
  * Sessions: Der Browser bekommt ein zufälliges Token (32 Byte). Auf der
- * Platte (data/web-sessions.json, Rechte 0600) liegt nur der SHA-256-Hash,
- * damit ein Neustart nicht abmeldet und die Datei allein keinen Zugang gibt.
+ * Platte (data/web-sessions.json, Rechte 0600) liegen dessen SHA-256-Hash
+ * und ein gesalzener scrypt-Fingerabdruck des Passworts. Ein Neustart erhält
+ * die Sitzungen nur bei unverändertem Passwort; die Datei allein gibt keinen Zugang.
  */
 
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
@@ -45,8 +46,32 @@ export function hashToken(token: string): string {
   return sha256(token).toString("hex");
 }
 
+interface PasswordFingerprint {
+  algorithm: "scrypt";
+  salt: string;
+  hash: string;
+}
+
+function isFingerprint(value: unknown): value is PasswordFingerprint {
+  const fp = value as Partial<PasswordFingerprint> | null;
+  return fp?.algorithm === "scrypt" && typeof fp.salt === "string" && /^[0-9a-f]{32}$/.test(fp.salt)
+    && typeof fp.hash === "string" && HASH_PATTERN.test(fp.hash);
+}
+
+function passwordHash(password: string, salt: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    scrypt(password, Buffer.from(salt, "hex"), 32, (error, hash) => error ? reject(error) : resolve(hash));
+  });
+}
+
+async function fingerprint(password: string): Promise<PasswordFingerprint> {
+  const salt = randomBytes(16).toString("hex");
+  return { algorithm: "scrypt", salt, hash: (await passwordHash(password, salt)).toString("hex") };
+}
+
 interface SessionFile {
   version: 1;
+  passwordFingerprint?: PasswordFingerprint;
   sessions: { hash: string; expires: number }[];
 }
 
@@ -54,12 +79,17 @@ export interface SessionStoreOptions {
   file?: string;
   now?: () => number;
   ttlMs?: number;
+  password?: string;
+  log?: (message: string) => void;
 }
 
 export class SessionStore {
   private readonly file: string;
   private readonly now: () => number;
   private readonly ttlMs: number;
+  private readonly password: string | undefined;
+  private readonly log: (message: string) => void;
+  private passwordFingerprint: PasswordFingerprint | undefined;
   /** Hash des Tokens → Ablaufzeitpunkt (ms) */
   private readonly sessions = new Map<string, number>();
   private writeChain: Promise<void> = Promise.resolve();
@@ -68,6 +98,8 @@ export class SessionStore {
     this.file = options.file ?? DEFAULT_SESSION_FILE;
     this.now = options.now ?? Date.now;
     this.ttlMs = options.ttlMs ?? SESSION_TTL_MS;
+    this.password = options.password;
+    this.log = options.log ?? (() => {});
   }
 
   /**
@@ -76,6 +108,7 @@ export class SessionStore {
    */
   async load(): Promise<void> {
     this.sessions.clear();
+    this.passwordFingerprint = undefined;
     let parsed: unknown;
     try {
       parsed = JSON.parse(await readFile(this.file, "utf8"));
@@ -92,6 +125,21 @@ export class SessionStore {
       if (typeof expires !== "number" || !Number.isFinite(expires) || expires <= now) continue;
       this.sessions.set(hash, expires);
     }
+    const saved = (parsed as Partial<SessionFile>).passwordFingerprint;
+    if (isFingerprint(saved)) this.passwordFingerprint = saved;
+    // Ohne Passwort (etwa im Terminal bei angehaltenem Bot) nur lesen und bewahren.
+    if (this.password === undefined) return;
+    if (isFingerprint(saved) && timingSafeEqual(
+      await passwordHash(this.password, saved.salt), Buffer.from(saved.hash, "hex"),
+    )) return;
+    const changed = saved !== undefined;
+    const revoked = changed ? this.sessions.size : 0;
+    if (changed) this.sessions.clear();
+    this.passwordFingerprint = await fingerprint(this.password);
+    // Auch ohne nächsten Login sofort schreiben: Altbestand nur einmal übernehmen,
+    // und bei A → B → A dürfen die Sitzungen von A nicht wiederkehren.
+    await this.persist();
+    if (changed) this.log(`Passwort-Fingerabdruck geändert: ${revoked} WebUI-Sitzungen verworfen`);
   }
 
   /** Legt eine Session an und gibt das Token zurück (nur für das Cookie). */
@@ -120,6 +168,19 @@ export class SessionStore {
     if (this.sessions.delete(hashToken(token))) await this.persist();
   }
 
+  /** Widerruft alle außer den genannten Tokens und liefert die beendeten Sitzungs-Hashes. */
+  async revokeAll(exceptTokens: readonly string[] = []): Promise<string[]> {
+    const keep = new Set(exceptTokens.map(hashToken));
+    const revoked: string[] = [];
+    for (const hash of this.sessions.keys()) {
+      if (keep.has(hash)) continue;
+      this.sessions.delete(hash);
+      revoked.push(hash);
+    }
+    await this.persist();
+    return revoked;
+  }
+
   get size(): number {
     return this.sessions.size;
   }
@@ -127,10 +188,14 @@ export class SessionStore {
   /** Schreibvorgänge nacheinander, atomar über eine temporäre Datei, Rechte 0600. */
   private persist(): Promise<void> {
     const run = async () => {
+      if (!this.passwordFingerprint && this.password !== undefined) {
+        this.passwordFingerprint = await fingerprint(this.password);
+      }
       const now = this.now();
       for (const [hash, expires] of this.sessions) if (expires <= now) this.sessions.delete(hash);
       const data: SessionFile = {
         version: 1,
+        passwordFingerprint: this.passwordFingerprint,
         sessions: [...this.sessions].map(([hash, expires]) => ({ hash, expires })),
       };
       await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });

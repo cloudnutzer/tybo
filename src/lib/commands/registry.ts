@@ -9,15 +9,18 @@
  *   Leerzeichen, bei /critic und /voice auch der Zeilenumbruch), damit dort
  *   nichts erkannt wird, was die frühere if-Kette nicht erkannt hat.
  * - Befehle ohne Argumente gelten nur allein („/new foo" geht als Text an
- *   Claude), Befehle mit Pflicht-Argument nur mit („/critic" allein auch).
+ *   Claude), Befehle mit Pflicht-Argument nur mit. Der Telegram-Kanal zeigt
+ *   nach einem Fehltreffer wie „/critic" einen Nutzungshinweis.
  * - Wörter ohne Schrägstrich (bareWords, z. B. „goals") nur in Telegram,
  *   wie bisher; im Browser und im Terminal gehen sie als Text an Claude.
  * - Präfixe ohne Schrägstrich (telegramPrefixes, z. B. „remember:",
  *   „recall ") ebenso nur in Telegram, und nur mit Text dahinter: der Rest
  *   der Nachricht ist das Argument. Ohne Text geht sie an Claude, ebenso
  *   wenn acceptsPrefixArgs den Text ablehnt.
- * - Nicht registriert („/foo", „/k3 …"): kein Befehl, die Nachricht geht
- *   als Text an Claude.
+ * - Nicht registriert („/foo", „/k3 …"): kein Befehl. Der Telegram-Kanal
+ *   prüft danach einzelne Befehlswörter auf eindeutige Tippfehler und fragt
+ *   nach; sonst geht die Nachricht als Text an den Agenten. Die Registry
+ *   selbst korrigiert nichts, eigene @botnamen bereinigt der Telegram-Kanal.
  *
  * Keine Laufzeit-Importe außer den Typen.
  */

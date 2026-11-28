@@ -36,6 +36,7 @@ import { runTybo } from "../scripts/tybo";
 import { runStreamingTurn, type ChatTurnDeps } from "../src/lib/chat-turn";
 import type { ClaudeResult, ClaudeStreamOptions } from "../src/lib/claude";
 import { readEnvFile } from "../src/lib/env-file";
+import { resolveSessionMode } from "../src/lib/session-mode";
 import { settingsSchema, type Settings } from "../src/lib/settings";
 import { createSetupContext, type CommandResult, type CommandRunner, type SetupContext } from "../src/setup/context";
 import { chooseStartMode } from "../src/setup/start-mode";
@@ -264,6 +265,7 @@ async function runFresh(platform: NodeJS.Platform, answers: string[]): Promise<F
   const run = platform === "darwin" ? macRun() : linuxRun(pm2DumpPath);
   const providers = fakeProviders();
   const ctx = createSetupContext({
+    networkAddresses: () => [],
     root: project,
     home,
     platform,
@@ -293,6 +295,8 @@ async function runFresh(platform: NodeJS.Platform, answers: string[]): Promise<F
     err: l => lines.push(l),
     setup: { ctx, prompter, onInterrupt: () => () => {} },
   });
+  // Eigene MCP-Einstellungen entstehen nur auf Wunsch, nie durch die Einrichtung.
+  expect(existsSync(join(project, "config", "mcp-servers.json"))).toBe(false);
   return { project, ctx, code, out: lines.join("\n"), asked: prompter.asked.map(a => a.question), left: prompter.left() };
 }
 
@@ -337,7 +341,7 @@ async function firstReply(ctx: SetupContext) {
       return { fullPrompt: "voller-prompt", fallbackContext: "fallback-kontext" };
     },
     buildResumePrompt: async () => "resume-prompt",
-    isSessionModeEnabled: () => false,
+    isSessionModeEnabled: () => resolveSessionMode(env.SESSION_MODE).enabled,
     getResumableSession: async () => undefined,
     takeExpiredSession: async () => undefined,
     recordSessionTurn: async () => {},
@@ -423,14 +427,16 @@ const RUN_B = [
   "Europe/Berlin",
   "Gärtnerei",
   "",
-  "j", // Modelle: Jetzt einrichten?
+  "", // Modelle: Jetzt einrichten? Vorschlag Ja
   "", // Motor (Issue #566): leer, Claude Code
   "test-standardmodell",
   "2", // Effort: medium
   FAKE.openrouterKey,
+  "", // Kimi K3: Vorschlag Ja
   "anbieter/test-modell",
   "qwen3:8b",
   "n", // Nur lokal zurückfallen: Nein
+  "", // Fortlaufende Gespräche: Vorschlag Ja
   "",
   "n", // Sprache: Nein (Issue #251; eigener Test in setup-speech.test.ts)
   "j", // WebUI: Jetzt einrichten?
@@ -447,6 +453,32 @@ const RUN_B = [
 ];
 
 describe("frischer Rechner: tybo setup bis zur ersten Antwort", () => {
+  test("frische Einrichtung mit Vorschlagswerten im optionalen Schritt modelle schaltet Sessions ein", async () => {
+    const guarded = await isolated(async () => {
+      // RUN_A endet mit Modelle, Sprache, WebUI, Google und Autostart.
+      const answers = [
+        ...RUN_A.slice(0, -5),
+        "", // Jetzt einrichten? Vorschlag Ja
+        ...Array<string>(8).fill(""), // alle acht Modellfelder mit Vorschlagswerten
+        "", // Speichern? Vorschlag Ja
+        ...RUN_A.slice(-4),
+      ];
+      const fresh = await runFresh("linux", answers);
+      const env = await readEnvFile(fresh.ctx.envPath);
+      return { fresh, mode: resolveSessionMode(env.SESSION_MODE), saved: env.SESSION_MODE };
+    });
+    expect(guarded.fetchCalls).toBe(0);
+    expect(guarded.envChanged).toEqual([]);
+    expect(guarded.outsideChanged).toEqual([]);
+    const { fresh, mode, saved } = guarded.result;
+    expect(fresh.code).toBe(0);
+    expect(fresh.left).toBe(0);
+    expect(fresh.asked).toContain("Fortlaufende Gespräche je Topic? [j]: ");
+    expect(saved).toBe("resume");
+    expect(mode).toEqual({ enabled: true, invalid: false });
+    expect(existsSync(fresh.ctx.settingsPath)).toBe(false);
+  }, 30_000);
+
   test("die Kopie ist frisch: keine .env, kein Profil, keine Einstellungen, keine lokalen Konfigurationen", async () => {
     const { project } = await freshCopy();
     expect(existsSync(join(project, ".env"))).toBe(false);
@@ -526,6 +558,7 @@ describe("frischer Rechner: tybo setup bis zur ersten Antwort", () => {
 
     // Startübergang: die geschriebene .env ergibt den normalen Start
     expect(chooseStartMode(first.env)).toEqual({ mode: "normal" });
+    expect(resolveSessionMode(first.env.SESSION_MODE).enabled).toBe(false);
 
     // Erste Antwort: genau eine, an die Nutzer-ID aus der .env, mit dem Token aus der .env
     expect(first.sent).toEqual([{ token: FAKE.token, chatId: FAKE.userId, text: REPLY }]);
@@ -583,6 +616,7 @@ describe("frischer Rechner: tybo setup bis zur ersten Antwort", () => {
       USER_NAME: "Testperson",
       USER_TIMEZONE: "Europe/Berlin",
       OPENROUTER_API_KEY: FAKE.openrouterKey,
+      SESSION_MODE: "resume",
       WEB_ENABLED: "true",
       WEB_PASSWORD: FAKE.webPassword,
       WEB_HOST: "127.0.0.1",
@@ -590,6 +624,7 @@ describe("frischer Rechner: tybo setup bis zur ersten Antwort", () => {
       WEB_PUSH_PRIVATE_KEY: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
     });
     expect((await stat(ctx.envPath)).mode & 0o777).toBe(0o600);
+    expect(resolveSessionMode(first.env.SESSION_MODE).enabled).toBe(true);
     expect(await readFile(ctx.profilePath, "utf8")).toBe(
       "# Testperson\n\n## Über mich\n- Beruf: Gärtnerei\n- Zeitzone: Europe/Berlin\n\n## Kommunikation\n- Kurz und direkt antworten\n",
     );
@@ -598,7 +633,7 @@ describe("frischer Rechner: tybo setup bis zur ersten Antwort", () => {
     const settingsText = await readFile(ctx.settingsPath, "utf8");
     expect(JSON.parse(settingsText)).toEqual({
       defaults: { model: "test-standardmodell", effort: "medium" },
-      fallback: { openrouterModel: "anbieter/test-modell", ollamaModel: "qwen3:8b", offlineOnly: false },
+      fallback: { k3: true, openrouterModel: "anbieter/test-modell", ollamaModel: "qwen3:8b", offlineOnly: false },
     });
     expect(leakedSecrets(settingsText)).toEqual([]);
 

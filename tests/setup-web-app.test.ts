@@ -7,11 +7,11 @@
  */
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { parseEnvContent } from "../src/lib/env-file";
 import { REPO_LINK_FIX } from "../src/setup/steps/prerequisites";
-import { cleanup, FAKE, FULL_ENV, SECRETS } from "./setup-fixture";
+import { cleanup, FAKE, FULL_ENV, SECRETS, makeCtx, backupsOf } from "./setup-fixture";
 import { CODE, login, PROFILE, startSetup, type Started, type TestCtx } from "./setup-web-fixture";
 import { TYBO_BRAND } from "./brand-fixture";
 import { linuxCtx } from "./systemd-fixture";
@@ -227,6 +227,43 @@ describe("Aufbau", () => {
 });
 
 describe("Testen und Speichern", () => {
+  test("Claude-Pfad: erst nach lauffähigem Fund ein Knopf, Zustimmung ohne Pfadangabe, danach reine Prüfung", async () => {
+    const ctx = await makeCtx({ env: "# bleibt\n" });
+    const local = join(ctx.home, ".local", "bin", "claude");
+    let working = false;
+    ctx.providers.claudeVersion = async path => path === local && working
+      ? { ok: true, message: "Claude CLI 2.1.300" }
+      : { ok: false, message: "Claude CLI nicht gefunden.", notFound: true };
+    const app = await openApp({ ctx });
+    expect(app.view.state().current).toBe("voraussetzungen");
+    expect(app.button("apply")).toBeUndefined();
+    await mkdir(dirname(local), { recursive: true });
+    await writeFile(local, "#!/bin/sh\n", { mode: 0o755 });
+    working = true;
+    await app.click("test");
+    expect(app.button("apply")?.textContent).toBe("Pfad verwenden");
+    expect(app.text()).toContain("Claude liegt in ~/.local/bin. Diesen Pfad verwenden?");
+    expect(await readFile(ctx.envPath, "utf8")).toBe("# bleibt\n");
+    await app.click("next");
+    expect(await backupsOf(ctx)).toEqual([]);
+    await app.openStep("voraussetzungen");
+    await app.click("apply");
+    expect(app.sent.find(s => s.path.endsWith("voraussetzungen/apply"))?.body).toEqual({ values: { useLocalClaude: "true" } });
+    expect(parseEnvContent(await readFile(ctx.envPath, "utf8")).CLAUDE_PATH).toBe(local);
+    expect(app.stepButtons()[0].attributes["data-state"]).toBe("erledigt");
+    expect(app.button("apply")).toBeUndefined();
+    expect(app.text()).toContain("~/.local/bin/claude");
+    expect(app.text()).not.toContain(ctx.home);
+    expect(leaks()).toEqual([]);
+  });
+
+  test("Voraussetzungen im Normalfall: nur Testen, kein Speichern", async () => {
+    const app = await openApp();
+    await app.openStep("voraussetzungen");
+    expect(app.button("apply")).toBeUndefined();
+    expect(app.button("test")?.textContent).toBe("Testen");
+  });
+
   test("Telegram: Testen zeigt das Ergebnis, Speichern schreibt die .env und markiert den Schritt", async () => {
     const app = await openApp({ env: "" });
     app.input("TELEGRAM_BOT_TOKEN")!.value = FAKE.token;
@@ -324,6 +361,28 @@ describe("Testen und Speichern", () => {
       present: ["SUPABASE_SERVICE_ROLE_KEY"],
     });
     expect(JSON.stringify(viewCall.body)).not.toContain(FAKE.serviceKey);
+  });
+
+  test("OpenRouter-Eingabe zeigt K3-Frage ohne Schlüsselwert in view; Nein bleibt gespeichert", async () => {
+    const app = await openApp({ env: "SESSION_MODE=off\n" });
+    await app.openStep("modelle");
+    expect(app.field("FALLBACK_K3")!.hidden).toBe(true);
+    const key = app.input("OPENROUTER_API_KEY")!;
+    key.value = FAKE.openrouterKey;
+    await key.dispatch("change");
+    await settle();
+    expect(app.field("FALLBACK_K3")!.hidden).toBe(false);
+    expect(app.input("FALLBACK_K3")!.value).toBe("true");
+    const views = app.sent.filter(r => r.path.endsWith("/view"));
+    expect(views.at(-1)!.body.present).toEqual(["OPENROUTER_API_KEY"]);
+    expect(JSON.stringify(views)).not.toContain(FAKE.openrouterKey);
+    expect(app.text()).toContain("Erste Stufe ist standardmäßig Kimi K3");
+    app.input("FALLBACK_K3")!.value = "false";
+    await app.input("FALLBACK_K3")!.dispatch("change");
+    await settle();
+    await app.click("apply");
+    expect(JSON.parse(await readFile(app.s.ctx.settingsPath, "utf8"))).toEqual({ fallback: { k3: false } });
+    expect(leaks([key])).toEqual([]);
   });
 
   test("Autostart: kein Speichern, Hinweis auf „Fertig“", async () => {

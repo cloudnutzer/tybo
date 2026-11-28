@@ -15,7 +15,7 @@ Kurzfassung:
 - Aufbau vertraut wie ChatGPT und Telegram Desktop: Seitenleiste links
   (am Handy Schublade), Chat als Lesespalte, Eingabe unten.
 - Neutrales Grau, ein ruhiges Blau als einzige Akzentfarbe, Agentenfarben nur
-  als Punkt neben dem Agentennamen. Hell und dunkel nach Geräteeinstellung, in der Seitenleiste umschaltbar (System / Hell / Dunkel).
+  als Punkt neben dem Agentennamen. Hell und dunkel nach Geräteeinstellung, unter Einstellungen → Gerät umschaltbar (System / Hell / Dunkel).
 - Bewegung nur zweimal: neue Nachrichten blenden ein, die Schublade gleitet.
   Bei `prefers-reduced-motion: reduce` keine Bewegung.
 - Screenshots: `docs/webui/screenshots/`, erzeugt mit

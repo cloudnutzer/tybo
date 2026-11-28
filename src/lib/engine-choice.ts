@@ -32,7 +32,6 @@ import {
   OPENCODE_MODEL_PATTERN,
   SELECTABLE_ENGINES,
   type SelectableEngine,
-  type Settings,
 } from "./settings";
 import { resolveAgentModel, resolveAgentEffort, settingsKey, type AgentResolveDeps } from "../agents/base";
 import { getAgentConfigOrGeneral } from "../agents";

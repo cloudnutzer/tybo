@@ -179,6 +179,6 @@ describe("Chat-Kern: onTools", () => {
     });
     expect(text).toContain("fallback");
     expect(called).toBe(true);
-    expect(tools).toBeUndefined();
+    expect(tools).toMatchObject({ uses: [], unknown: true });
   });
 });

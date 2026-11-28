@@ -50,10 +50,11 @@ describe("createBotTurns", () => {
   test("askWithProgress: Streaming mit Fortschritt im Gespräch, Hinweis und Rückfrage durchgereicht", async () => {
     const s = setup();
     const questions: unknown[] = [];
-    expect(await s.turns.askWithProgress("ctx", "hallo", "1", "general", undefined, { turnHint: "faden", onQuestion: q => questions.push(q) })).toBe("stream-antwort");
+    expect(await s.turns.askWithProgress("ctx", "hallo", "1", "general", undefined, { currentMessageId: "msg-1", turnHint: "faden", onQuestion: q => questions.push(q) })).toBe("stream-antwort");
     const options = s.calls[0].options;
     expect(s.calls[0].kind).toBe("stream");
     expect(options.turnHint).toBe("faden");
+    expect(options.currentMessageId).toBe("msg-1");
     expect(options.onQuestion).toBeFunction();
     await options.sink.notice("lang");
     expect(s.sent).toEqual(["general:1:undefined:ctx:lang"]);
@@ -113,3 +114,15 @@ describe("createBotTurns", () => {
     expect(order).toEqual(["execution", "sink"]);
   });
 });
+
+for (const chatId of ["web", "web:11111111-2222-4333-8444-555555555555"]) {
+  test(`Ziel-Turn ${chatId}: Web-Kanal und Hinweise nur über die Outbox`, async () => {
+    const notices: unknown[] = [];
+    const s = setup({ notifyWeb: async (text, target) => (notices.push({ text, target }), true) });
+    await s.turns.ask("weiter", chatId);
+    expect(s.calls[0].options.channel).toBe("web");
+    await s.calls[0].options.sink.notice("Dauert noch");
+    expect(s.sent).toEqual([]);
+    expect(notices).toEqual([{ text: "Dauert noch", target: { chatId, source: "ziel" } }]);
+  });
+}

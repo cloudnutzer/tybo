@@ -17,9 +17,11 @@ config/agent-overrides.json
 config/settings.json
 config/settings.json.lock
 config/topics.json
+config/mcp-servers.json
 config/agents.json
 config/routines.json
 config/wartung.json
+config/sicherung.json
 config/whatsapp-groups.json
 config/reminders.json
 config/*-state.json

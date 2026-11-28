@@ -1,3 +1,4 @@
+import { conversationHasForeign, resetConversationOrigin } from "./conversation-origin";
 import { atomicWriteFile } from "./atomic-file";
 /**
  * Session Manager — per-topic Claude CLI session continuity (docs/topic-sessions.md F-1).
@@ -57,6 +58,18 @@ export interface BotSession {
    * alten Einträgen, dann kann ein Fakt einmal doppelt kommen.
    */
   shownFactIds?: string[];
+  /**
+   * Wissenseinträge aus frischem Prompt und Folgenachrichten (Issue #822),
+   * erst nach gelungenem Lauf. Alte Sessions ohne Liste können einen Eintrag
+   * einmal doppelt bekommen. Änderungen mit derselben ID erscheinen nicht neu.
+   */
+  shownKnowledgeIds?: string[];
+  /** Herkunft beim Session-Ende, auch nach /new für das Destillat. */
+  foreignSeen?: boolean;
+  /** Stiller Rückblick geprüft, aber zu wenig Inhalt; bleibt bis zum nächsten Turn liegen. */
+  idleDistillChecked?: boolean;
+  /** Mindestens ein eigener Nutzertext widerlegt einen Hilfeweg (Issue #824). */
+  refutedPathSeen?: boolean;
 }
 
 /** Eintrag, wie er in Dateien vor Issue #122 stehen kann */
@@ -67,6 +80,8 @@ let sessionsFile = DEFAULT_SESSIONS_FILE;
 const IDLE_HOURS = parseFloat(process.env.SESSION_IDLE_HOURS || "18");
 /** Idle window after which a session is no longer resumed (SESSION_IDLE_HOURS). */
 export const SESSION_IDLE_MS = IDLE_HOURS * 3_600_000;
+/** Ältere Sessions fasst der stille Rückblick nicht an. */
+export const IDLE_DISTILL_MAX_AGE_MS = 7 * 24 * 3_600_000;
 
 let cache: Record<string, BotSession> | null = null;
 const DEFAULT_HANDOVER_FILE = join(process.cwd(), "data", "session-handover.json");
@@ -193,9 +208,7 @@ function bumpEpoch(sessionKey: string): void {
   epochs.set(sessionKey, sessionEpoch(sessionKey) + 1);
 }
 
-export function isSessionModeEnabled(): boolean {
-  return (process.env.SESSION_MODE || "").toLowerCase() === "resume";
-}
+export { isSessionModeEnabled } from "./session-mode";
 
 function storageKey(sessionKey: string, agentName: string): string {
   return `${sessionKey}:${agentName}`;
@@ -212,7 +225,10 @@ export function normalizeSession(raw: LegacyBotSession): BotSession {
   const engine: EngineId = rest.engine ?? "claude";
   const engineSessionId = rest.engineSessionId ?? (engine === "claude" ? claudeSessionId : undefined);
   const session: BotSession = { ...rest, engine };
+  if (rest.refutedPathSeen !== true) delete session.refutedPathSeen;
   if (rest.shownFactIds !== undefined && !Array.isArray(rest.shownFactIds)) delete session.shownFactIds;
+  if (rest.shownKnowledgeIds !== undefined && (!Array.isArray(rest.shownKnowledgeIds)
+    || !rest.shownKnowledgeIds.every(id => typeof id === "string" && id.length > 0))) delete session.shownKnowledgeIds;
   if (engineSessionId) session.engineSessionId = engineSessionId;
   else delete session.engineSessionId;
   return session;
@@ -281,7 +297,7 @@ export async function getResumableSession(
     if (s.engine !== engine) return undefined;
     if (s.model !== model) return undefined;
     if (Date.now() - s.lastActivity > IDLE_HOURS * 3_600_000) return undefined;
-    return s;
+    return { ...s, foreignSeen: s.foreignSeen || await conversationHasForeign(sessionKey) };
   } catch {
     return undefined;
   }
@@ -322,7 +338,7 @@ export async function takeExpiredSession(
     if (stillValid) return undefined;
     delete sessions[key];
     await persist();
-    return s;
+    return { ...s, foreignSeen: s.foreignSeen || await conversationHasForeign(sessionKey) };
   } catch {
     return undefined;
   }
@@ -334,9 +350,10 @@ export async function getSessionsForKey(
 ): Promise<BotSession[]> {
   try {
     const sessions = await load();
+    const foreignSeen = await conversationHasForeign(sessionKey);
     return Object.entries(sessions)
       .filter(([k]) => k.startsWith(`${sessionKey}:`))
-      .map(([, s]) => s);
+      .map(([, s]) => ({ ...s, foreignSeen: s.foreignSeen || foreignSeen }));
   } catch {
     return [];
   }
@@ -351,14 +368,51 @@ export async function listStoredSessions(): Promise<BotSession[]> {
   return Object.values(await load());
 }
 
+/** Genau am Leerlauflimit ist die Session noch fortsetzbar, nach sieben Tagen tabu. */
+export function isIdleDistillCandidate(session: BotSession, now: number, idleMs = SESSION_IDLE_MS): boolean {
+  const age = now - session.lastActivity;
+  return session.idleDistillChecked !== true && age > idleMs && age <= IDLE_DISTILL_MAX_AGE_MS;
+}
+
+/**
+ * Entnimmt nur den unveränderten Eintrag aus listStoredSessions. Die letzte
+ * Prüfung (laufender Turn, Motorsperre, Uhrzeit) und das Entnehmen erfolgen
+ * ohne await dazwischen. Zu kurze Sessions bleiben dauerhaft als geprüft
+ * liegen; ein neuer Turn ersetzt den Eintrag und damit den Prüfmerker.
+ */
+export async function takeIdleSession(
+  expected: BotSession,
+  options: { now(): number; canTake(sessionKey: string): boolean; shouldDistill(session: BotSession): boolean }
+): Promise<BotSession | undefined> {
+  const sessions = await load();
+  const sessionKey = expected.key.slice(0, -(expected.agentName.length + 1));
+  const foreignSeen = expected.foreignSeen || await conversationHasForeign(sessionKey);
+  // Jeder gespeicherte Turn ersetzt das Objekt. Auch nach /new gilt ein alter Schnappschuss nie.
+  if (sessions[expected.key] !== expected || !isIdleDistillCandidate(expected, options.now())
+    || !options.canTake(sessionKey)) return undefined;
+  if (!options.shouldDistill(expected)) {
+    sessions[expected.key] = { ...expected, idleDistillChecked: true };
+    await persist();
+    return undefined;
+  }
+  delete sessions[expected.key];
+  if (!await persist()) {
+    // Ohne dauerhaft entnommenen Zeiger kein Modellaufruf; neue Turns nie überschreiben.
+    if (!sessions[expected.key]) sessions[expected.key] = expected;
+    return undefined;
+  }
+  return { ...expected, foreignSeen };
+}
+
 /**
  * Record a successful turn: bind the (possibly new) engine session ID to the
  * session key and bump activity. Returns true only when the pointer was
  * stored (file read and written); callers may promise a resume only then.
  * Mit epoch: nichts speichern, wenn der Schlüssel seitdem zurückgesetzt wurde.
  * Dieselbe Session heißt: gleicher Motor und gleiche Session-ID.
- * shownFactIds: Fakten, die die Session nach diesem Turn kennt; ohne Angabe
+ * shownFactIds und shownKnowledgeIds: Fakten und Wissen nach diesem Turn; ohne Angabe
  * (Rückfrage-Antwort, Routine) bleibt bei derselben Session der alte Stand.
+ * refutedPathSeen bleibt bei derselben Session erhalten; neue Sessions beginnen ohne Merker.
  */
 export async function recordSessionTurn(
   sessionKey: string,
@@ -368,10 +422,13 @@ export async function recordSessionTurn(
   engineSessionId: string,
   memoryWatermark = Date.now(),
   epoch?: number,
-  shownFactIds?: string[]
+  shownFactIds?: string[],
+  shownKnowledgeIds?: string[],
+  refutedPathSeen?: boolean
 ): Promise<boolean> {
   const recordEpoch = epoch ?? sessionEpoch(sessionKey);
   try {
+    const foreignSeen = await conversationHasForeign(sessionKey);
     const sessions = await load();
     // Nach dem Laden ohne weiteres await prüfen und schreiben: ein /new
     // dazwischen zählt die Epoche vorher hoch oder löscht danach
@@ -381,6 +438,7 @@ export async function recordSessionTurn(
     const now = Date.now();
     const sameSession = existing?.engine === engine && existing?.engineSessionId === engineSessionId;
     const shown = shownFactIds ?? (sameSession ? existing.shownFactIds : undefined);
+    const shownKnowledge = shownKnowledgeIds ?? (sameSession ? existing.shownKnowledgeIds : undefined);
     sessions[key] = {
       key,
       agentName,
@@ -391,7 +449,10 @@ export async function recordSessionTurn(
       startedAt: sameSession ? existing.startedAt : now,
       lastActivity: now,
       messageCount: sameSession ? existing.messageCount + 1 : 1,
+      foreignSeen: foreignSeen || (sameSession && !!existing.foreignSeen),
+      ...((refutedPathSeen === true || (sameSession && existing.refutedPathSeen === true)) ? { refutedPathSeen: true } : {}),
       ...(shown ? { shownFactIds: shown } : {}),
+      ...(shownKnowledge ? { shownKnowledgeIds: shownKnowledge } : {}),
     };
     const saved = await persist();
     if (saved) await clearHandovers(sessionKey, agentName, recordEpoch);
@@ -415,7 +476,9 @@ export async function resetSession(
   // Vor dem ersten await, auch ohne gespeicherte Session: ein laufender
   // erster Turn des Schlüssels darf danach nichts mehr speichern
   if (!agentName) bumpEpoch(sessionKey);
-  if (!agentName && !options.preserveHandover) await clearHandovers(sessionKey);
+  if (!agentName && !options.preserveHandover) {
+    await clearHandovers(sessionKey);
+  }
   try {
     const sessions = await load();
     const keys = agentName
@@ -428,7 +491,8 @@ export async function resetSession(
         reset++;
       }
     }
-    if (reset > 0) await persist();
+    const saved = reset === 0 || await persist();
+    if (saved && !agentName && !options.preserveHandover) await resetConversationOrigin(sessionKey);
     return reset;
   } catch {
     return 0;
@@ -441,19 +505,24 @@ export async function resetSession(
  */
 export async function resetSessionOrThrow(sessionKey: string, options: ResetSessionOptions = {}): Promise<number> {
   bumpEpoch(sessionKey);
-  if (!options.preserveHandover) await clearHandovers(sessionKey);
+  if (!options.preserveHandover) {
+    await clearHandovers(sessionKey);
+  }
   const sessions = await load();
   const keys = Object.keys(sessions).filter((k) => k.startsWith(`${sessionKey}:`));
-  if (!keys.length) return 0;
   const removed = keys.map((k) => [k, sessions[k]] as const);
   for (const k of keys) delete sessions[k];
   try {
-    await mkdir(dirname(sessionsFile), { recursive: true });
-    await atomicWriteFile(sessionsFile, JSON.stringify(sessions, null, 2));
+    if (keys.length) {
+      await mkdir(dirname(sessionsFile), { recursive: true });
+      await atomicWriteFile(sessionsFile, JSON.stringify(sessions, null, 2));
+    }
   } catch (error) {
     for (const [k, v] of removed) if (!(k in sessions)) sessions[k] = v;
     throw error;
   }
+  // Erst nach erfolgreichem Löschen freigeben, sonst bliebe der alte Kontext eigen.
+  if (!options.preserveHandover) await resetConversationOrigin(sessionKey);
   return keys.length;
 }
 

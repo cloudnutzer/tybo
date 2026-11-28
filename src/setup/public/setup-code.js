@@ -1,12 +1,14 @@
+// @ts-check
 // Code-Seite des Einrichtungsmodus (Issue #66): schickt den Einmal-Code als
 // JSON an /api/setup/code, wie login.js das Passwort.
 "use strict";
 
-const form = document.getElementById("code-form");
-const input = document.getElementById("code");
-const button = document.getElementById("code-button");
-const errorBox = document.getElementById("code-error");
+const form = /** @type {HTMLFormElement} */ (document.getElementById("code-form"));
+const input = /** @type {HTMLInputElement} */ (document.getElementById("code"));
+const button = /** @type {HTMLButtonElement} */ (document.getElementById("code-button"));
+const errorBox = /** @type {HTMLElement} */ (document.getElementById("code-error"));
 
+/** @param {string} message */
 function showError(message) {
   errorBox.textContent = message;
   errorBox.hidden = false;

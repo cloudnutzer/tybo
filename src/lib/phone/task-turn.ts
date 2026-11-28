@@ -1,3 +1,4 @@
+import { deferMemoryNotices, flushMemoryNotices, type MemoryNotices } from "../memory/notices";
 /**
  * Bestätigter Auftrag aus einem Anruf als vollständiger Chat-Turn (Issue #366),
  * ohne Telegram-Context: nach einem Neustart gibt es keinen, und die
@@ -120,7 +121,8 @@ export function createCallTaskTurn(deps: CallTaskTurnDeps): (chatId: string, tas
     }
 
     await deps.saveMessage({ chat_id: chatId, role: "assistant", content: response, metadata: { agent, topicId, ...collector.metadata() } });
-    await deps.processIntents(response, collector.tools(), { chatId, topicId, origin: "Anruf" });
+    const notices: MemoryNotices = [];
+    await deferMemoryNotices(notices, () => deps.processIntents(response, collector.tools(), { chatId, topicId, origin: "Anruf" }));
     deps.onAgentTurn(sessionKeyFor(chatId, topicId ?? null), agent, response);
 
     const requests = extractConsults(response);
@@ -142,6 +144,7 @@ export function createCallTaskTurn(deps: CallTaskTurnDeps): (chatId: string, tas
           deps: deps.recentMessages ? { recent: deps.recentMessages } : undefined,
         });
       }
+      await flushMemoryNotices(notices);
       return;
     }
 
@@ -158,11 +161,13 @@ export function createCallTaskTurn(deps: CallTaskTurnDeps): (chatId: string, tas
           metadata: collector.taskMetadata(agent),
         });
         await deps.registry.sendWithKeyboardAsAgent(agent, chatId, response, taskQuestionKeyboard(pending.id, question.options), { threadId: topicId });
+        await flushMemoryNotices(notices);
         return;
       }
     }
 
     await deps.registry.sendAsAgent(agent, chatId, response, { threadId: topicId });
+    await flushMemoryNotices(notices);
   }
 
   return async (chatId, task, topicId) => {

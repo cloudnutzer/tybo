@@ -47,6 +47,7 @@ import { BRAND } from "../../brand";
 import { loadMaintenanceConfig, MaintenanceConfigError, type MaintenanceConfig } from "./config";
 import { itemsFor, MAINTENANCE_ITEMS, type MaintenanceDeps, type MaintenanceItem } from "./items";
 import { checkServices, serviceReportLines, type ServiceCheckRun, type ServiceOutcome } from "./services";
+import { readRetentionPolicy, type RetentionPolicy } from "../retention";
 
 export const MAINTENANCE_STATE_FILE = join("data", "wartung.json");
 export const MAINTENANCE_LOCK_FILE = join("data", "wartung.lock");
@@ -107,11 +108,11 @@ export interface MaintenanceState {
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** Läuft einen Posten ab; wirft nie */
-async function runItem(item: MaintenanceItem, deps: MaintenanceDeps, config: MaintenanceConfig, dryRun: boolean): Promise<ItemResult> {
+async function runItem(item: MaintenanceItem, deps: MaintenanceDeps, config: MaintenanceConfig, dryRun: boolean, retention: RetentionPolicy): Promise<ItemResult> {
   const result: ItemResult = { id: item.id, title: item.title, status: "nichts", count: 0, bytes: 0, reported: 0, reportedBytes: 0, entries: [], notes: [], errors: [] };
   let plan;
   try {
-    plan = await item.plan({ deps, config });
+    plan = await item.plan({ deps, config, retention });
   } catch (error) {
     result.errors.push(message(error));
     result.status = "fehler";
@@ -126,14 +127,14 @@ async function runItem(item: MaintenanceItem, deps: MaintenanceDeps, config: Mai
       result.reportedBytes += target.bytes ?? 0;
     } else if (dryRun) {
       entry.outcome = "wuerde-geloescht";
-      result.count++;
+      result.count += target.count ?? 1;
       result.bytes += target.bytes ?? 0;
     } else {
       try {
         const outcome = await target.remove();
         if ("removed" in outcome) {
           entry.outcome = "geloescht";
-          result.count++;
+          result.count += outcome.count ?? target.count ?? 1;
           result.bytes += target.bytes ?? 0;
         } else {
           entry.outcome = "uebersprungen";
@@ -153,10 +154,13 @@ async function runItem(item: MaintenanceItem, deps: MaintenanceDeps, config: Mai
 
 /** Alle Posten der Plattform nacheinander; ein Fehler hält die übrigen nicht auf */
 export async function runMaintenance(deps: MaintenanceDeps, config: MaintenanceConfig, dryRun: boolean, items: readonly MaintenanceItem[] = MAINTENANCE_ITEMS): Promise<MaintenanceRun> {
-  const startedAt = new Date(deps.now()).toISOString();
+  const now = deps.now();
+  const startedAt = new Date(now).toISOString();
+  const retention = await readRetentionPolicy(deps.root, now);
+  const snapshot = { ...deps, now: () => now };
   const freeBefore = await deps.freeBytes().catch(() => null);
   const results: ItemResult[] = [];
-  for (const item of itemsFor(deps.platform, items)) results.push(await runItem(item, deps, config, dryRun));
+  for (const item of itemsFor(deps.platform, items)) results.push(await runItem(item, snapshot, config, dryRun, retention));
   const freeAfter = dryRun ? freeBefore : await deps.freeBytes().catch(() => null);
   const services = await runServices(deps, config, dryRun);
   return {
@@ -204,12 +208,13 @@ export function formatBytes(bytes: number | null): string {
 
 function itemLine(r: ItemResult, dryRun: boolean): string {
   const parts: string[] = [];
-  if (r.count > 0) parts.push(`${r.count} ${dryRun ? "würden gelöscht" : "gelöscht"}, ${formatBytes(r.bytes)}`);
+  const hasBytes = r.entries.some(e => ["geloescht", "wuerde-geloescht"].includes(e.outcome) && e.bytes !== null);
+  if (r.count > 0) parts.push(`${r.count} ${dryRun ? "würden gelöscht" : "gelöscht"}${hasBytes ? `, ${formatBytes(r.bytes)}` : ""}`);
   if (r.reported > 0) parts.push(`${r.reported} nur gemeldet, ${formatBytes(r.reportedBytes)}`);
   const skipped = r.entries.filter(e => e.outcome === "uebersprungen").length;
   if (skipped > 0) parts.push(`${skipped} übersprungen`);
   if (r.errors.length > 0) parts.push(`Fehler: ${r.errors.join("; ")}`);
-  if (parts.length === 0) parts.push("nichts");
+  if (parts.length === 0) parts.push(r.notes.includes("keine Datenbank") ? "keine Datenbank" : "nichts");
   return `- ${r.title}: ${parts.join(" · ")}`;
 }
 
@@ -227,7 +232,7 @@ export function reportText(run: MaintenanceRun, detailed = false): string {
   for (const r of run.items) {
     lines.push(itemLine(r, run.dryRun));
     if (detailed) {
-      for (const e of r.entries) lines.push(`    ${e.label}: ${formatBytes(e.bytes)} (${OUTCOME_TEXT[e.outcome]}${e.detail ? `: ${e.detail}` : ""})`);
+      for (const e of r.entries) lines.push(`    ${e.label}: ${e.bytes === null ? "" : `${formatBytes(e.bytes)} `}(${OUTCOME_TEXT[e.outcome]}${e.detail ? `: ${e.detail}` : ""})`);
     } else {
       // In der Meldung stehen übersprungene Ziele mit Grund (etwa: Cache inzwischen benutzt)
       for (const e of r.entries) if (e.outcome === "uebersprungen") lines.push(`    ${e.label}: übersprungen${e.detail ? `, ${e.detail}` : ""}`);
@@ -235,6 +240,7 @@ export function reportText(run: MaintenanceRun, detailed = false): string {
     if (detailed || r.status !== "nichts") for (const note of r.notes) lines.push(`    Hinweis: ${note}`);
   }
   lines.push(...serviceReportLines(run.services));
+  if (run.items.some(r => r.id === "outbox" || r.id === "jobs")) lines.push(`Outbox und beendete Jobs: feste Frist 90 Tage, auch beim ersten Lauf ohne Rückfrage. Vorschau: ${BRAND.cli} wartung --dry-run.`);
   if (run.dryRun) lines.push(`Probelauf: nichts gelöscht, nichts gekürzt,${run.services ? " nichts neu gestartet," : ""} nichts gesendet.`);
   return lines.join("\n");
 }
@@ -357,10 +363,13 @@ async function writeState(root: string, run: MaintenanceRun): Promise<void> {
 
 export function maintenanceUsage(): string {
   return [
-    `${BRAND.cli} wartung             sichere Posten aufräumen (Test-Simulatoren, Caches, Logs), veraltete Dienste neu starten, melden`,
+    `${BRAND.cli} wartung             Test-Simulatoren, Caches, Logs und alte Ablagen aufräumen, veraltete Dienste neu starten, melden`,
     `${BRAND.cli} wartung --dry-run   nur zeigen, was gelöscht bzw. neu gestartet würde; nichts löschen, nichts starten, nichts senden`,
     "",
     "Einstellungen: config/wartung.json (Vorlage config/wartung.example.json).",
+    "Outbox und beendete Jobs: 90 Tage, auch beim ersten Lauf ohne Rückfrage.",
+    "Verlauf und Uploads: config/settings.json, retention.history (unlimited, 365d, 90d); Standard unbegrenzt.",
+    "Umfang und Ausnahmen: docs/aufbewahrung.md. data/web bleibt unverändert.",
     `Als wöchentlicher Dienst (sonntags 03:15): ${BRAND.cli} dienste wartung`,
   ].join("\n");
 }

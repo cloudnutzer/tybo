@@ -42,7 +42,7 @@ export async function convertWavWithFfmpeg(wav: Buffer): Promise<Buffer | null> 
       stderr: "ignore",
     });
     const stdin = proc.stdin as import("bun").FileSink;
-    stdin.write(wav);
+    await stdin.write(wav);
     await stdin.end();
     const out = Buffer.from(await new Response(proc.stdout as ReadableStream<Uint8Array>).arrayBuffer());
     return (await proc.exited) === 0 ? out : null;

@@ -6,6 +6,7 @@
 // ein Durchlauf über die echten Wege der App (Upload, Verlauf nachladen,
 // Ereignisse), Auflegen bei Gesprächswechsel, Abmelden, Verlassen und
 // Neuladen, und die Risiko-Zeile vor dem Neuladen.
+import { clickDeviceLogout } from "./settings-device-fixture";
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -14,6 +15,7 @@ import { speechHarness, SPEECH_SOURCE, type HarnessOptions } from "./speech-mode
 
 const publicDir = resolve(import.meta.dir, "..", "src", "web", "public");
 const appSource = await readFile(resolve(publicDir, "app.js"), "utf8");
+const settingsSource = await readFile(resolve(publicDir, "settings.js"), "utf8");
 const html = await readFile(resolve(publicDir, "index.html"), "utf8");
 const css = await readFile(resolve(publicDir, "style.css"), "utf8");
 
@@ -71,6 +73,8 @@ class FakeEventSource {
 }
 
 interface Options extends HarnessOptions {
+  narrow?: boolean;
+  settingsView?: boolean;
   /** Antwort von GET /api/voice: bereit, nicht bereit, 503 oder ohne modes */
   voice?: "ready" | "not-ready" | "missing";
   closedTopic?: boolean;
@@ -146,10 +150,11 @@ function setup(options: Options = {}) {
       setItem: (key: string, value: string) => { store[key] = value; },
       removeItem: (key: string) => { delete store[key]; },
     },
-    matchMedia: () => ({ matches: false }),
+    matchMedia: (query: string) => ({ matches: !!options.narrow && query === "(max-width: 55.99rem)" }),
     getComputedStyle: () => ({ lineHeight: "22", paddingTop: "0", paddingBottom: "0", borderTopWidth: "0", borderBottomWidth: "0" }),
     addEventListener(type: string, fn: (e: any) => void) { (windowListeners[type] ??= []).push(fn); },
     location,
+    history: { replaceState(_state: unknown, _title: string, url: string) { location.hash = new URL(url, "https://tybo.example").hash; } },
   };
 
   const topics = [
@@ -216,7 +221,7 @@ function setup(options: Options = {}) {
     elements[id].hidden = true;
   }
   elements["chat-log"] = node();
-  new Function("document", "window", "fetch", "EventSource", "setTimeout", "clearTimeout", `${SPEECH_SOURCE}\n${appSource}`)(
+  new Function("document", "window", "fetch", "EventSource", "setTimeout", "clearTimeout", `${SPEECH_SOURCE}\n${options.settingsView ? settingsSource : ""}\n${appSource}`)(
     document, window, fetch, FakeEventSource, setTimeout, clearTimeout
   );
 
@@ -573,6 +578,28 @@ describe("Bereich statt Eingabebox", () => {
 });
 
 describe("Auflegen", () => {
+  test("Handy: Sprechmodus bleibt mit eingesetztem Text bedienbar, Auflegen gibt Fokus ans Feld (Issue #593)", async () => {
+    const app = await listening({ narrow: true, recorder: true });
+    const input = app.elements["input"];
+    input.value = "Entwurf während des Sprechens";
+    input.dispatch("input");
+    expect(app.talk.hidden).toBe(true);
+    expect(app.panel.hidden).toBe(false);
+    expect(input.focused).toBe(0);
+    app.elements["talk-pause"].dispatch("click");
+    expect(app.state()).toBe("Pausiert");
+    app.elements["talk-resume"].dispatch("click");
+    await settle();
+    expect(app.state()).toBe("Hört zu");
+    app.hangUp();
+    expect(app.panel.hidden).toBe(true);
+    expect(app.box.hidden).toBe(false);
+    expect(app.tracksStopped()).toBe(true);
+    expect(app.talk.focused).toBe(0);
+    expect(input.focused).toBe(1);
+    expect(input.value).toBe("Entwurf während des Sprechens");
+  });
+
   test("Knopf „Auflegen“: Bereich weg, Eingabebox zurück, Mikrofon frei", async () => {
     const app = await listening();
     app.hangUp();
@@ -605,8 +632,8 @@ describe("Auflegen", () => {
   });
 
   test("Abmelden, pagehide und das Öffnen der Einstellungen legen auf", async () => {
-    const logout = await listening();
-    logout.elements["logout"].dispatch("click");
+    const logout = await listening({ settingsView: true });
+    clickDeviceLogout(logout.elements);
     await settle();
     expect(logout.tracksStopped()).toBe(true);
     expect(logout.panel.hidden).toBe(true);

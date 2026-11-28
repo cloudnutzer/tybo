@@ -342,7 +342,7 @@ describe("prepareMedia: Web-Pfad", () => {
   test("PDF als Bild: Grund nennt beide Arten", async () => {
     const { deps } = fakeDeps();
     const err = await prepareMedia({ kind: "image", bytes: F.PDF, ext: "jpg", chatId: "1", source: { channel: "web" } }, deps).catch(e => e);
-    expect(err.reason).toBe("Die Datei passt nicht zur angegebenen Art: erwartet Bild, erkannt PDF.");
+    expect(err.reason).toBe("Die Datei passt nicht zur angegebenen Art: erwartet Bild, erkannt Dokument.");
   });
 
   test("genau am Limit angenommen", async () => {
@@ -386,7 +386,7 @@ describe("prepareMedia: uploads/ wird rekursiv angelegt", () => {
 // Schritt 2: detectMedia und checkMediaUpload
 // ---------------------------------------------------------------------------
 
-describe("detectMedia: erlaubte Arten nur aus den Bytes", () => {
+describe("detectMedia: bisherige Medienarten aus den Bytes", () => {
   const cases: [string, Uint8Array, string, string, string][] = [
     ["PNG", F.PNG, "image", "image/png", "png"],
     ["JPEG", F.JPEG, "image", "image/jpeg", "jpg"],
@@ -419,9 +419,8 @@ describe("detectMedia: erlaubte Arten nur aus den Bytes", () => {
     });
   }
 
-  test("PNG mit Namen .jpg und angegebenem image/jpeg bleibt PNG (Name und MIME fließen nicht ein)", () => {
-    // detectMedia bekommt gar keinen Namen oder MIME-Typ: nur Bytes zählen
-    expect(detectMedia.length).toBe(1);
+  test("PNG bleibt aus den Bytes erkannt, auch ohne Namen oder mit abweichender Bildendung", () => {
+    expect(detectMedia(F.PNG, "bild.jpg")).toEqual({ kind: "image", mime: "image/png", ext: "png" });
     expect(checkMediaUpload(F.PNG)).toEqual({ ok: true, kind: "image", mime: "image/png", ext: "png" });
   });
 });

@@ -62,6 +62,7 @@ export const SERVICE_NAMES = [
   "software-update",
   "supabase",
   "wartung",
+  "datenbank-sicherung",
 ] as const;
 export type ServiceName = (typeof SERVICE_NAMES)[number];
 
@@ -212,7 +213,7 @@ export const SERVICE_CATALOG: readonly ServiceDefinition[] = [
   {
     name: "wartung",
     kind: "routine",
-    summary: "Wartung sonntags 03:15: Test-Simulatoren, Caches und Logs aufräumen",
+    summary: "Wartung sonntags 03:15: Caches, Logs, Ablagen und auf Wunsch Verlauf aufräumen",
     args: ["run", "src/maintenance.ts"],
     wrapped: true,
     calendar: () => ({ form: "single", slot: { weekday: 0, hour: 3, minute: 15 } }),
@@ -221,6 +222,19 @@ export const SERVICE_CATALOG: readonly ServiceDefinition[] = [
     projectRootEnv: true,
     linux: "timer",
     logs: logsOf("wartung"),
+    onlyExplicit: true,
+  },
+  {
+    name: "datenbank-sicherung",
+    kind: "routine",
+    summary: "Datenbank-Sicherung samstags 04:15: Supabase, Bilder und ausgewählte lokale Dateien",
+    args: ["run", "src/database-backup.ts"],
+    wrapped: true,
+    calendar: () => ({ form: "single", slot: { weekday: 6, hour: 4, minute: 15 } }),
+    path: "docker",
+    projectRootEnv: true,
+    linux: "timer",
+    logs: logsOf("datenbank-sicherung"),
     onlyExplicit: true,
   },
 ];

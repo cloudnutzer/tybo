@@ -1,3 +1,4 @@
+import { queueMemoryNotice } from "./notices";
 /**
  * Gedächtnis-Dienst (Issue #316): wendet Merk-Tags an und bietet Fakten und
  * Ziele für Befehle und Prompts. Gespeichert wird über getStore().memory,
@@ -12,8 +13,8 @@
  * Eintrag wird geändert, per ID. Mehrere Treffer: nichts wird geändert,
  * stattdessen geht eine Rückfrage mit Knöpfen ins Gespräch des Turns (der
  * Zustellweg kommt über setMemoryAsker, in bot.ts und der Sprach-Brücke aus
- * memory/choices.ts). Ohne Gespräch oder Zustellweg bleibt es bei einer
- * Log-Zeile, ebenfalls ohne Änderung.
+ * memory/choices.ts). Ohne Gespräch oder Zustellweg bleibt alles unverändert:
+ * Tags protokollieren das, Befehle geben dazu einen Hinweis.
  *
  * Fristen von Zielen liest parseDeadline (when.ts): englische Formen wie
  * bisher, deutsche („morgen", „in 3 Tagen") in USER_TIMEZONE, ohne Angabe in
@@ -33,7 +34,7 @@
  * wird dann nur in der WebUI (reminderChat in schedule/remind.ts, dieselbe
  * Bestimmung wie bei den Planungswerkzeugen des Motors api). Die Zeit liest
  * parseReminderTime (schedule/remind.ts) in USER_TIMEZONE; unlesbar: keine
- * Erinnerung, nur eine Log-Zeile. Zugestellt wird vom Planer im Bot.
+ * Erinnerung, mit Meldung im Gespräch. Zugestellt wird vom Planer im Bot.
  *
  * Scheitert das Anlegen oder Ändern eines Ziels (Issue #518), bricht das den
  * Turn nicht ab: Das Ergebnis nennt es (goalsFailed, goalChangesFailed), und
@@ -50,13 +51,14 @@
  */
 import type { ChoiceConversation } from "../choices";
 import { addKnowledge } from "../knowledge-base";
-import { existsSync } from "node:fs";
 import { getStore, type Backend } from "../store";
-import { fileMemory, memoryFilePath } from "../store/file/memory";
+import { memoryFilePath } from "../store/file/memory";
+import { readLocalMemory } from "../store/local-import-state";
 import { readOpenGoals } from "../store/supabase/memory";
 import { getSupabase } from "../supabase";
 import type { MemoryItem } from "../store/types";
-import { parseReminderTime, reminderChat } from "../schedule/remind";
+import type { MemoryStore } from "../store/ports";
+import { prepareReminder, reminderChat, reminderFailureText, type ReminderFailure } from "../schedule/remind";
 import { getScheduleStore } from "../schedule/store";
 import { parseDeadline } from "../when";
 import { memoryContext, memorySelection, type MemorySelection } from "./context";
@@ -87,10 +89,12 @@ export interface ProcessedIntents {
   /** DONE, CANCEL bzw. FORGET mit mehreren Treffern, zu denen eine Rückfrage gestellt wurde */
   asked?: { action: SearchAction; query: string }[];
   /** Angelegte Erinnerungen aus REMIND (#322), Fälligkeit als ISO; fehlt, wenn keine */
-  remindersAdded?: { text: string; dueAt: string }[];
+  remindersAdded?: { text: string; dueAt: string; recurrence?: string }[];
+  /** Nicht angelegte Erinnerungen, einschließlich fehlgeformter Tags (#571) */
+  remindersFailed?: ReminderFailure[];
 }
 
-/** Die drei Tags, die einen vorhandenen Eintrag suchen */
+/** Die drei Tags und Befehle, die einen vorhandenen Eintrag suchen */
 export type SearchAction = "done" | "cancel" | "forget";
 
 /** Gespräch des Turns: dorthin geht eine Rückfrage */
@@ -129,7 +133,7 @@ export type MemoryFailureNotice = (where: IntentConversation, text: string) => P
 
 let failureNotice: MemoryFailureNotice | null = null;
 
-/** Zustellweg für Meldungen über gescheiterte Ziele; null nimmt ihn weg */
+/** Zustellweg für Meldungen über gescheiterte Merk-Tags; null nimmt ihn weg */
 export function setMemoryFailureNotice(fn: MemoryFailureNotice | null): void {
   failureNotice = fn;
 }
@@ -152,7 +156,8 @@ function deadlineFrom(words?: string): Date | undefined {
 }
 
 // ---------------------------------------------------------------------------
-// Einzelne Änderungen (Befehle wie /remember, /done; Teiltext: erster Treffer)
+// Einzelne Änderungen; Erst-Treffer-Methoden bleiben für bisherige Aufrufer.
+// Suchbefehle und Merk-Tags verwenden resolveSearch mit Rückfrage.
 // ---------------------------------------------------------------------------
 
 export function addFact(content: string): Promise<boolean> {
@@ -178,11 +183,21 @@ export function deleteFact(searchText: string): Promise<boolean> {
 
 /** Genau den Eintrag mit dieser ID ändern (Auswahl aus einer Rückfrage); false, wenn es ihn nicht mehr gibt */
 export function applyToEntry(action: SearchAction, id: string): Promise<boolean> {
-  return inTurn(() => {
+  return inTurn(() => changeEntry(memory(), action, id));
+}
+
+function changeEntry(store: MemoryStore, action: SearchAction, id: string): Promise<boolean> {
+  if (action === "done") return store.completeGoalById(id);
+  if (action === "cancel") return store.cancelGoalById(id);
+  return store.deleteFactById(id);
+}
+
+/** Auswahl: Text vor der Änderung per ID lesen; keine Erfolgsmeldung, wenn der Eintrag inzwischen fehlt. */
+export function applyToEntryWithContent(action: SearchAction, id: string): Promise<MemoryItem | null> {
+  return inTurn(async () => {
     const store = memory();
-    if (action === "done") return store.completeGoalById(id);
-    if (action === "cancel") return store.cancelGoalById(id);
-    return store.deleteFactById(id);
+    const entry = await store.entryById(action === "forget" ? "fact" : "goal", id);
+    return entry && await changeEntry(store, action, id) ? entry : null;
   });
 }
 
@@ -198,13 +213,12 @@ export interface OpenGoals {
 
 const onlyOpen = (goals: MemoryItem[]) => goals.filter(goal => goal.type === "goal" && goal.completed !== true);
 
-/** Gibt es eine lokale Ablage (memory.json oder ihre SQLite-Datei)? */
-const hasLocalMemory = (path: string) => existsSync(path) || existsSync(`${path}.sqlite`);
-
 /**
  * Offene Ziele als Einträge, ohne erreichte (Quelle Ziele, #354). Mit
  * Supabase wird streng gelesen: scheitert der Abruf, gelten wie im
- * früheren Briefing die offenen Ziele der lokalen Ablage (from: "file").
+ * früheren Briefing die offenen Ziele der noch nicht übernommenen lokalen
+ * Ablage (from: "file"). Eine abgeschlossene Übernahme sperrt diesen Rückfall;
+ * schon einzeln bestätigte Ziele eines Teillaufs zählen ebenfalls nicht mehr.
  * Gibt es dort keine, wirft der ursprüngliche Fehler weiter, damit ein
  * gescheiterter Abruf nicht als „keine Ziele" erscheint. Mit
  * localFallback: false wirft jeder gescheiterte Abruf (Check-in, #364: die
@@ -217,8 +231,14 @@ export async function openGoals(options: { localFallback?: boolean } = {}): Prom
     return { goals: onlyOpen(await readOpenGoals(getSupabase)), from: "supabase" };
   } catch (error) {
     if (options.localFallback === false) throw error;
-    const path = memoryFilePath();
-    const local = hasLocalMemory(path) ? onlyOpen(await fileMemory(() => path).activeGoals()) : [];
+    let snapshot: ReturnType<typeof readLocalMemory>;
+    try { snapshot = readLocalMemory(memoryFilePath()); }
+    catch { throw error; }
+    if (!snapshot || snapshot.supabaseImport?.completedAt) throw error;
+    const local: MemoryItem[] = snapshot.goals
+      .filter(goal => !goal.id || !snapshot.supabaseImport?.entries[`goal:${goal.id}`])
+      .map(goal => ({ id: goal.id, type: "goal", content: goal.text, completed: false,
+        ...(goal.createdAt ? { created_at: goal.createdAt } : {}), ...(goal.deadline ? { deadline: goal.deadline } : {}) }));
     if (local.length === 0) throw error;
     return { goals: local, from: "file" };
   }
@@ -259,23 +279,27 @@ const RESULT_OF: Record<SearchAction, "goalsCompleted" | "goalsCancelled" | "fac
 
 type Search = Extract<MemoryIntent, { type: SearchAction }>;
 
-/** Erinnerung aus REMIND anlegen; null, wenn die Zeit unlesbar ist oder die Ablage scheitert */
-async function addReminder(intent: Extract<MemoryIntent, { type: "remind" }>, where: IntentConversation | undefined): Promise<{ text: string; dueAt: string } | null> {
-  const dueAt = parseReminderTime(intent.when);
-  if (!dueAt) {
-    console.log("[Gedächtnis] REMIND mit unlesbarer Zeit übersprungen");
-    return null;
+/** Erinnerung aus REMIND anlegen; Fehler brechen den Turn nicht ab */
+async function addReminder(intent: Extract<MemoryIntent, { type: "remind" }>, where: IntentConversation | undefined): Promise<{ added: NonNullable<ProcessedIntents["remindersAdded"]>[number] } | { failure: ReminderFailure }> {
+  const plan = prepareReminder(intent.when, intent.recurrence);
+  if (!plan.ok) {
+    console.log(`[Gedächtnis] REMIND mit unlesbarer ${plan.reason === "time" ? "Zeit" : "Regel"} übersprungen`);
+    return { failure: { reason: plan.reason } };
   }
-  const task = await inTurn(() => getScheduleStore().add({ ...reminderChat(where), kind: "reminder", text: intent.text, dueAt }));
-  if (!task) {
-    console.log("[Gedächtnis] REMIND nicht gespeichert (Ablage nicht erreichbar)");
-    return null;
+  try {
+    const task = await inTurn(() => getScheduleStore().add({ ...reminderChat(where), kind: "reminder", text: intent.text, dueAt: plan.dueAt, recurrence: plan.recurrence }));
+    if (task) return { added: { text: task.text, dueAt: task.dueAt, ...(task.recurrence ? { recurrence: task.recurrence } : {}) } };
+  } catch {
+    // Auch eine unerwartete Ausnahme darf keine Erfolgsmeldung stehen lassen.
   }
-  return { text: task.text, dueAt: task.dueAt };
+  console.log("[Gedächtnis] REMIND nicht gespeichert (Ablage nicht erreichbar)");
+  return { failure: { reason: "storage" } };
 }
 
-/** Ergebnis eines Suchtags: geändert, nichts gefunden bzw. getan, oder Rückfrage gestellt */
-type SearchOutcome = "changed" | "none" | "asked" | "failed";
+/** Ergebnis einer Suche; nur changed enthält den tatsächlich getroffenen Eintrag */
+export type SearchOutcome =
+  | { status: "changed"; entry: MemoryItem }
+  | { status: "none" | "gone" | "asked" | "unavailable" | "failed" };
 
 async function ask(question: AmbiguousMatch): Promise<boolean> {
   if (!asker) return false;
@@ -288,7 +312,7 @@ async function ask(question: AmbiguousMatch): Promise<boolean> {
 }
 
 /** Sucht alle Treffer und ändert nur bei genau einem; bei mehreren Rückfrage */
-async function resolveSearch(intent: Search, where: IntentConversation | undefined): Promise<SearchOutcome> {
+export async function resolveSearch(intent: Search, where?: IntentConversation): Promise<SearchOutcome> {
   const action = intent.type;
   let found: MemoryItem[];
   try {
@@ -297,23 +321,23 @@ async function resolveSearch(intent: Search, where: IntentConversation | undefin
     );
   } catch (e) {
     console.error(`[Gedächtnis] ${TAG_OF[action]} nicht ausgeführt (${e instanceof Error ? e.name : "Fehler"})`);
-    return "failed";
+    return { status: "failed" };
   }
   const usable = found.filter(item => typeof item.id === "string" || typeof item.id === "number");
-  if (usable.length === 0) return "none";
+  if (usable.length === 0) return { status: "none" };
   if (usable.length === 1) {
     try {
-      return (await applyToEntry(action, String(usable[0].id))) ? "changed" : "none";
+      return (await applyToEntry(action, String(usable[0].id))) ? { status: "changed", entry: usable[0] } : { status: "gone" };
     } catch (e) {
       console.error(`[Gedächtnis] ${TAG_OF[action]} nicht ausgeführt (${e instanceof Error ? e.name : "Fehler"})`);
-      return "failed";
+      return { status: "failed" };
     }
   }
 
   const tag = TAG_OF[action];
   if (!where) {
     console.log(`[Gedächtnis] ${tag} trifft ${usable.length} Einträge, ohne Gespräch keine Rückfrage: nichts geändert`);
-    return "none";
+    return { status: "unavailable" };
   }
   const question: AmbiguousMatch = {
     action,
@@ -322,9 +346,9 @@ async function resolveSearch(intent: Search, where: IntentConversation | undefin
     more: usable.length > MAX_CHOICE_ENTRIES,
     where,
   };
-  if (await ask(question)) return "asked";
+  if (await ask(question)) return { status: "asked" };
   console.log(`[Gedächtnis] ${tag} trifft ${usable.length} Einträge, Rückfrage nicht zugestellt: nichts geändert`);
-  return "none";
+  return { status: "unavailable" };
 }
 
 const emptyResult = (): ProcessedIntents => ({ goalsAdded: [], goalsCompleted: [], goalsCancelled: [], factsAdded: [], factsRemoved: [] });
@@ -339,34 +363,44 @@ async function tryAddGoal(text: string, deadline: string | undefined): Promise<b
   }
 }
 
-type ReportedFailures = Pick<ProcessedIntents, "goalsFailed" | "goalChangesFailed" | "factsRefused">;
+type ReportedFailures = Pick<ProcessedIntents, "goalsFailed" | "goalChangesFailed" | "factsRefused" | "remindersFailed">;
 
-/** Meldung über abgelehnte Fakten und gescheiterte Ziele; null, wenn nichts davon vorkam */
+/** Eine Meldung über gescheiterte Merk-Tags, mit einer Zeile je Fehler */
 export function memoryFailureText(processed: ReportedFailures): string | null {
   const refused = processed.factsRefused ? [secretRefusedText(processed.factsRefused)] : [];
   const lines = [
     ...(processed.goalsFailed ?? []).map(goal => `⚠️ Das Ziel „${goal}" wurde nicht gespeichert. Nochmal anlegen: /track ${goal}`),
     ...(processed.goalChangesFailed ?? []).map(query => `⚠️ Das Ziel zu „${query}" konnte ich nicht ändern, es ist unverändert.`),
   ];
-  const failed = lines.length > 0 ? [...lines, "Das Speichern ist gescheitert, Details stehen im Log."] : [];
-  return refused.length + failed.length > 0 ? [...refused, ...failed].join("\n") : null;
+  const storageFailed = lines.length > 0 || processed.remindersFailed?.some(f => f.reason === "storage");
+  lines.push(...(processed.remindersFailed ?? []).map(reminderFailureText));
+  if (storageFailed) lines.push("Das Speichern ist gescheitert, Details stehen im Log.");
+  return refused.length + lines.length > 0 ? [...refused, ...lines].join("\n") : null;
 }
 
 /**
- * Sagt dem Nutzer, welche Ziele und Fakten aus einer Antwort nicht gespeichert wurden.
+ * Sagt dem Nutzer, welche Merk-Tags aus einer Antwort gescheitert sind.
  * Wirft nie; kommt die Meldung nicht an, bleibt es beim Log.
  */
 export async function reportMemoryFailures(processed: ReportedFailures, where: IntentConversation | undefined): Promise<void> {
   const text = memoryFailureText(processed);
-  if (!text) return;
+  if (text) await reportMemoryNotice(text, where);
+}
+
+/** Derselbe Nur-Anzeige-Weg für Quittungen und Fehler, gegebenenfalls nach der Antwort. */
+export async function reportMemoryNotice(text: string, where: IntentConversation | undefined): Promise<void> {
   if (!failureNotice || !where) {
-    console.error("[Gedächtnis] Gescheiterte Ziele nicht gemeldet: kein Zustellweg oder Gespräch");
+    console.error("[Gedächtnis] Merk-Tags nicht quittiert: kein Zustellweg oder Gespräch");
     return;
   }
   try {
-    await failureNotice(where, text);
+    const send = failureNotice;
+    await queueMemoryNotice(async () => {
+      try { await send(where, text); }
+      catch (e) { console.error(`[Gedächtnis] Meldung nicht zugestellt (${e instanceof Error ? e.name : "Fehler"})`); }
+    });
   } catch (e) {
-    console.error(`[Gedächtnis] Meldung über gescheiterte Ziele nicht zugestellt (${e instanceof Error ? e.name : "Fehler"})`);
+    console.error(`[Gedächtnis] Meldung nicht zugestellt (${e instanceof Error ? e.name : "Fehler"})`);
   }
 }
 
@@ -399,9 +433,15 @@ export async function processIntents(text: string, where?: IntentConversation): 
       else console.log("[Gedächtnis] KNOWLEDGE nicht gespeichert (Wissensbasis nicht erreichbar)");
       continue;
     }
+    if (intent.type === "remind-invalid") {
+      console.log("[Gedächtnis] Fehlgeformten REMIND übersprungen");
+      (result.remindersFailed ??= []).push({ reason: "format" });
+      continue;
+    }
     if (intent.type === "remind") {
-      const added = await addReminder(intent, where);
-      if (added) (result.remindersAdded ??= []).push(added);
+      const reminder = await addReminder(intent, where);
+      if ("added" in reminder) (result.remindersAdded ??= []).push(reminder.added);
+      else (result.remindersFailed ??= []).push(reminder.failure);
       continue;
     }
     if (isVague(intent)) {
@@ -409,9 +449,9 @@ export async function processIntents(text: string, where?: IntentConversation): 
       continue;
     }
     const outcome = await resolveSearch(intent, where);
-    if (outcome === "changed") result[RESULT_OF[intent.type]].push(intent.query);
-    if (outcome === "asked") (result.asked ??= []).push({ action: intent.type, query: intent.query });
-    if (outcome === "failed" && intent.type !== "forget") (result.goalChangesFailed ??= []).push(intent.query);
+    if (outcome.status === "changed") result[RESULT_OF[intent.type]].push(intent.query);
+    if (outcome.status === "asked") (result.asked ??= []).push({ action: intent.type, query: intent.query });
+    if (outcome.status === "failed" && intent.type !== "forget") (result.goalChangesFailed ??= []).push(intent.query);
   }
   return result;
 }

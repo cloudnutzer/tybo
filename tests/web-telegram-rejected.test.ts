@@ -27,6 +27,7 @@ afterEach(async () => {
 
 const fakeAgents: AgentBots = {
   initialize: async () => {},
+  usernames: () => [],
   agentForMention: () => null,
   sendAsAgent: async () => {},
   sendTypingAsAgent: async () => {},

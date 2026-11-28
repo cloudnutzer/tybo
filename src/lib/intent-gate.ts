@@ -1,19 +1,19 @@
 /**
- * Tor fuer Merk-Tags aus einem Turn (Issue #53, Entscheidung 0008 Punkt 2).
+ * Tor fuer Merk-Tags je Gespräch (Issues #53 und #580, Entscheidung 0008).
  *
- * Hat der Turn fremde Inhalte gelesen (Web, Mail, lesende MCP-Werkzeuge,
+ * Hat das Gespräch fremde Inhalte gesehen (Web, Mail, lesende MCP-Werkzeuge,
  * curl und Co., gh gegen fremde oder unklare Repos, siehe turn-tools.ts;
- * Dateien auf diesem Rechner zaehlen seit Issue #525 nicht mehr), werden seine
+ * Dateien auf diesem Rechner zaehlen seit Issue #525 nicht mehr), werden alle
  * [REMEMBER:]/[GOAL:]/[FORGET:]/[DONE:]/[CANCEL:]/[KNOWLEDGE:] (#317)/[REMIND:] (#322) nicht angewendet, sondern
  * als Vorschlag mit Knoepfen gestellt (derselbe Weg wie der Session-Review,
  * data/pending-reviews.json). Das gilt immer, auch ohne Zustellweg und bei
  * DISTILL_AUTO_APPLY=true. Ohne fremde Inhalte wie bisher direkt; mit
- * unbekannter Werkzeugliste ebenfalls direkt, aber mit Log-Zeile.
+ * unbekannter Werkzeugliste ebenfalls nur Vorschläge (Issue #580).
  *
  * Erinnerungen im Vorschlag (#322): jede Zeitangabe wird beim Ablegen in
  * einen festen Zeitpunkt umgerechnet (fixReminderTimes), "in 2 Stunden"
  * zaehlt also ab der Antwort, nicht ab der Zustimmung; ein REMIND mit
- * unlesbarer Zeit faellt weg und legt auch spaeter nichts an.
+ * unlesbarer Zeit wird gemeldet und legt auch spaeter nichts an.
  *
  * Der Knopf "Uebernehmen" wendet einen bereits bestaetigten Vorschlag an
  * (decideReview), der laeuft bewusst nicht noch einmal durch dieses Tor.
@@ -25,17 +25,24 @@
  * Regeln wie ein Vorschlag (Topic, Web-Gespraech, Direktchat, ohne Telegram).
  */
 
-import { memoryFailureText, processIntents as applyIntents, reportMemoryFailures, type IntentConversation, type ProcessedIntents } from "./memory";
+import { extractIntentTags } from "./tag-protocol";
+import { memoryReceiptText } from "./memory/receipt";
+import { memoryFailureText, processIntents as applyIntents, reportMemoryFailures, reportMemoryNotice, type IntentConversation, type ProcessedIntents } from "./memory";
 import { fixReminderTimes } from "./schedule/remind";
+import { readTags } from "./memory/intents";
 import { reviewConversation } from "./review-choices";
 import { stageMemoryReview, takePendingReview, type PendingReview } from "./session-distill";
-import type { BotSession } from "./session-manager";
+import { sessionEpoch, type BotSession } from "./session-manager";
+import { observeConversation } from "./conversation-origin";
+import { sessionKeyFor } from "./store/message-rules";
 import { classifyTurnTools, type TurnTools } from "./turn-tools";
 import { dmChatId, isWebChatId } from "./channels";
 
 const PROJECT_ROOT = process.cwd();
 
 export interface IntentTarget {
+  /** Telefonhörer quittiert gesammelt beim Auflegen. */
+  receipt?: false;
   /**
    * Chat des Turns. web:<id> (reines Web-Gespraech, Issue #117): Vorschlag im
    * Web-Gespraech, Kopie im Direktchat. web (Web-Direktchat ohne Telegram,
@@ -77,13 +84,9 @@ const defaultDeps: IntentGateDeps = {
   dmChatId: () => dmChatId(process.env),
 };
 
-const INTENT_TAG = /\[(?:REMEMBER|GOAL|DONE|CANCEL|FORGET|KNOWLEDGE|REMIND):[^\]]*\]/gi;
 const TELEGRAM_CHAT_ID = /^-?\d{1,20}$/;
 
-/** Nur die Intent-Tags eines Texts, je Zeile einer; leer ohne Tags. */
-export function extractIntentTags(text: string): string {
-  return (text.match(INTENT_TAG) ?? []).join("\n");
-}
+export { extractIntentTags } from "./tag-protocol";
 
 export type IntentOutcome = "none" | "applied" | "staged";
 
@@ -129,7 +132,6 @@ export function processVoiceIntents(
   chatId: string,
   deps?: Partial<IntentGateDeps>
 ): Promise<IntentOutcome> {
-  if (!extractIntentTags(text)) return Promise.resolve("none");
   return processTurnIntents(text, tools, { chatId, origin: "Sprach-Brücke" }, deps);
 }
 
@@ -157,51 +159,70 @@ export async function gateTurnIntents(
   deps?: Partial<IntentGateDeps>
 ): Promise<TurnIntentResult> {
   const d = deps ? { ...defaultDeps, ...deps } : defaultDeps;
+  const key = sessionKeyFor(target.chatId, target.topicId ?? null);
+  const epoch = tools?.conversationEpoch ?? sessionEpoch(key);
   const tags = extractIntentTags(text);
-  if (!tags) return { outcome: "none" };
 
   const verdict = classifyTurnTools(tools, d.projectRoot);
   const reasons = [
     ...(target.foreignInput ? [target.foreignInput] : []),
     ...(verdict.status === "foreign" ? verdict.reasons : []),
+    ...(verdict.status === "unknown" ? ["Werkzeugliste unbekannt"] : []),
   ];
 
-  if (reasons.length > 0) {
+  const foreignSeen = await observeConversation(key, reasons.length > 0, epoch, tools?.conversationEpoch === undefined);
+  if (!tags) return { outcome: "none" };
+
+  if (foreignSeen) {
     const telegramChat = TELEGRAM_CHAT_ID.test(target.chatId);
     const webChat = isWebChatId(target.chatId);
     const chatId = telegramChat || webChat ? target.chatId : d.dmChatId() || target.chatId;
     const topicId = telegramChat ? target.topicId : undefined;
     const where = telegramChat ? "" : ` (${target.origin})`;
+    const fixed = fixReminderTimes(tags);
+    const validReminders = readTags(fixed.tags, "REMIND").length;
+    if (fixed.failures.length) d.log(`[Intents] ${target.origin}: ${fixed.failures.length} unlesbare REMIND gemeldet`);
+    const storageFailed = () => {
+      for (let i = 0; i < validReminders; i++) fixed.failures.push({ reason: "storage" });
+    };
+    let staged = false;
     try {
       const id = await d.stageMemoryReview({
         chatId,
         topicId,
-        tags: fixReminderTimes(tags),
+        tags: fixed.tags,
         header:
-          `🧠 Merk-Vorschlag${where} aus einem Turn mit fremden Inhalten (${reasons.join(", ")}). ` +
+          `🧠 Merk-Vorschlag${where}: Gespräch hat fremde Inhalte gesehen${reasons.length ? ` (${reasons.join(", ")})` : ""}. ` +
+          `Mit /new beginnt ein neues Gespräch ohne dieses Kennzeichen. ` +
           `Nichts ist gespeichert, bis du zustimmst:`,
         origin: `${target.origin}: fremde Inhalte (${reasons.join(", ")})`,
         ...(target.noTelegram ? { noTelegram: { conversationId: target.noTelegram.conversationId } } : {}),
       });
+      staged = Boolean(id);
+      if (!id) storageFailed();
       d.log(
         id
           ? `[Intents] ${target.origin}: Merk-Tags aus Turn mit fremden Inhalten als Vorschlag ${id} abgelegt (${reasons.join(", ")})`
           : `[Intents] ${target.origin}: Merk-Tags aus Turn mit fremden Inhalten nicht lesbar, verworfen`
       );
     } catch (err) {
+      storageFailed();
       d.log(`[Intents] ${target.origin}: Vorschlag nicht abgelegt, Merk-Tags verworfen (${err instanceof Error ? err.name : "Fehler"})`);
     }
-    return { outcome: "staged" };
+    await reportMemoryFailures({ remindersFailed: fixed.failures }, turnConversation(target, d.dmChatId));
+    // Der Telefonhörer zählt nur tatsächlich abgelegte Vorschläge für seine Abschlussmeldung.
+    return { outcome: staged ? "staged" : "none" };
   }
 
-  if (verdict.status === "unknown") {
-    d.log(`[Intents] ${target.origin}: Werkzeuge des Turns unbekannt, Merk-Tags wie bisher direkt angewendet`);
-  }
   const where = turnConversation(target, d.dmChatId);
-  const processed = await d.processIntents(text, where);
+  const processed = await d.processIntents(tags, where);
   if (!isProcessedIntents(processed)) return { outcome: "applied" };
   // Issue #518: ein nicht gespeichertes Ziel erfährt der Nutzer im Gespräch des Turns
-  await reportMemoryFailures(processed, where);
+  if (target.receipt === false) await reportMemoryFailures(processed, where);
+  else {
+    const notice = memoryReceiptText(processed);
+    if (notice) await reportMemoryNotice(notice, where);
+  }
   return { outcome: "applied", processed };
 }
 
@@ -222,6 +243,8 @@ export interface ReviewDecisionDeps {
 
 /** Zusammenfassung nach dem Uebernehmen, alle sieben Tag-Arten (REMIND seit #322) */
 export function describeApplied(p: ProcessedIntents): string {
+  const series = p.remindersAdded?.filter(r => r.recurrence).length ?? 0;
+  const single = (p.remindersAdded?.length ?? 0) - series;
   const parts = [
     `${p.factsAdded.length} Fakt(en)`,
     `${p.goalsAdded.length} Ziel(e)`,
@@ -229,7 +252,8 @@ export function describeApplied(p: ProcessedIntents): string {
     ...(p.goalsCompleted.length ? [`${p.goalsCompleted.length} Ziel(e) erledigt`] : []),
     ...(p.goalsCancelled.length ? [`${p.goalsCancelled.length} Ziel(e) gestrichen`] : []),
     ...(p.knowledgeAdded?.length ? [`${p.knowledgeAdded.length} Wissenseintrag/-einträge`] : []),
-    ...(p.remindersAdded?.length ? [`${p.remindersAdded.length} Erinnerung(en)`] : []),
+    ...(single ? [`${single} Erinnerung(en)`] : []),
+    ...(series ? [`${series} Serie(n)`] : []),
     ...(p.asked?.length ? [`${p.asked.length} Rückfrage(n) zur Auswahl`] : []),
   ];
   const failed = memoryFailureText(p);

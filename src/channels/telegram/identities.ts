@@ -25,30 +25,13 @@
 
 import { Bot, GrammyError, HttpError } from "grammy";
 import { listAgentNames } from "../../agents/catalog";
-import { AGENT_NAMES, BOT_REGISTRY_ALIASES } from "../../agents/names";
+import { BOT_REGISTRY_ALIASES } from "../../agents/names";
+import { agentTokenEnvName } from "../../agents/token-names";
 import { installTelegramOutputGuard } from "../../lib/telegram";
 import { logLostPieces, sendRendered, transmitViaApi } from "./send";
 
-/** Agent, der ohne eigenes Token über den Haupt-Bot spricht; nicht in AGENT_TOKEN_MAP */
-export const MAIN_BOT_AGENT = "general";
-
-const TOKEN_PREFIX = "TELEGRAM_BOT_TOKEN_";
-
-/** Name der Variable mit dem Bot-Token eines Agenten */
-export function agentTokenEnvName(agentId: string): string {
-  return TOKEN_PREFIX + agentId.toUpperCase().replaceAll("-", "_");
-}
-
-/**
- * Token-Variablen der mitgelieferten Agenten ohne General, abgeleitet aus
- * AGENT_NAMES. Vertrag: Statusseite (src/web/status.ts) und Schlüssel-Katalog
- * (src/web/key-catalog.ts) führen genau diese Namen; Tests gleichen ab.
- * TELEGRAM_BOT_TOKEN_GENERAL und Tokens eigener Agenten stehen nicht darin,
- * sie liefert agentTokenEnvName.
- */
-export const AGENT_TOKEN_MAP: Readonly<Record<string, string>> = Object.freeze(
-  Object.fromEntries(AGENT_NAMES.filter(name => name !== MAIN_BOT_AGENT).map(name => [name, agentTokenEnvName(name)])),
-);
+/** Bestehende Importpfade behalten dasselbe Objekt und dieselbe Funktion. */
+export { AGENT_TOKEN_MAP, agentTokenEnvName, MAIN_BOT_AGENT } from "../../agents/token-names";
 
 export interface AgentIdentitiesOptions {
   /** Woher die Tokens kommen; Standard process.env */
@@ -119,6 +102,12 @@ export class AgentIdentities {
     const agent = this.canonical(agentName);
     const bot = this.own.get(agent);
     return bot && this.active().includes(agent) ? bot : this.main;
+  }
+
+  /** Namen angemeldeter, aktiver Agenten-Bots für adressierte Befehle am Haupt-Bot */
+  usernames(): string[] {
+    const active = this.active();
+    return [...this.own].filter(([agent]) => active.includes(agent)).map(([, bot]) => bot.botInfo.username);
   }
 
   /**

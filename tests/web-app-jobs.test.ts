@@ -44,7 +44,7 @@ function setup() {
     openConversation: (id: string) => calls.push({ open: id }),
   };
   const view = window.TyboJobs.create(deps);
-  const buttons = () => elements["jobs-body"].querySelectorAll("button");
+  const buttons = (): El[] => elements["jobs-body"].querySelectorAll("button");
   const click = (suffix: string) => { const b = buttons().find(b => (b.attrs["data-job-action"] || "").endsWith(suffix)); expect(b).toBeDefined(); b!.click(); };
   return { view, elements, calls, jobs, document, timers, buttons, click, respond: (fn: typeof response) => { response = fn; }, deps };
 }
@@ -54,12 +54,15 @@ test("wartende Pille, nur gelieferte Aktionen, Frage als Text und Zielgespräch 
   const a = setup(); a.view.show(); await settle();
   expect(a.elements["jobs-count"].textContent).toBe("1");
   expect(a.elements["jobs-count"].attrs["data-waiting"]).toBe("true");
+  expect(a.elements["jobs-count"].attrs["aria-label"]).toBe("1 Jobs warten auf dich");
+  expect(a.elements["open-jobs"].attrs["aria-current"]).toBe("page");
   expect(a.elements["jobs-body"].textContent).toContain("<script>Frage</script>");
   expect(a.buttons().some(b => b.textContent === "Fortsetzen")).toBe(false);
   a.buttons().find(b => b.attrs["data-key"] === "a1")!.click(); await settle();
   expect(a.calls.find(c => c.method === "POST")).toMatchObject({ path: "/api/conversations/topic-443/choices/JobFrage0001", body: { option: "a1" } });
   a.jobs[0].phase = "running"; a.jobs[0].question = null; await a.view.load();
   expect(a.elements["jobs-count"].attrs["data-waiting"]).toBe("false");
+  expect(a.elements["jobs-count"].attrs["aria-label"]).toBe("1 Jobs laufen");
   a.jobs[0].phase = "ended"; await a.view.load(); expect(a.elements["jobs-count"].hidden).toBe(true);
 });
 

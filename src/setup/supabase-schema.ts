@@ -29,6 +29,9 @@ export const SCHEMA_FILES = [
   "db/migrations/20261021_base_grants.sql",
   "db/migrations/20261031_memory_archive.sql",
   "db/migrations/20261031_memory_facts_search.sql",
+  "db/migrations/20261119_message_identity.sql",
+  "db/migrations/20261122_fact_similarities.sql",
+  "db/migrations/20261125_message_search_scope.sql",
 ] as const;
 
 /** Name der Migration beim Anbieter: tybo_<dateiname ohne .sql>, nur a-z, 0-9 und _ */

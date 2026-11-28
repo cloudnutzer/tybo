@@ -27,7 +27,7 @@ import {
 } from "../src/lib/session-manager";
 import { readCycle, resetSubscriptionStateForTests } from "../src/lib/spend/subscription";
 import { sessionKeyFor } from "../src/lib/store/message-rules";
-import { installApiFake, sse, textReply, until, type ApiFake } from "./api-fixture";
+import { installApiFake, maxTokensReply, sse, textReply, toolReply, until, type ApiFake } from "./api-fixture";
 
 const KEYS = ["ANTHROPIC_API_KEY", "BUDGET_DB_PATH", "CREDIT_GUARD", "CREDIT_RESET_DAY", "GO_PROJECT_ROOT", "TYBO_ENGINE", "CLAUDE_EFFORT"] as const;
 const DM = "4711";
@@ -290,4 +290,139 @@ for (const model of ["claude-opus-5-5", "opus"]) test(`Agent mit api und ${model
   expect(await turn("json")).toBe("Antwort des Agenten");
   expect(fake.lastBody()).toMatchObject({ model: model === "opus" ? DEFAULT_CLAUDE_MODEL : model, output_config: { effort: "high" } });
   expect(claudeCalls).toHaveLength(0);
+});
+
+
+describe("Getrennter API-Prompt im Chat-Kern", () => {
+  const split = () => ({ fullPrompt: "voll-mit-regeln", apiSystem: "stabile-regeln", apiPrompt: "zeit-und-frage", fallbackContext: "kontext" });
+  test("frisch mit System, Resume aus Sitzung und Turn-Hinweis nur in der Nachricht", async () => {
+    putSettings({ engine: { default: "api" } });
+    const d = deps({ buildPromptContext: async () => split() });
+    fake.respond(textReply("erste"));
+    const run = () => runJsonTurn({ userMessage: "Frage", chatId: DM, agentName: "general", turnHint: "KANALHINWEIS", sink, deps: d });
+    await run();
+    expect(fake.lastBody().system[0].text).toBe("stabile-regeln");
+    expect(fake.lastBody().messages[0].content).toContain("zeit-und-frage");
+    expect(fake.lastBody().messages[0].content).toContain("KANALHINWEIS");
+    const system = JSON.stringify(fake.lastBody().system);
+    fake.respond(textReply("zweite"));
+    await run();
+    expect(JSON.stringify(fake.lastBody().system)).toBe(system);
+    expect(fake.lastBody().messages.at(-1).content).toContain("resume-prompt");
+    expect(fake.lastBody().messages.at(-1).content).toContain("KANALHINWEIS");
+  });
+  test("frischer Versuch baut die getrennten Teile neu; Wechsel zu Claude erhält fullPrompt", async () => {
+    putSettings({ engine: { default: "api" } });
+    let builds = 0;
+    const d = deps({ buildPromptContext: async () => ({ ...split(), apiSystem: `regeln-${++builds}` }) });
+    fake.respond(textReply("erste"));
+    await turn("json", d);
+    fake.respondStatus(500, "Testfehler");
+    fake.respond(textReply("frisch"));
+    expect(await turn("json", d)).toBe("frisch");
+    expect(fake.lastBody().system[0].text).toBe("regeln-2");
+    expect(fake.lastBody().messages).toEqual([{ role: "user", content: "zeit-und-frage" }]);
+    fake.respondStatus(401, "Anmeldung fehlt");
+    expect(await turn("json", d)).toBe("antwort-claude");
+    expect(claudeCalls[0].prompt).toBe("voll-mit-regeln");
+    expect(claudeCalls[0].system).toBeUndefined();
+    expect(fallbackCalls).toBe(0);
+  });
+});
+
+
+for (const kind of ["json", "streaming"] as const) test(`${kind}: Ausgabegrenze löst weder Ersatzstufe noch Fallback aus`, async () => {
+  putSettings({ engine: { default: "api", backups: [{ engine: "claude" }] } });
+  fake.respond(maxTokensReply({ text: "Halber Satz" }));
+  const d = deps({ resolveEngine: async () => ({ requested: "api", engine: "api", kind: "chosen", stage: { engine: "api" },
+    stageId: "api", order: [{ engine: "api" }, { engine: "claude" }], claudeReady: true,
+    ready: { api: { ready: true }, claude: { ready: true }, codex: { ready: false }, opencode: { ready: false } }, skipped: [] }),
+    noteStageRun: async () => {}, readSwitchState: () => ({ version: 1, blocks: [], counters: [] }),
+  });
+  const answer = await turn(kind, d);
+  expect(answer).toContain("Halber Satz");
+  expect(answer).toContain("Antwort an der Ausgabegrenze abgeschnitten");
+  expect(fake.calls()).toBe(1);
+  expect(claudeCalls).toHaveLength(0);
+  expect(fallbackCalls).toBe(0);
+});
+
+
+test("geänderte Werkzeuge beginnen vor einem API-Abruf gezielt eine neue Sitzung mit vollem Kontext und Log", async () => {
+  putSettings({ engine: { default: "api" } });
+  let ready = false;
+  fake.use({ tools: { offered: () => ready ? [{ name: "lesen", description: "Lesen", input_schema: { type: "object" } }] : [],
+    call: async () => ({ content: "ok", isError: false }), serverOf: () => undefined } });
+  const logs: unknown[] = [];
+  const d = deps({ buildPromptContext: async () => ({ fullPrompt: "voll", apiSystem: "Regeln", apiPrompt: "Voller Kontext", fallbackContext: "" }),
+    log: async (...args) => { logs.push(args); } });
+  fake.respond(textReply("erste"));
+  await turn("json", d);
+  const [old] = await getSessionsForKey(KEY);
+  ready = true;
+  fake.respond(textReply("neue Sitzung"));
+  expect(await turn("json", d)).toBe("neue Sitzung");
+  const [next] = await getSessionsForKey(KEY);
+  expect(next.engineSessionId).not.toBe(old.engineSessionId);
+  expect(fake.calls()).toBe(2);
+  expect(fake.lastBody().messages).toEqual([{ role: "user", content: "Voller Kontext" }]);
+  expect(fake.lastBody().system[0].text).toBe("Regeln");
+  expect(JSON.stringify(logs)).toContain("prefix_mismatch");
+  expect(claudeCalls).toHaveLength(0);
+  expect(fallbackCalls).toBe(0);
+});
+
+
+for (const kind of ["json", "streaming"] as const) test(`${kind}: dokumentierter 400-Präfixfehler wird geloggt, einmal frisch versucht und behält Turn-Hinweise`, async () => {
+  putSettings({ engine: { default: "api" } });
+  const logs: unknown[] = [];
+  const d = deps({ log: async (...args) => { logs.push(args); }, buildPromptContext: async () => ({
+    fullPrompt: "voll", apiSystem: "stabil", apiPrompt: "frischer-kontext", fallbackContext: "kontext",
+  }) });
+  const run = () => (kind === "json" ? runJsonTurn : runStreamingTurn)({ userMessage: "Frage", chatId: DM,
+    agentName: "general", sink, deps: d, turnHint: "SPRACHHINWEIS" });
+  fake.respond(textReply("erste"));
+  await run();
+  const [old] = await getSessionsForKey(KEY);
+  fake.respondStatus(400, JSON.stringify({ error: { type: "invalid_request_error", message:
+    "Invalid `signature` in `thinking` block. The block is bound to a different conversation." } }));
+  fake.respond(textReply("frisch beantwortet"));
+  expect(await run()).toBe("frisch beantwortet");
+  const [next] = await getSessionsForKey(KEY);
+  expect(next.engineSessionId).not.toBe(old.engineSessionId);
+  expect(fake.calls()).toBe(3);
+  expect(fake.bodies()[1].messages.at(-1).content).toContain("resume-prompt");
+  expect(fake.lastBody().messages).toHaveLength(1);
+  expect(fake.lastBody().messages[0].content).toContain("frischer-kontext");
+  expect(fake.lastBody().messages[0].content).toContain("SPRACHHINWEIS");
+  expect(fake.lastBody().system[0].text).toBe("stabil");
+  expect(JSON.stringify(logs)).toContain('"errorKind":"prefix_mismatch"');
+  expect(claudeCalls).toHaveLength(0);
+  expect(fallbackCalls).toBe(0);
+});
+
+
+test("Ersatzstufe nach api: fullPrompt, Turn-Hinweis und gescheiterte Werkzeuge bleiben beim Wechsel erhalten", async () => {
+  putSettings({ engine: { default: "api", backups: [{ engine: "claude" }] } });
+  const d = deps({ buildPromptContext: async () => ({ fullPrompt: "VOLLSTÄNDIG", apiSystem: "REGELN", apiPrompt: "NACHRICHT", fallbackContext: "" }),
+    resolveEngine: async () => ({ requested: "api", engine: "api", kind: "chosen", stage: { engine: "api" }, stageId: "api",
+      order: [{ engine: "api" }, { engine: "claude" }], claudeReady: true,
+      ready: { api: { ready: true }, claude: { ready: true }, codex: { ready: false }, opencode: { ready: false } }, skipped: [] }),
+    noteStageRun: async () => {}, readSwitchState: () => ({ version: 1, blocks: [], counters: [] }),
+  });
+  fake.use({ tools: { offered: () => [{ name: "lesen", description: "Lesen", input_schema: { type: "object" } }],
+    call: async () => ({ content: "Inhalt", isError: false }), serverOf: () => undefined } });
+  fake.respond(toolReply([{ id: "t1", name: "lesen" }]));
+  fake.respondStatus(529, JSON.stringify({ error: { message: "Overloaded" } }));
+  expect(await runJsonTurn({ userMessage: "Frage", chatId: DM, agentName: "general", sink, deps: d, turnHint: "TURNHINWEIS" })).toBe("antwort-claude");
+  expect(fake.bodies()[0].system[0].text).toBe("REGELN");
+  expect(fake.bodies()[0].messages[0].content).toContain("NACHRICHT");
+  expect(fake.bodies()[0].messages[0].content).toContain("TURNHINWEIS");
+  expect(claudeCalls).toHaveLength(1);
+  expect(claudeCalls[0].system).toBeUndefined();
+  expect(claudeCalls[0].prompt).toStartWith("VOLLSTÄNDIG");
+  expect(claudeCalls[0].prompt).toContain("Der vorige Versuch");
+  expect(claudeCalls[0].prompt).toContain("lesen");
+  expect(claudeCalls[0].prompt).toContain("TURNHINWEIS");
+  expect(fallbackCalls).toBe(0);
 });

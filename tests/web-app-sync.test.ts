@@ -1,12 +1,14 @@
 // Verlaufabgleich der Chat-Seite (app.js) ohne Browser: Attrappen für DOM,
 // fetch, EventSource und Timer, damit sich die Reihenfolge exakt steuern lässt.
+import { openDeviceSettings, settingsNode } from "./settings-device-fixture";
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { TYBO_BRAND } from "./brand-fixture";
 
 const source = await readFile(resolve(import.meta.dir, "..", "src", "web", "public", "app.js"), "utf8");
-// Läuft im Browser vorher im <head> (Issue #15); app.js verbindet damit den Schalter
+// Läuft im Browser vorher im <head>; settings.js baut daraus den Geräte-Schalter.
+const settingsSource = await readFile(resolve(import.meta.dir, "..", "src", "web", "public", "settings.js"), "utf8");
 const themeSource = await readFile(resolve(import.meta.dir, "..", "src", "web", "public", "theme.js"), "utf8");
 
 interface Node {
@@ -35,6 +37,7 @@ function node(): Node {
     },
     setAttribute(name: string, value: string) { this.attributes[name] = value; },
     getAttribute(name: string) { return this.attributes[name]; },
+    removeAttribute(name: string) { delete this.attributes[name]; },
     listeners: {} as Record<string, ((e: any) => void)[]>,
     addEventListener(type: string, fn: (e: any) => void) { (this.listeners[type] ??= []).push(fn); },
     dispatch(type: string, event: any = {}) { for (const fn of this.listeners[type] ?? []) fn(event); },
@@ -55,7 +58,7 @@ class FakeEventSource {
 
 type Message = { id: string; role: string; text: string; html?: string; createdAt: string; approvalId?: string; choiceId?: string; choice?: unknown };
 
-function setup(prepare?: (server: any) => void) {
+function setup(prepare?: (server: any) => void, withSettings = false) {
   FakeEventSource.all = [];
   const elements: Record<string, Node> = {};
   const document = {
@@ -76,7 +79,8 @@ function setup(prepare?: (server: any) => void) {
     matchMedia: () => ({ matches: false }),
     getComputedStyle: () => ({ lineHeight: "22", paddingTop: "0", paddingBottom: "0", borderTopWidth: "0", borderBottomWidth: "0" }),
     addEventListener() {},
-    location: { href: "/" },
+    location: { href: "/", hash: "", pathname: "/", search: "" },
+    history: { replaceState(_state: unknown, _title: string, url: string) { window.location.hash = new URL(url, "https://tybo.example").hash; } },
   };
   // Timer nur auf Abruf
   const timers = new Map<number, () => void>();
@@ -149,7 +153,7 @@ function setup(prepare?: (server: any) => void) {
   prepare?.(server);
   elements["chat-log"] = node();
   new Function("document", "window", themeSource)(document, window);
-  new Function("document", "window", "fetch", "EventSource", "setTimeout", "clearTimeout", source)(
+  new Function("document", "window", "fetch", "EventSource", "setTimeout", "clearTimeout", withSettings ? `${settingsSource}\n${source}` : source)(
     document, window, fetch, FakeEventSource, setTimeout, clearTimeout
   );
 
@@ -519,16 +523,17 @@ test("Gesprächswechsel: anderer Eintrag zeigt seinen Verlauf und Agenten, alter
   expect(elements["stop"].hidden).toBe(true);
 });
 
-test("Schalter Hell/Dunkel ist nach dem Start verbunden und stört den Chat nicht", async () => {
-  const app = setup();
+test("Darstellung im Reiter Gerät wirkt sofort und stört den Chat nicht", async () => {
+  const app = setup(undefined, true);
   app.server.messages = [msg("u1", "user", 0)];
   await settle();
-  expect(app.elements["theme-system"].attributes["aria-checked"]).toBe("true");
-  app.elements["theme-dark"].dispatch("click");
+  openDeviceSettings(app.elements);
+  expect(settingsNode(app.elements, "theme-system").attributes["aria-checked"]).toBe("true");
+  settingsNode(app.elements, "theme-dark").dispatch("click");
   expect(app.root.dataset.theme).toBe("dark");
   expect(app.stored["tybo-theme"]).toBe("dark");
-  expect(app.elements["theme-dark"].attributes["aria-checked"]).toBe("true");
-  expect(app.elements["theme-system"].attributes["aria-checked"]).toBe("false");
+  expect(settingsNode(app.elements, "theme-dark").attributes["aria-checked"]).toBe("true");
+  expect(settingsNode(app.elements, "theme-system").attributes["aria-checked"]).toBe("false");
   expect(app.shown()).toEqual(["u1"]);
 });
 

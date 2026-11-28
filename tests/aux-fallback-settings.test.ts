@@ -2,7 +2,7 @@ import { test, expect, describe, beforeEach, afterEach, spyOn } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync, utimesSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { setSettingsPath, type Settings } from "../src/lib/settings";
+import { getSettings, setSettingsPath, type Settings } from "../src/lib/settings";
 import { resolveAux, resolveAuxTarget, callAux, auxEnvName } from "../src/lib/aux-model";
 import * as claudeModule from "../src/lib/claude";
 import { remainingBudget } from "../src/lib/daily-budget";
@@ -10,6 +10,7 @@ import {
   OPENROUTER_MODEL,
   OLLAMA_MODEL,
   FALLBACK_OFFLINE_ONLY,
+  describeFallback,
   runFallbackChain,
 } from "../src/lib/fallback/chain";
 
@@ -34,6 +35,8 @@ const ENV_KEYS = [
   "FALLBACK_OFFLINE_ONLY",
   "OPENROUTER_API_KEY",
   "FALLBACK_K3",
+  "FALLBACK_K3_MODEL",
+  "FALLBACK_K3_PROVIDER",
   "BUDGET_DB_PATH",
   "DAILY_API_BUDGET",
   "FALLBACK_REQUEST_RESERVATION_USD",
@@ -233,6 +236,19 @@ describe("Aux-Modelle", () => {
 });
 
 describe("Fallback-Kette", () => {
+  test("K3: Dateischalter wirkt ohne Neustart, ungültiger Wert behält die letzte Fassung", () => {
+    expect(describeFallback(getSettings()).k3).toEqual({ value: true, source: "code" });
+    process.env.FALLBACK_K3 = "false";
+    putSettings({ fallback: { k3: true } });
+    expect(describeFallback(getSettings()).k3).toEqual({ value: true, source: "settings" });
+    putSettings({ fallback: { k3: false } });
+    expect(describeFallback(getSettings()).k3).toEqual({ value: false, source: "settings" });
+    putSettings('{"fallback":{"k3":"true"}}');
+    expect(describeFallback(getSettings()).k3).toEqual({ value: false, source: "settings" });
+    putSettings({});
+    expect(describeFallback(getSettings()).k3).toEqual({ value: false, source: "env" });
+  });
+
   test("OpenRouter-Modell: Datei vor .env vor Standard", () => {
     expect(OPENROUTER_MODEL()).toBe("minimax/minimax-m2.7");
     process.env.OPENROUTER_MODEL = "env/modell";
@@ -272,7 +288,7 @@ describe("Fallback-Kette", () => {
     process.env.OPENROUTER_API_KEY = "test-key-nicht-echt";
     const calls = fakeFetch("lokal");
     putSettings({ fallback: { offlineOnly: true, ollamaModel: "datei-ollama" } });
-    expect(await ask()).toEqual({ text: "lokal", source: "ollama", model: "datei-ollama" });
+    expect(await ask()).toEqual({ text: "lokal", source: "ollama", model: "datei-ollama", tools: { uses: [] } });
     putSettings({ fallback: { offlineOnly: true, ollamaModel: "zweites-modell" } });
     expect((await ask()).model).toBe("zweites-modell");
     expect(calls.map((c) => c.body.model)).toEqual(["datei-ollama", "zweites-modell"]);
@@ -286,12 +302,12 @@ describe("Fallback-Kette", () => {
     await first.started;
     putSettings({ fallback: { offlineOnly: true, ollamaModel: "modell-b" } });
     first.release();
-    expect(await running).toEqual({ text: "von a", source: "ollama", model: "modell-a" });
+    expect(await running).toEqual({ text: "von a", source: "ollama", model: "modell-a", tools: { uses: [] } });
     expect(first.calls.map((c) => c.body.model)).toEqual(["modell-a"]);
     expect(successLogs()).toEqual(["✅ Ollama hat geantwortet (modell-a)"]);
 
     const calls = fakeFetch("von b");
-    expect(await ask()).toEqual({ text: "von b", source: "ollama", model: "modell-b" });
+    expect(await ask()).toEqual({ text: "von b", source: "ollama", model: "modell-b", tools: { uses: [] } });
     expect(calls.map((c) => c.body.model)).toEqual(["modell-b"]);
   });
 
@@ -307,7 +323,7 @@ describe("Fallback-Kette", () => {
       await first.started;
       putSettings({ fallback: { openrouterModel: "anbieter/modell-b" } });
       first.release();
-      expect(await running).toEqual({ text: "von a", source: "openrouter", model: "anbieter/modell-a" });
+      expect(await running).toEqual({ text: "von a", source: "openrouter", model: "anbieter/modell-a", tools: { uses: [], unknown: true } });
       expect(first.calls.map((c) => c.body.model)).toEqual(["anbieter/modell-a"]);
       expect(first.calls.every((c) => c.url.startsWith("https://openrouter.ai/"))).toBe(true);
       expect(successLogs()).toEqual(["✅ OpenRouter hat geantwortet (anbieter/modell-a)"]);
@@ -317,6 +333,7 @@ describe("Fallback-Kette", () => {
         text: "von b",
         source: "openrouter",
         model: "anbieter/modell-b",
+        tools: { uses: [], unknown: true },
       });
       expect(calls.map((c) => c.body.model)).toEqual(["anbieter/modell-b"]);
       expect(claudeSpy).toHaveBeenCalledTimes(2);

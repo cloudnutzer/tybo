@@ -53,7 +53,7 @@ export type CallVia = "api" | "cli" | "openrouter" | "ollama";
 
 /**
  * Wer zahlt: anthropic-api (Schlüssel, nach Verbrauch), subscription
- * (zählt gegen das Agent-SDK-Guthaben des Claude-Abos), openrouter (nach
+ * (zählt gegen die Limits des Claude-Abos), openrouter (nach
  * Verbrauch), local (Ollama, kostet nichts außer Strom)
  */
 export type CallBilling = "anthropic-api" | "subscription" | "openrouter" | "local";

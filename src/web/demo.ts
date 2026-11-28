@@ -62,7 +62,7 @@ import type { JobItem, JobsPort } from "./jobs";
 import type { PipelinesPort } from "./pipelines";
 import type { PipelineStatus, PipelineStatusFile } from "./pipeline-status";
 import type { ThreadCloseReason, ThreadRecord, ThreadsPort } from "./threads";
-import type { ReminderRecord, RemindersPort } from "./reminders";
+import type { ReminderRecord, RemindersPort, UnconfirmedReminderRecord } from "./reminders";
 import { ConversationStore, type ReplyInfo } from "./store";
 import type { ConversationSessionReset } from "./session-reset";
 import { createTopicManager, TopicAgentGone, type TelegramTopicApi, type TopicManager, type TopicRights, type TopicStatePort } from "./topics";
@@ -790,7 +790,7 @@ export const DEMO_REMINDERS: DemoReminderInput[] = [
  * Erinnerung mit status running lässt sich wie im Bot nicht absagen.
  * cancelled() zählt erfolgreiche Absagen.
  */
-export function createDemoReminders(options: { initial?: DemoReminderInput[]; now?: () => number } = {}): RemindersPort & { cancelled(): number } {
+export function createDemoReminders(options: { initial?: DemoReminderInput[]; unconfirmed?: UnconfirmedReminderRecord[]; now?: () => number } = {}): RemindersPort & { cancelled(): number } {
   const now = options.now ?? Date.now;
   const two = (n: number) => String(n).padStart(2, "0");
   const stamp = (ms: number) => {
@@ -810,11 +810,24 @@ export function createDemoReminders(options: { initial?: DemoReminderInput[]; no
       status: r.status ?? "pending",
       overdue: false,
       place: r.place,
+      lastError: null,
       gone: false,
     };
   });
   let cancelledCount = 0;
+  const recent: UnconfirmedReminderRecord[] = options.unconfirmed ?? [
+    { id: "d3e10001-0000-4000-8000-000000000000", text: "Die Erinnerung von 14:00 kam möglicherweise nicht an: Blumen gießen", place: "Direktchat",
+      reportedAt: new Date(start - HOUR).toISOString(), reportedText: stamp(start - HOUR), lastError: "Nachmeldung: Ursprüngliche Zustellung unbestätigt",
+      stateText: "Nachmeldung zugestellt; ursprüngliche Zustellung bleibt unbestätigt." },
+    { id: "d3e10002-0000-4000-8000-000000000000", text: "Unterlagen mitnehmen", place: "Topic Reisen",
+      reportedAt: new Date(start - 2 * HOUR).toISOString(), reportedText: stamp(start - 2 * HOUR), lastError: "Zustellung abgelehnt",
+      stateText: "Nach drei Ablehnungen nicht zugestellt. Es gibt keinen weiteren Versuch." },
+  ];
   return {
+    async unconfirmed() {
+      return structuredClone(recent.filter(r => Date.parse(r.reportedAt) >= now() - 7 * DAY)
+        .sort((a, b) => b.reportedAt.localeCompare(a.reportedAt)).slice(0, 5));
+    },
     async list() {
       const at = now();
       return items
@@ -1283,10 +1296,13 @@ export async function startDemoServer(
     });
     const server = await createWebServer(config, {
       demo: true,
+      // Die Demo besitzt nur lokale Beispieldaten, keinen Supabase-Verlauf.
+      storeBackend: "file",
       dataDir,
       sessionFile: join(dir, "web-sessions.json"),
       chat: deps.chat,
       telegram,
+      telegramConfigured: true,
       telegramLive,
       // Schreiben in Topics antwortet in der Demo die Attrappe; nichts geht nach Telegram
       telegramChat: deps.telegramChat ? withAttachmentLog(withDemoAutoTitle(deps.telegramChat, demoTopics, publish)) : undefined,
@@ -1407,9 +1423,10 @@ export const DEMO_COMMANDS: readonly CommandListEntry[] = [
   { name: "cancel", aliases: [], description: "Gespeichertes Ziel streichen", args: "optional", argsHint: "<text>" },
   { name: "recall", aliases: ["search", "find"], description: "Frühere Gespräche durchsuchen", args: "optional", argsHint: "<frage>" },
   { name: "kern", aliases: ["core"], description: "Fester Kern im Prompt: zeigen, Entwurf aus den Fakten, ändern, löschen", args: "optional", argsHint: "[entwurf | setzen <text> | loeschen]" },
+  { name: "wissen", aliases: [], description: "Aktive Wissenseinträge zeigen und nach Rückfrage löschen", args: "optional", argsHint: "[Seite | loeschen <Kennung>]" },
   { name: "learn", aliases: [], description: "Quelle in die Knowledge Base destillieren", args: "optional", argsHint: "<URL oder Text>" },
   { name: "credit", aliases: [], description: "Verbrauch: Claude-Abo und Motoren im laufenden Zyklus", args: "none" },
-  { name: "plan", aliases: [], description: "Plan-Obergrenze für das Guthaben anzeigen", args: "optional" },
+  { name: "plan", aliases: [], description: "Eigene Obergrenze und Verbrauchszähler anzeigen", args: "optional" },
   { name: "critic", aliases: [], description: "Stress-Test einer Idee durch den Critic", args: "required", argsHint: "<idee>" },
   { name: "board", aliases: [], description: "Board-Sitzung: alle Board-Agenten nacheinander, dann die Zusammenfassung", args: "optional", argsHint: "[thema]" },
   { name: "routine", aliases: [], description: "Den hier gezeigten Ablauf als Routine einfrieren", args: "optional", argsHint: "[Hinweis]" },
@@ -1962,6 +1979,33 @@ export function createDemoSettings(
       if (!hour(quiet.to)) issues.push({ path: "threads.quietHours.to", message: "0 bis 23" });
       if (hour(quiet.from) && hour(quiet.to) && quiet.from === quiet.to) issues.push({ path: "threads.quietHours", message: "Beginn und Ende der Ruhezeit müssen verschieden sein" });
     }
+    // Briefing und Check-in (Issue #597), ohne Import des echten Einstellungsmoduls.
+    const clock = (value: unknown) => typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+    const span = (value: { from: string; to: string } | undefined, path: string) => {
+      if (value === undefined) return;
+      for (const edge of ["from", "to"] as const) {
+        if (!clock(value?.[edge])) issues.push({ path: `${path}.${edge}`, message: "Uhrzeit als HH:MM" });
+      }
+      if (clock(value?.from) && clock(value?.to) && value.from === value.to) issues.push({ path, message: "Beginn und Ende müssen verschieden sein" });
+    };
+    span(v.proactive?.quietHours, "proactive.quietHours");
+    for (const kind of ["briefing", "checkin"] as const) {
+      const value = v.proactive?.[kind];
+      if (value?.enabled !== undefined && typeof value.enabled !== "boolean") issues.push({ path: `proactive.${kind}.enabled`, message: "falscher Typ" });
+      span(value?.window, `proactive.${kind}.window`);
+    }
+    const checkin = v.proactive?.checkin;
+    if (checkin?.times !== undefined) {
+      if (!Array.isArray(checkin.times)) issues.push({ path: "proactive.checkin.times", message: "falscher Typ" });
+      else {
+        checkin.times.forEach((time, i) => { if (!clock(time)) issues.push({ path: `proactive.checkin.times.${i}`, message: "Uhrzeit als HH:MM" }); });
+        if (checkin.times.length > 1440) issues.push({ path: "proactive.checkin.times", message: "höchstens 1440 Startzeiten" });
+        if (new Set(checkin.times).size !== checkin.times.length) issues.push({ path: "proactive.checkin.times", message: "Startzeiten doppelt" });
+      }
+    }
+    if (checkin?.minGapMinutes !== undefined && !(Number.isInteger(checkin.minGapMinutes) && checkin.minGapMinutes >= 0 && checkin.minGapMinutes <= 1440)) {
+      issues.push({ path: "proactive.checkin.minGapMinutes", message: "ganze Minuten von 0 bis 1440" });
+    }
     return issues.length ? { ok: false, issues } : { ok: true, value: v };
   }
 
@@ -1991,7 +2035,22 @@ export function createDemoSettings(
         remindDays: settings.threads?.remindDays !== undefined ? { value: settings.threads.remindDays, source: "settings" } : { value: 3, source: "code" },
         quietHours: settings.threads?.quietHours ? { value: { ...settings.threads.quietHours }, source: "settings" } : { value: { from: 21, to: 8 }, source: "code" },
       },
+      proactive: {
+        quietHours: { ...(settings.proactive?.quietHours ?? { from: "21:00", to: "08:00" }) },
+        briefing: { enabled: settings.proactive?.briefing?.enabled ?? true, window: { ...(settings.proactive?.briefing?.window ?? { from: "09:00", to: "12:00" }) } },
+        checkin: {
+          enabled: settings.proactive?.checkin?.enabled ?? true,
+          window: { ...(settings.proactive?.checkin?.window ?? { from: "10:00", to: "19:00" }) },
+          times: [...(settings.proactive?.checkin?.times ?? ["10:30", "11:30", "12:30", "13:30", "14:30", "15:30", "16:30", "17:30", "18:30"])],
+          minGapMinutes: settings.proactive?.checkin?.minGapMinutes ?? 90,
+        },
+        timeZone: "UTC",
+        systemTimeZone: "UTC",
+      },
       fallback: {
+        k3: { value: settings.fallback?.k3 ?? true, source: settings.fallback?.k3 !== undefined ? "settings" : "code" },
+        k3Model: { value: "moonshotai/kimi-k3", source: "code" },
+        k3Provider: { value: "Fireworks", source: "code" },
         openrouterModel: { value: settings.fallback?.openrouterModel ?? "minimax/minimax-m2.7", source: settings.fallback?.openrouterModel ? "settings" : "code" },
         ollamaModel: { value: settings.fallback?.ollamaModel ?? "qwen3:8b", source: settings.fallback?.ollamaModel ? "settings" : "code" },
         offlineOnly: { value: settings.fallback?.offlineOnly ?? false, source: settings.fallback?.offlineOnly !== undefined ? "settings" : "code" },

@@ -1,8 +1,8 @@
 /**
- * Telegram-Antworten der umgestellten Befehle (Issue #74): wortgleich mit
- * der früheren if-Kette in src/bot.ts. Die erwarteten Texte stehen hier fest
- * (aus dem Stand vor der Umstellung kopiert), die Abhängigkeiten sind
- * Attrappen; src/bot.ts wird nie gelesen oder importiert.
+ * Telegram-Antworten der gemeinsamen Befehle (Issue #74), mit deutschen
+ * Überschriften für Ziele (Issue #595). Die erwarteten Texte stehen hier
+ * fest, die Abhängigkeiten sind Attrappen; src/bot.ts wird nie gelesen
+ * oder importiert.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -15,6 +15,7 @@ import { runTelegramCommand } from "../src/lib/commands/telegram";
 import type { CommandServices, RoutineSession, SessionResetOutcome } from "../src/lib/commands/types";
 import { markdownToTelegramHTML } from "../src/lib/telegram";
 import { runFallbackChain } from "../src/lib/fallback/chain";
+import { goalsList } from "../src/lib/memory/format";
 import { setSettingsPath } from "../src/lib/settings";
 import { tmpdir } from "node:os";
 
@@ -90,6 +91,14 @@ async function run(
 
 const html = (markdown: string): Sent => ({ text: markdownToTelegramHTML(markdown), other: { parse_mode: "HTML" } });
 
+test("/start begrüßt auf Deutsch mit /help, /new und /stop; Payload startet keinen Turn", async () => {
+  const agentTurns: string[] = [];
+  const expected = [{ text: "Hallo! Ich bin tybo. Schreib mir, wobei ich dir helfen kann.\n\n/help zeigt alle Befehle.\n/new startet das Gespräch mit frischem Kontext.\n/stop bricht die laufende Antwort oder Ziel-Arbeit ab." }];
+  expect(await run("/start", { agentTurns })).toEqual(expected);
+  expect(await run("/start link_payload", { agentTurns })).toEqual(expected);
+  expect(agentTurns).toEqual([]);
+});
+
 describe("Telegram: /credit und /plan (Issue #346)", () => {
   test("/credit und credit ohne Schrägstrich zeigen den Verbrauch als HTML, Rückfall Klartext", async () => {
     const expected = html("💳 **Claude-Abo**\n1,00 $ von 20 $ (5 %)");
@@ -104,11 +113,17 @@ describe("Telegram: /credit und /plan (Issue #346)", () => {
   });
 });
 
-describe("Telegram: Texte wie vor der Umstellung", () => {
+describe("Telegram: feste Antworttexte", () => {
   test("/goals und goals", async () => {
-    expect(await run("/goals")).toEqual([html("**Active Goals:**\n- Buch fertig")]);
-    expect(await run("goals")).toEqual([html("**Active Goals:**\n- Buch fertig")]);
-    expect(await run("goals", { htmlFails: true })).toEqual([{ text: "Active Goals:\n- Buch fertig" }]);
+    expect(await run("/goals")).toEqual([html("**Offene Ziele:**\n- Buch fertig")]);
+    expect(await run("goals")).toEqual([html("**Offene Ziele:**\n- Buch fertig")]);
+    expect(await run("goals", { htmlFails: true })).toEqual([{ text: "Offene Ziele:\n- Buch fertig" }]);
+  });
+
+  test("/goals ohne Ziele: deutsche Überschrift und Leertext auch im Klartext", async () => {
+    const services = fakeServices({ listGoals: async () => goalsList([]) });
+    expect(await run("/goals", { services })).toEqual([html("**Offene Ziele:**\nKeine offenen Ziele.")]);
+    expect(await run("/goals", { services, htmlFails: true })).toEqual([{ text: "Offene Ziele:\nKeine offenen Ziele." }]);
   });
 
   test("/topics mit und ohne Topic", async () => {
@@ -125,7 +140,7 @@ describe("Telegram: Texte wie vor der Umstellung", () => {
   test("/new und /reset", async () => {
     expect(await run("/new")).toEqual([{ text: "Session zurueckgesetzt. Die naechste Nachricht startet mit frischem Kontext." }]);
     expect(await run("/reset", { reset: { status: "done", reset: 0, sessionMode: true } })).toEqual([
-      { text: "Keine aktive Session in diesem Topic. Die naechste Nachricht startet ohnehin frisch." },
+      { text: "Keine aktive Session in diesem Gespräch. Die naechste Nachricht startet ohnehin frisch." },
     ]);
     expect(await run("/new", { reset: { status: "done", reset: 2, sessionMode: false } })).toEqual([
       { text: "Session-Modus ist aus (SESSION_MODE=resume nicht gesetzt). Jede Nachricht startet ohnehin frisch." },
@@ -137,7 +152,7 @@ describe("Telegram: Texte wie vor der Umstellung", () => {
       { text: "Session-Modus ist aus (SESSION_MODE=resume nicht gesetzt). Ohne Session-Kontext kann ich keinen Ablauf einfrieren." },
     ]);
     expect(await run("/routine")).toEqual([
-      { text: "Keine aktive Session in diesem Topic. Erst den Ablauf einmal im Chat durchspielen, dann /routine." },
+      { text: "Keine aktive Session in diesem Gespräch. Erst den Ablauf einmal im Chat durchspielen, dann /routine." },
     ]);
     const hints: string[] = [];
     const sessions: RoutineSession[] = [
@@ -168,7 +183,7 @@ describe("Telegram: Texte wie vor der Umstellung", () => {
   test("/help und /hilfe: Spickzettel wie bisher, ohne /k3", async () => {
     const before = `🤖 **tybo Spickzettel**
 
-**Einfach schreiben.** Normale Sprache reicht, der Agent dieses Topics antwortet. "Merk dir: ..." speichert einen Fakt, Ziele erkenne ich im Gespraech.
+**Einfach schreiben.** Normale Sprache reicht, der Agent dieses Gesprächs antwortet. "Merk dir: ..." speichert einen Fakt, Ziele erkenne ich im Gespraech.
 
 **Ziele (ich arbeite selbststaendig weiter):**
 /goal <text> - Ziel setzen, ich arbeite dran bis fertig (und frage bei Budget-Ende nach)
@@ -177,7 +192,7 @@ describe("Telegram: Texte wie vor der Umstellung", () => {
 /stop - laufende Antwort oder Ziel-Arbeit sofort abbrechen
 
 **Sessions & Routinen:**
-/new - Gespraech in diesem Topic frisch starten
+/new - Dieses Gespraech frisch starten
 /routine [Hinweis] - den hier gezeigten Ablauf als Routine einfrieren
 /routinen - zeitgesteuerte Dienste: Zeitplan, Status, letzter und naechster Lauf
 /routinen <name> - letzte 20 Laeufe mit Knoepfen: Jetzt testen, Pausieren, Fortsetzen
@@ -202,8 +217,8 @@ recall <frage> - alte Gespraeche durchsuchen
     const expected = before
       .replace(" · /k3 <frage> - Kimi K3 direkt", "")
       .replace(
-        "/new - Gespraech in diesem Topic frisch starten\n",
-        "/new - Gespraech in diesem Topic frisch starten\n/motor - Motor und Stand dieses Gespraechs · /motor werkzeuge · /motor codex · /motor opencode · /motor claude · /motor api · /motor standard\n/motor pruefen - neu messen · /motor auto an · /motor auto aus\n"
+        "/new - Dieses Gespraech frisch starten\n",
+        "/new - Dieses Gespraech frisch starten\n/motor - Motor und Stand dieses Gespraechs · /motor werkzeuge · /motor codex · /motor opencode · /motor claude · /motor api · /motor standard\n/motor pruefen - neu messen · /motor auto an · /motor auto aus\n"
       )
       .replace("/voice <text> - Antwort", "/jobs - Hintergrund-Jobs: laufende und zuletzt beendete\n/voice <text> - Antwort")
       .replace("recall <frage> - alte", "/faeden - offene Faeden: meine Fragen, auf die noch eine Antwort fehlt\n/faeden zu <nr> - Faden schliessen · /faeden alle - auch die geschlossenen der letzten 7 Tage\n/erinnerungen - offene Erinnerungen aller Gespraeche · /erinnerungen absagen <kennung>\nrecall <frage> - alte")
@@ -217,8 +232,10 @@ recall <frage> - alte Gespraeche durchsuchen
       .replace('"call me ..." - Anruf', "/anruf [anlass] - ich rufe dich an")
       // /sprachagent (Issue #492)
       .replace("/anruf [anlass] - ich rufe dich an\n", "/anruf [anlass] - ich rufe dich an\n/sprachagent - Sprachagenten aus Rezepten: liste (auch /sprachagenten) · testen <kennung> · loeschen <kennung> · link <kennung>\n")
+      // Wissensverwaltung mit bestätigter Löschung (Issue #574)
+      .replace("/learn <URL oder Text> - Quelle in die Knowledge Base destillieren", "/learn <URL oder Text> - Quelle in die Knowledge Base destillieren\n/wissen [Seite] - aktive Einträge · /wissen loeschen <Kennung> - nach Rückfrage löschen")
       // /credit in allen Kanälen, /plan mit eigenem Hinweis (Issue #346)
-      .replace("/credit · /plan - Verbrauch", "/credit - Verbrauch (Claude-Abo, Motoren) · /plan - Limit und Reset-Tag");
+      .replace("/credit · /plan - Verbrauch", "/credit - Verbrauch (Claude-Abo, Motoren) · /plan - Eigene Obergrenze und Zählerzyklus");
     expect(await run("/help")).toEqual([html(expected)]);
     expect(await run("/hilfe")).toEqual([html(expected)]);
     expect((await run("/help"))[0].text).not.toContain("k3");
@@ -397,7 +414,7 @@ describe("Telegram nutzt das Register (Issue #344: Verhalten des Text-Eingangs)"
           },
         }
       );
-      expect(result).toEqual({ text: "von k3", source: "kimi-k3", model: "moonshotai/kimi-k3" });
+      expect(result).toEqual({ text: "von k3", source: "kimi-k3", model: "moonshotai/kimi-k3", tools: { uses: [] } });
       expect(models).toEqual(["moonshotai/kimi-k3"]);
     } finally {
       setSettingsPath();

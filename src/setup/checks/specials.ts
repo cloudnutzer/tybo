@@ -19,6 +19,7 @@
 
 import { BRAND } from "../../brand";
 import { legacyDatabaseNotice } from "../../lib/legacy-database-notice";
+import { resolveSessionMode } from "../../lib/session-mode";
 import type { EngineStatus } from "../../lib/engines/check";
 import { supabaseHeaders } from "../../lib/supabase-keys";
 import { probeSchema, schemaFileLabel, SCHEMA_REPAIR_COMMAND, type SchemaProbeResult } from "../../lib/schema-probe";
@@ -26,13 +27,18 @@ import type { CallModelDeps } from "../../lib/voice-brain/call-model";
 import { checkChannels } from "../channels";
 import type { SetupContext } from "../context";
 import { presentValue } from "../model";
+import { FULL_SCHEMA_SQL_HINT } from "../supabase-manual";
 import { claudeRunContext, type Finding, type SpecialCheck } from "./report";
 import { engineCheck } from "./engine";
+import { rightsCheck } from "./rights";
 import { engineToolChecks, type EngineToolDeps } from "./engine-tools";
 import { serviceFindings } from "./services";
 import { callFinding, speechFindings } from "./speech";
+import { webuiNetworkCheck } from "./webui";
 import { describeStatus, fetchRelayStatus } from "../../lib/sip-relay/status";
 import { currentIntakeView, intakeStatePath } from "../../lib/telegram-intake";
+import { selectBackend } from "../../lib/store";
+import { inspectLocalImport } from "../../lib/store/local-import-state";
 
 type Env = Record<string, string>;
 
@@ -101,6 +107,14 @@ export const databaseCheck: SpecialCheck = {
     const found: Finding[] = [];
     const legacy = legacyDatabaseNotice(env);
     if (legacy) found.push({ label: "Alte Einstellung", status: "warn", detail: legacy });
+    if (selectBackend(env) === "supabase") {
+      try {
+        const { total } = inspectLocalImport(env, ctx.root);
+        if (total) found.push({ label: "Lokale Ablage", status: "warn", detail: `${total} lokale Einträge sind noch nicht übernommen. Beim nächsten Bot-Start wird die Übernahme nach Supabase versucht.` });
+      } catch {
+        found.push({ label: "Lokale Ablage", status: "warn", detail: "Lokale Ablage nicht lesbar; der Stand der Übernahme ist unbekannt." });
+      }
+    }
     const url = presentValue(env, "SUPABASE_URL");
     const key = presentValue(env, "SUPABASE_SERVICE_ROLE_KEY") ?? presentValue(env, "SUPABASE_ANON_KEY");
     if (!url || !key) {
@@ -159,7 +173,7 @@ async function memoryTable(ctx: SetupContext, url: string, key: string): Promise
     const res = await ctx.fetch(`${url.replace(/\/+$/, "")}/rest/v1/memory?select=id&limit=1`, { headers: supabaseHeaders(key), timeoutMs: TABLE_TIMEOUT_MS });
     await res.body?.cancel().catch(() => {});
     if (res.ok) return { label, status: "pass", detail: "lesbar" };
-    if (res.status === 404) return { label, status: "warn", detail: "fehlt: das Gedächtnis (Fakten, Ziele) ist nicht verfügbar, db/schema.sql ausführen" };
+    if (res.status === 404) return { label, status: "warn", detail: `fehlt: das Gedächtnis (Fakten, Ziele) ist nicht verfügbar. ${FULL_SCHEMA_SQL_HINT}` };
     return { label, status: "warn", detail: `nicht lesbar (HTTP ${res.status})` };
   } catch (e) {
     return { label, status: "warn", detail: `nicht erreichbar (${e instanceof Error ? e.name : "Fehler"})` };
@@ -180,6 +194,23 @@ export const extrasCheck: SpecialCheck = {
     return EXTRA_KEYS.map(({ key, label }) =>
       presentValue(env, key) ? { label, status: "pass" as const, detail: "eingerichtet" } : { label, status: "skip" as const, detail: "nicht eingerichtet" },
     );
+  },
+};
+
+/** Konfigurierter Session-Modus; keine Aussage über den schon laufenden Bot. */
+export const sessionModeCheck: SpecialCheck = {
+  id: "session-modus",
+  section: "Gespräche",
+  async run({ env }) {
+    const mode = resolveSessionMode(env.SESSION_MODE);
+    const state = mode.enabled ? "an" : "aus";
+    const reason = mode.invalid ? " (SESSION_MODE ungültig; erlaubt: resume, off)" : "";
+    const hint = mode.enabled ? "" : ` Einschalten mit ${BRAND.cli} setup modelle.`;
+    return [{
+      label: "Session-Modus",
+      status: mode.invalid ? "warn" : mode.enabled ? "pass" : "skip",
+      detail: `${state}${reason}. Stand aus der .env; gilt nach einem Neustart des Bots.${hint}`,
+    }];
   },
 };
 
@@ -265,5 +296,5 @@ export const sipRelayCheck: SpecialCheck = {
 
 /** Alle Spezialprüfungen in der Reihenfolge des Berichts */
 export function defaultSpecials(options: { callModel?: Partial<CallModelDeps>; engineTools?: Partial<EngineToolDeps> } = {}): SpecialCheck[] {
-  return [engineCheck, ...engineToolChecks(options.engineTools), telegramCheck, databaseCheck, servicesCheck, extrasCheck, speechCheck, callCheck(options.callModel), sipRelayCheck];
+  return [engineCheck, ...engineToolChecks(options.engineTools), rightsCheck, sessionModeCheck, telegramCheck, databaseCheck, webuiNetworkCheck, servicesCheck, extrasCheck, speechCheck, callCheck(options.callModel), sipRelayCheck];
 }

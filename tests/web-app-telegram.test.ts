@@ -54,7 +54,7 @@ class FakeEventSource {
 }
 
 type Message = { id: string; role: string; text: string; html?: string; createdAt: string; agent?: string };
-type Entry = { id: string; title?: string; agent: string; lastActivity?: string | null };
+type Entry = { id: string; title?: string; agent: string; lastActivity?: string | null; updatedAt?: string };
 
 const DAY = 24 * 60 * 60 * 1000;
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
@@ -72,7 +72,8 @@ function tg(n: number, role = n % 2 ? "assistant" : "user", agent?: string): Mes
 
 interface Options {
   conversations?: Entry[];
-  telegram?: { dm: Entry | null; topics: Entry[] } | undefined;
+  telegram?: { dm: Entry | null; topics: Entry[]; chatId?: string } | undefined;
+  telegramConfigured?: boolean;
   /** Kompletter Verlauf je Telegram-ID, chronologisch; der Server liefert Seiten zu 50 */
   history?: Record<string, Message[]>;
   web?: Record<string, Message[]>;
@@ -110,7 +111,7 @@ function setup(options: Options = {}) {
   const clearTimeout = (id: number) => { timers.delete(id); };
 
   const server = {
-    conversations: options.conversations ?? [{ id: "c1", agent: "general", title: "Betrieb" }],
+    conversations: options.conversations ?? [{ id: "c1", agent: "general", title: "Betrieb", updatedAt: ago(5 * 60 * 1000) }],
     telegram: "telegram" in options ? options.telegram : { dm: null, topics: [] },
     history: options.history ?? {},
     web: options.web ?? { c1: [{ id: "w1", role: "user", text: "Hallo", createdAt: "2026-09-23T10:00:00.000Z" }] },
@@ -132,7 +133,7 @@ function setup(options: Options = {}) {
     const method = init?.method ?? "GET";
     server.calls.push(`${method} ${path}`);
     if (path === "/api/conversations" && method === "GET") {
-      const body: Record<string, unknown> = { conversations: server.conversations };
+      const body: Record<string, unknown> = { conversations: server.conversations, telegramConfigured: options.telegramConfigured ?? true };
       if (server.telegram !== undefined) body.telegram = server.telegram;
       return Response.json(body);
     }
@@ -303,8 +304,9 @@ describe("Seitenleiste", () => {
     expect(meta.children[1].textContent).toBe("Research");
     expect(meta.children[2].textContent).toBe("vor 5 Min.");
     expect(app.entry("dm").children[1].children[2].textContent).toBe("vor 30 Min.");
-    // Web-Gespräche ohne Zeitangabe wie bisher
-    expect(app.entry("c1").children[1].children).toHaveLength(2);
+    // Web-Gespräche zeigen die Aktivität aus updatedAt.
+    expect(app.entry("c1").children[1].children).toHaveLength(3);
+    expect(app.entry("c1").children[1].children[2].textContent).toBe("vor 5 Min.");
 
     // Aufklappen per Knopf (ein echter <button>: Enter und Leertaste lösen click aus)
     elements["older-toggle"].dispatch("click");
@@ -878,5 +880,35 @@ describe("Zeitstempel an Nachrichten (Issue #186)", () => {
     expect(stamp(app, "live-1")!.text).toBe("gestern 21:08");
     // Nächster Timer für die folgende Mitternacht
     expect([...app.delays].some(([id, ms]) => app.timers.has(id) && ms === 24 * 60 * 60 * 1000)).toBe(true);
+  });
+});
+
+
+describe("Texte je Telegram-Einrichtung (Issue #609)", () => {
+  const forbidden = /erscheint auch (?:als Topic )?in Telegram|wie in Telegram|älteren Web-Gesprächen/i;
+  test.each([
+    [false, undefined, "Leg ein neues Gespräch an."],
+    [true, undefined, "Leg ein neues Gespräch an."],
+    [true, "-1001234567890", "Leg ein neues Gespräch an. Es erscheint auch als Topic in Telegram."],
+  ] as const)("Leerzustand: Telegram %s, Gruppe %s", async (telegramConfigured, chatId, text) => {
+    const app = setup({ telegramConfigured, telegram: { dm: null, topics: [], chatId }, conversations: [], web: {} });
+    await settle();
+    expect(app.elements["empty-text"].textContent).toBe(text);
+    if (!chatId) expect(text).not.toMatch(forbidden);
+  });
+
+  test.each(["dm", "c1"])("ohne Telegram: leeres Gespräch %s ohne Spiegelungszusage", async id => {
+    const app = setup({ telegramConfigured: false, telegram: { dm: DM, topics: [] }, history: { dm: [] }, web: { c1: [] }, stored: id });
+    await settle();
+    expect(app.elements["empty"].hidden).toBe(false);
+    expect(app.elements["empty-text"].textContent).toContain("Enter sendet");
+    expect(app.elements["empty-text"].textContent).not.toMatch(forbidden);
+    expect(app.elements["empty-text"].textContent).not.toContain("Telegram");
+  });
+
+  test("mit Telegram ohne Gruppe: Web-Gespräch verspricht keine Spiegelung", async () => {
+    const app = setup({ telegramConfigured: true, telegram: { dm: DM, topics: [] }, web: { c1: [] }, stored: "c1" });
+    await settle();
+    expect(app.elements["empty-text"].textContent).not.toMatch(forbidden);
   });
 });

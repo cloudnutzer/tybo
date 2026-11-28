@@ -4,6 +4,7 @@ import { getElementsByTagName, textContent } from "domutils";
 import type { Element } from "domhandler";
 import { extractIntentTags } from "../src/lib/intent-gate";
 import { renderMarkdown, stripControlTags } from "../src/web/markdown";
+import { CONSULT_EXAMPLE, MEMORY_EXAMPLES, PROTECTED_TAG_CONTEXTS, REVIEW_TAG_EXAMPLE } from "./fixtures/protected-tags";
 
 /** Alle Elemente im gerenderten HTML, echt geparst statt per Textsuche. */
 function parse(html: string) {
@@ -202,6 +203,40 @@ describe("renderMarkdown: GFM", () => {
 });
 
 describe("stripControlTags", () => {
+  for (const { name, wrap } of PROTECTED_TAG_CONTEXTS) {
+    test(`geschützt bleibt sichtbar: ${name}`, () => {
+      for (const tag of [...MEMORY_EXAMPLES, CONSULT_EXAMPLE, "[ASSET_DESC: ein Bild]", "[REMIND:]"]) {
+        expect(stripControlTags(wrap(tag))).toBe(wrap(tag));
+      }
+      // Ohne Trennstrich im Tag ist auch der Text einer Tabellenzelle wortgleich.
+      const tag = "[REMEMBER: Fakt]";
+      expect(parse(renderMarkdown(wrap(tag))).text).toContain(tag);
+    });
+  }
+
+  test("Beispiel des Prüfers bleibt in Anzeige und Kopiertext erhalten", () => {
+    expect(stripControlTags(REVIEW_TAG_EXAMPLE)).toBe(REVIEW_TAG_EXAMPLE);
+    const doc = parse(renderMarkdown(REVIEW_TAG_EXAMPLE));
+    expect(doc.tags("pre")).toHaveLength(1);
+    expect(doc.tags("blockquote")).toHaveLength(1);
+    for (const tag of [MEMORY_EXAMPLES[0], MEMORY_EXAMPLES[1], MEMORY_EXAMPLES[3], MEMORY_EXAMPLES[4], CONSULT_EXAMPLE]) {
+      expect(doc.text).toContain(tag);
+    }
+  });
+
+  test("auch leere Merk-Tags folgen der Erkennung des Tors", () => {
+    for (const tag of ["[REMIND:]", "[REMEMBER:]", "[GOAL: ]", "[knowledge:]"]) {
+      expect(extractIntentTags(`A ${tag} B`)).toBe(tag);
+      expect(stripControlTags(`A ${tag} B`)).toBe("A B");
+    }
+  });
+
+  test("Entfernen prüft geschützte Nachbarn nicht ein zweites Mal", () => {
+    const raw = '[REMEMBER: "] [GOAL: Beispiel]"';
+    expect(extractIntentTags(raw)).toBe('[REMEMBER: "]');
+    expect(stripControlTags(raw)).toContain('[GOAL: Beispiel]"');
+  });
+
   test("jedes der sieben Tags verschwindet", () => {
     const tags = [
       "[GOAL: Marathon laufen]",

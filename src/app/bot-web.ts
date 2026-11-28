@@ -14,7 +14,7 @@ import { stripConsultTags } from "../lib/agent-consult";
 import { boardAgentNames } from "../agents/catalog";
 import { gatherBoardData } from "../lib/board/data";
 import { runStreamingTurn } from "../lib/chat-turn";
-import { dmChatId } from "../lib/channels";
+import { dmChatId, telegramConfigured } from "../lib/channels";
 import type { CommandRegistry } from "../lib/commands/registry";
 import type { CommandServices } from "../lib/commands/types";
 import { abortEngineCalls } from "../lib/engines";
@@ -25,7 +25,7 @@ import { processTurnIntents } from "../lib/intent-gate";
 import { sendAndRecord } from "../lib/outbox";
 import { resetSession } from "../lib/session-manager";
 import { isVoiceEnabled, textToSpeech } from "../lib/speech";
-import { storeOr } from "../lib/store";
+import { getStore, storeOr } from "../lib/store";
 import { onMessageSaved } from "../lib/store/events";
 import type { Message } from "../lib/store/types";
 import type { TelegramRuntime } from "../lib/telegram-runtime";
@@ -41,6 +41,7 @@ import { createBotCommands } from "../web/bot-commands";
 import { createBotEngines } from "../web/bot-engines";
 import { syncEngineAuto } from "../lib/engine-auto-sync";
 import { createBotFiles } from "../web/bot-files";
+import { createConversationDeleteGuard } from "../web/bot-conversation-delete";
 import { createBotGoals } from "../web/bot-goals";
 import { createBotKeys } from "../web/bot-keys";
 import { prepareBotPush } from "../web/bot-push";
@@ -133,7 +134,7 @@ export async function startBotWeb(deps: BotWebDeps): Promise<WebServer | null> {
   const threads = { noteThreads: parts.noteThreads, threadHint: parts.threadHint };
   // Anhänge (Issue #72, #112): eine Ablage für Upload-Route, Telegram- und Web-Turn
   const uploads = new UploadStore({ dir: join(deps.root, "data", "uploads"), mediaDir: webMediaDir() });
-  const webChat = createBotChat({ ...turnBase, ...threads, uploads });
+  const webChat = createBotChat({ ...turnBase, ...threads, uploads, onAgentTurn: parts.onAgentTurn });
   const telegramChat = createTelegramChat({
     ...turnBase,
     ...threads,
@@ -178,10 +179,14 @@ export async function startBotWeb(deps: BotWebDeps): Promise<WebServer | null> {
     createServer: createWebServer,
     chat: webChat,
     telegram: createBotTelegram(env),
+    telegramConfigured: telegramConfigured(env),
+    storeBackend: getStore().backend,
+    deleteMessageHistory: (chatId, key) => getStore().messages.deleteSession(chatId, key),
     telegramChat,
     telegramLive: createBotTelegramLive(env),
     agentCatalog: botAgentCatalog,
     resetSession: sessionKey => resetSession(sessionKey),
+    prepareConversationDelete: createConversationDeleteGuard(),
     resetConversation,
     // Topics aus der WebUI (Issue #29) nur mit Telegram (Issue #228)
     topics: runtime.topicApi ? createBotTopics(env, runtime.topicApi) : undefined,

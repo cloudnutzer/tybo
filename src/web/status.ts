@@ -1,7 +1,9 @@
 /**
  * Status-API der WebUI (Issue #37): GET /api/status und POST /api/restart.
  *
- * Diese Datei importiert nichts aus src/lib; src/bot.ts übergibt die echten
+ * Aus src/agents sind nur names.ts (ohne Importe) und token-names.ts
+ * (importiert nur names.ts) erlaubt, aus src/lib nichts.
+ * src/bot.ts übergibt die echten
  * Quellen als StatusPort (src/web/bot-status.ts), Tests, web:dev und Demo
  * reichen Attrappen herein. Schlüssel erscheinen nur als Name und
  * set: true/false, nie mit Wert oder Teilen davon (auch nicht den letzten
@@ -14,6 +16,7 @@
  */
 
 import { BRAND } from "../brand";
+import { AGENT_TOKEN_MAP } from "../agents/token-names";
 import type { EngineAvailability } from "./engines";
 import type { ApiResult } from "./settings";
 import { MCP_GAP_REASONS, SKILL_GAP_REASONS, TOOL_GAP_IDS, TOOL_GAP_TEXT, TOOL_HINT_REASONS,
@@ -30,10 +33,9 @@ export type SemanticSearchState = "aktiv" | "textsuche";
 
 /**
  * Bekannte Schlüssel, die die Statusseite als gesetzt/nicht gesetzt zeigt.
- * Nur Namen aus dieser Liste werden je nachgesehen; ein Test prüft, dass die
- * Agentenbots mit AGENT_TOKEN_MAP in src/channels/telegram/identities.ts
- * übereinstimmen. Tokens eigener Agenten (Issue #330) stehen nicht in dieser
- * Liste.
+ * Nur Namen aus dieser Liste werden je nachgesehen. Die Agentenbots folgen
+ * AGENT_TOKEN_MAP aus src/agents/token-names.ts, das nur names.ts importiert.
+ * Tokens eigener Agenten (Issue #330) stehen nicht in dieser Liste.
  */
 export const STATUS_KEY_GROUPS: ReadonlyArray<{ group: string; names: readonly string[] }> = [
   { group: "Anthropic", names: ["ANTHROPIC_API_KEY"] },
@@ -47,15 +49,7 @@ export const STATUS_KEY_GROUPS: ReadonlyArray<{ group: string; names: readonly s
   { group: "Supabase", names: ["SUPABASE_URL", "SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY"] },
   {
     group: "Telegram-Agentenbots",
-    names: [
-      "TELEGRAM_BOT_TOKEN_RESEARCH",
-      "TELEGRAM_BOT_TOKEN_CONTENT",
-      "TELEGRAM_BOT_TOKEN_FINANCE",
-      "TELEGRAM_BOT_TOKEN_STRATEGY",
-      "TELEGRAM_BOT_TOKEN_CRITIC",
-      "TELEGRAM_BOT_TOKEN_CTO",
-      "TELEGRAM_BOT_TOKEN_COO",
-    ],
+    names: Object.values(AGENT_TOKEN_MAP),
   },
 ];
 

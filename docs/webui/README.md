@@ -4,6 +4,12 @@ Chat mit tybo im Browser, am Mac oder auf dem Handy im Heimnetz. Was die
 WebUI am Ende können soll, steht in `SPEC.md`, die Gründe für Sicherheit und
 Aufbau in `decisions/`.
 
+Unter **Einstellungen → Routinen → Aufbewahrung** lässt sich „Verlauf
+behalten“ auf unbegrenzt (Standard), 365 oder 90 Tage setzen. Die freiwillige
+Wartung führt die Löschung durch. Umfang, feste Fristen für Outbox und Jobs
+sowie Bestände, die immer bleiben: [Was liegt wo, wie lange](../aufbewahrung.md).
+Fehlende Anhänge erscheinen im Verlauf als „Datei abgelaufen“ ohne Download.
+
 ## WebUI
 
 ### Einschalten
@@ -94,16 +100,26 @@ Grenzen: [../handy-app.md](../handy-app.md).
   Dateien in einem eigenen Cache ab (höchstens 5 Dateien, Grenzen wie die
   Büroklammer, nach 10 Minuten verworfen) und leitet auf `/#/teilen` um; die
   App übernimmt alles als Entwurf und Anhänge ins zuletzt offene Gespräch,
-  gesendet wird erst nach einem Tipp. Kommt der POST doch beim Server an
+  gesendet wird erst nach einem Tipp. Auch DOCX, XLSX, PPTX, CSV und TXT
+  mit passender Endung lassen sich teilen (Issue #596, bis 20 MB je Datei).
+  Kommt der POST doch beim Server an
   (Worker noch nicht aktiv), verwirft der Server ihn und leitet auf `/` um.
-- **Am Handy (Issue #229):** Büroklammer mit „Foto aufnehmen" (Kamera) und
+- **Am Handy (Issues #229, #593):** Büroklammer mit „Foto aufnehmen" (Kamera) und
   „Datei wählen", Eingabe über der Tastatur (`visualViewport`), Zurück schließt
   erst die Schublade und führt aus einem Gespräch in die Liste, Wischen vom
-  linken Rand öffnet die Liste.
-- **Symbole:** `icon-192.png`, `icon-512.png`, `icon-maskable-512.png` in
-  `src/web/public`, erzeugt mit `bun run scripts/web-icons.ts` aus der
-  Geometrie von `favicon.svg`; ein Test prüft, dass die Dateien im Repo dieser
-  Berechnung entsprechen.
+  linken Rand öffnet die Liste. Der Platzhalter heißt kurz „Nachricht“.
+  Sobald Text im Feld steht, bleiben beim Schreiben Büroklammer und Senden;
+  Mikrofon, „Sprechen“ und „Telefonhörer“ weichen für mehr Platz. Nach dem
+  Leeren kommen die verfügbaren Sprachknöpfe zurück; reine Leerzeichen
+  zählen als leer. Eine neue Sprachaufnahme oder ein neues Sprachgespräch
+  lässt sich am Handy deshalb erst nach dem Leeren starten. Eine laufende
+  Aufnahme und die Bedienung von Sprechmodus und Telefonhörer bleiben
+  erreichbar. Bei einer laufenden Antwort bleibt der Stopp-Knopf wie bisher.
+- **Symbole:** `favicon.svg`, `icon-192.png`, `icon-512.png`,
+  `icon-maskable-512.png` und `apple-touch-icon.png` in `src/web/public`,
+  erzeugt mit `bun run scripts/web-icons.ts` aus den Maßen des Zeichens
+  „Prompt-t“ (orange Kachel, Eingabezeichen `>` und kleines t); ein Test
+  prüft, dass die Dateien im Repo dieser Berechnung entsprechen.
 
 ### Sicherheit
 
@@ -119,6 +135,86 @@ Grenzen: [../handy-app.md](../handy-app.md).
 - Passwort und Schlüssel stehen nie im Log. Das Log nennt nur Adressen,
   Anmeldungen (mit IP) und Fehlertypen.
 - Details: `decisions/0002-sicherheit.md`.
+
+### Seitenleiste und Darstellung (Issue #816)
+
+Oben stehen Suche und der Stift für **Neues Gespräch** nebeneinander.
+Der Stift öffnet darunter die Agentenwahl; im Leerzustand behält der Knopf
+seinen Text. Unten führt eine einzige Symbolzeile von links nach rechts zu
+**Offene Fäden**, **Jobs**, **Pipelines**, **Sprachagenten**, **Einstellungen**.
+Die bisherigen Symbole tragen Namen für Screenreader und Tooltips am
+Desktop. Die Eckpillen nennen offene Fäden, wartende oder laufende Jobs und
+Pipelines; die geöffnete Ansicht ist hervorgehoben. Sind Fäden aus oder
+fehlen Pipeline-Statusdaten, verteilen sich die übrigen Ziele gleichmäßig.
+
+Unter **Einstellungen → Gerät → Darstellung** (`#/einstellungen/geraet`)
+wechselst du zwischen **System**, **Hell** und **Dunkel**. Die Wahl wirkt
+sofort, übersteht ein Neuladen und gilt auch auf der Anmeldeseite, nur in
+diesem Browser. **System** folgt wieder der Geräteeinstellung. Der Reiter
+**Gerät** steht zuletzt und bleibt auch ohne Antwort des Einstellungsservers
+bedienbar. Die Reiter stehen in drei Spalten, mit Benachrichtigungen sind es
+neun, ohne diesen Reiter acht.
+
+### Passwort ändern und Geräte abmelden
+
+**Einstellungen → Gerät → Abmelden** beendet nur die Sitzung dieses
+Browsers und führt zur Anmeldung. Dabei enden auch Aufnahme, Sprechmodus,
+Telefonhörer und Live-Verbindung; die lokalen Gesprächsentwürfe werden
+verworfen. Der Verweis auf **Status → Alle Geräte abmelden** führt zur
+getrennten Abmeldung anderer Geräte.
+
+Eine Anmeldung gilt höchstens 30 Tage. Zum sofortigen Abmelden anderer
+Browser in **Einstellungen → Status → Angemeldete Geräte** auf
+**Alle Geräte abmelden** drücken und die Rückfrage bestätigen. Bei
+**Dieses Gerät** ist **Angemeldet bleiben** vorausgewählt. Mit
+**Auch dieses Gerät abmelden** endet zusätzlich die eigene Sitzung und die
+Anmeldeseite erscheint. Die abgemeldeten Browser wechseln ohne Neuladen zur
+Anmeldeseite; ihre offenen Verbindungen und Telefonhörer-Gespräche enden.
+
+Auf dem Rechner, auf dem tybo installiert ist, geht es auch im Terminal:
+
+```bash
+tybo web abmelden
+```
+
+Der Befehl beendet alle Browser-Sitzungen. Der lokale Terminal-Zugang bleibt
+gültig. Läuft der Bot, spricht der Befehl mit dessen WebUI über den lokalen
+Terminal-Schlüssel. Antwortet sie nicht oder wird der Schlüssel abgelehnt,
+endet der Befehl mit einem Fehler (Exit-Code 1), ohne die Datei als Ersatz
+zu ändern. Nur bei angehaltenem Bot leert er die Sitzungsdatei direkt; eine
+Prozesssperre schützt dabei vor einem gleichzeitigen Bot-Start.
+
+Nach einer Änderung von `WEB_PASSWORD` in der `.env` werden alle bisherigen
+Browser-Sitzungen **beim nächsten Start der WebUI** ungültig. Die Änderung
+der Datei allein wirkt noch nicht auf den laufenden Bot. Für eine sofortige
+Abmeldung den Knopf oder den Befehl verwenden. In
+`data/web-sessions.json` stehen ausschließlich Hashes der Sitzungstokens und
+ein scrypt-Fingerabdruck des Passworts mit zufälligem Salz, keine Passwörter
+oder Tokens im Klartext. Bei einem Passwortwechsel meldet das Log nur die
+Anzahl der verworfenen Sitzungen.
+
+**Übergang von älteren Fassungen:** Eine Sitzungsdatei ohne Fingerabdruck
+wird einmalig übernommen und sofort mit dem Fingerabdruck des aktuellen
+Passworts gespeichert. Wer das Passwort zusammen mit diesem Update ändert,
+beendet die alten Sitzungen deshalb einmal ausdrücklich per Knopf oder
+Befehl. Eine ältere tybo-Fassung kann den Fingerabdruck beim Schreiben
+wieder entfernen; nach der Rückkehr zur neuen Fassung gilt dieselbe
+Übergangsregel. So bleiben bestehende Anmeldungen beim normalen Update
+erhalten.
+
+**Verlorenes Handy:** Den vollständigen Ablauf für alle Zugangswege findest
+du unter [Handy verloren oder Zugang in fremden Händen](../handy-app.md#handy-verloren-oder-zugang-in-fremden-händen).
+Push-Benachrichtigungen sind unabhängig von der
+Anmeldung. Das Gerät zusätzlich unter **Einstellungen → Benachrichtigungen
+→ Andere Geräte** entfernen, damit es keine Benachrichtigungen mehr erhält.
+Bei Fassungen ohne Knopf und Befehl gilt der
+[Notweg für ältere Fassungen](../troubleshooting.md#webui-handy-verloren-oder-alle-geräte-abmelden).
+
+Zum Ausprobieren gegen `web:dev` ausschließlich
+`bun scripts/tybo.ts web abmelden --dev` verwenden: eigener Port 3199 und
+`data/web-dev/cli-token`, keine Projekt-`.env`. Die Demo-Sitzung bei
+`WEB_DEV_DEMO=1` bleibt wie beim einzelnen Abmelden gültig. Einen echten
+Wechsel zur Anmeldeseite deshalb ohne diesen Demo-Modus prüfen.
 
 ### Terminal-Zugang: Befehl `tybo` (M7)
 
@@ -157,8 +253,10 @@ Wie die Anmeldung funktioniert:
 - Im Terminal geschriebene Nachrichten erscheinen in Telegram als
   „Du (Terminal): …", im Browser geschriebene als „Du (Web): …".
 
-Läuft der Bot nicht, sagt `tybo` das und nennt den Startbefehl, statt selbst
-einen Bot zu starten (zwei Bots mit demselben Telegram-Token stören sich).
+Läuft der Bot nicht, sagt der Terminal-Chat das und nennt den Startbefehl,
+statt selbst einen Bot zu starten (zwei Bots mit demselben Telegram-Token
+stören sich). `tybo web abmelden` funktioniert auch bei angehaltenem Bot,
+wie oben beschrieben.
 
 Chatten (Issue #60):
 
@@ -198,7 +296,7 @@ echo "Frage" | tybo      # aus einer Pipe: senden, Antwort abwarten, beenden
   eine Nachricht mit einem Befehl des Bots, führt der Server ihn aus wie in
   Telegram, statt Claude zu fragen: `/new` (bzw. `/reset`), `/stop` (bzw.
   `/abbruch`), `/agent`, `/topics`, `/help` (bzw. `/hilfe`), `/goal`, `/goals`,
-  `/learn`, `/plan`, `/critic <idee>`, `/board [thema]`, `/routine`, `/voice <text>`. Die Nachricht erscheint in
+  `/learn`, `/wissen`, `/plan`, `/critic <idee>`, `/board [thema]`, `/routine`, `/voice <text>`. Die Nachricht erscheint in
   Telegram gespiegelt („Du (Web): /new", „Du (Terminal): …"), die Antwort des
   Befehls kommt als Meldung „Befehl" ins Gespräch und in Telegram. Ältere reine
   Web-Gespräche spiegeln nichts, die Meldung steht nur in ihrem Verlauf.
@@ -269,25 +367,47 @@ echo "Frage" | tybo      # aus einer Pipe: senden, Antwort abwarten, beenden
   Stopp-Knopf, Strg+C und `/stop` brechen die laufende Rückfrage ab und
   starten keine weitere; die schon gespeicherte Antwort bleibt stehen, danach
   folgt „Abgebrochen.".
-- Anhänge (Issue #72, Entscheidung 0012), bisher nur über die Schnittstelle,
-  die Oberfläche folgt: `POST /api/conversations/<id>/attachments` nimmt eine
+- Anhänge (Issues #72, #73, #596, Entscheidung 0012) über Büroklammer,
+  Ziehen und Einfügen: `POST /api/conversations/<id>/attachments` nimmt eine
   Datei als Rohdaten an, den Namen prozentkodiert in `X-File-Name`. Erlaubt
-  sind Bilder (PNG, JPEG, GIF, WebP, bis 20 MB), PDF (bis 20 MB),
+  sind Bilder (PNG, JPEG, GIF, WebP, bis 20 MB), Dokumente (PDF, DOCX, XLSX,
+  PPTX, CSV und TXT, bis 20 MB),
   Sprachdateien (OGG, MP3, M4A, WebM, WAV, bis 25 MB) und Videos (MP4, MOV,
   WebM, MKV mit Videospur, bis 95 MB, weil ein Cloudflare-Tunnel im
-  Gratis-Tarif höchstens 100 MB je Anfrage annimmt); die Art erkennt der
-  Server an den Bytes, nie an Name oder Content-Type (SVG und HTML
-  werden abgelehnt). Ein Video bleibt unter `uploads/` liegen, Claude bekommt
+  Gratis-Tarif höchstens 100 MB je Anfrage annimmt). Der Server prüft die
+  Bytes, bei Office und Text zusätzlich die Endung; dem Content-Type vertraut
+  er nicht. Office braucht einen passenden ZIP-Aufbau mit
+  `[Content_Types].xml` und `word/document.xml`, `xl/workbook.xml` oder
+  `ppt/presentation.xml`. Makros, verschlüsselte ZIPs und ZIP64 werden
+  abgelehnt; entpackt wird für die Typprüfung nichts. CSV und TXT brauchen
+  einen Namen mit passender Endung und Inhalt ohne NUL oder Binärsteuerzeichen
+  (TAB, CR und LF sind erlaubt). UTF-8 und Windows-1252 sind möglich,
+  UTF-16 wird abgelehnt; solche Texte vorher als UTF-8 speichern. Namen
+  werden auf 120 Zeichen gekürzt; fehlt dadurch die Endung, zuerst umbenennen.
+  Namenlose Office- und Textdateien, ausführbare Dateien sowie HTML und SVG
+  mit ihren eigenen Endungen werden nicht angenommen. Als TXT benannter
+  HTML-Quelltext gilt als Text; Dokumente werden immer als Download mit
+  `application/octet-stream`, `Content-Disposition: attachment` und
+  `nosniff` ausgeliefert. Bei einem abgelehnten Typ hilft der Hinweis
+  „Als PDF speichern“, bei eingerichtetem Telegram zusätzlich
+  „oder über Telegram schicken“.
+  Ein Video bleibt unter `uploads/` liegen, Claude bekommt
   den Pfad und schaut es mit dem watch-Skill oder ffmpeg an, wie bei einem
   Video aus Telegram. Antwort `{ id, name, size, mime, kind }`, abgelegt unter
   `data/uploads/<Gespräch>/<id>/`. Danach `POST .../messages` mit
   `{ text, attachments: [id] }` (höchstens 5, Text darf leer sein). Jede Datei
   läuft wie in Telegram durch den Medien-Kern (Bild in den Asset-Speicher mit
-  Beschreibung, PDF, Transkription; Arbeitsdateien unter `uploads/web/`,
+  Beschreibung, Dokumentpfad, Transkription; Arbeitsdateien unter `uploads/web/`,
   getrennt von denen aus Telegram), in Telegram erscheint sie vom Haupt-Bot
   als Foto bzw. Dokument mit „Du (Web): <Text>". Dateien über 50 MB nimmt
   Telegram von Bots nicht an: dort steht statt der Datei ein Hinweis, die
   Datei selbst gibt es nur in der WebUI.
+- Dokumente erscheinen mit Name und Download im Verlauf, ohne Office-Vorschau.
+  Der Motor bekommt wie bei Telegram den Pfad der unveränderten Datei; der
+  Turn zählt für das Merk-Tor als fremder Inhalt. Ob der Motor das Format
+  lesen kann, hängt von seinen Werkzeugen ab. Ersatzmodelle mit eingeschränkten
+  Werkzeugen können Office-Dateien nicht lesen. tybo wandelt die Dateien
+  nicht selbst um.
 - Nachrichten dürfen bis zu 200.000 Zeichen lang sein. In ein Telegram-Gespräch
   gespiegelt werden davon höchstens acht Teile (etwa 32.000 Zeichen), dann ein
   Hinweis, dass die ganze Nachricht in der WebUI steht; Claude bekommt immer
@@ -303,9 +423,10 @@ echo "Frage" | tybo      # aus einer Pipe: senden, Antwort abwarten, beenden
   Telegram gespiegelt. Arbeitsdateien liegen unter `uploads/web/<Gespräch>/`.
   Ein Anhang gehört genau einem Gespräch: in einem anderen lässt er sich weder
   senden noch abrufen. Löschen des Gesprächs löscht seine Anhänge (abgeschickt
-  und offen) und die Arbeitsdateien mit; Bilder im Asset-Speicher und der
-  Verlauf im gemeinsamen Gedächtnis bleiben, wie beim Löschen eines Topics.
-  Merk-Tags aus Turns mit Bild oder PDF kommen als Vorschlag mit Knöpfen ins
+  und offen) und die Arbeitsdateien mit; Bilder im Asset-Speicher bleiben.
+  Ob der Nachrichtenverlauf im gemeinsamen Gedächtnis bleibt, hängt vom
+  gewählten Löschweg ab, siehe „Gespräche, Wissen und Daten löschen“.
+  Merk-Tags aus Turns mit Bild oder Dokument kommen als Vorschlag mit Knöpfen ins
   Web-Gespräch (seit Issue #117, vorher nur in den Direktchat), siehe unten.
 - Antworten erscheinen formatiert (Überschriften, Listen, Fett, Code). HTML aus
   Antworten bleibt sichtbarer Text, Steuerzeichen (Farben, Fenstertitel,
@@ -314,6 +435,71 @@ echo "Frage" | tybo      # aus einer Pipe: senden, Antwort abwarten, beenden
   Text ohne Escape-Sequenzen aus, auch im Status. Die Eingabe läuft dann
   zeilenweise über das Terminal selbst: mehrzeilig mit `\`, ohne eigenen
   Verlauf und ohne Alt+Enter.
+
+### Gespräche, Wissen und Daten löschen
+
+Im Menü eines Web-Gesprächs oder verwalteten Topics öffnet „Löschen“ zuerst
+eine Rückfrage. „Abbrechen“ hat den Fokus. Bei Topics muss der aktuelle Name
+exakt eingetippt werden, bevor einer der Löschknöpfe freigegeben wird.
+Direktchat und General lassen sich darüber weiterhin nicht löschen.
+
+| Weg | Was verschwindet | Was bleibt |
+|---|---|---|
+| Web-Gespräch: „Löschen“ | Lokale Verlaufsdatei, Anhänge, Arbeitskopien und Session | Nachrichtenverlauf in Supabase sowie die unten genannten Ablagen |
+| Topic: „Löschen“ | Topic samt Nachrichten in Telegram, Zuordnung, Name und Session in tybo | Nachrichtenverlauf in Supabase sowie die unten genannten Ablagen |
+| „Samt Verlauf im Gedächtnis löschen“ | Zusätzlich die Nachrichten dieses Gesprächs in Supabase samt Suchvektoren, Abschnitten und Einträgen zur Neuindizierung | Fakten, Ziele, Wissen, Bilder und die unten genannten lokalen Ablagen |
+| `/wissen loeschen <Kennung>` | Nach Rückfrage genau dieser aktive Wissenseintrag samt allen ersetzten Vorgängern und ihren Einträgen zur Neuindizierung | Nachrichten, Fakten, Ziele, Bilder und lokale Ablagen |
+| `tybo daten loeschen` | Nach Zeilenzählung und getippter Bestätigung die unten aufgeführten Tabellen und der private Speicherordner | Telegram, lokale Web-Gespräche, Konfiguration und die unten genannten übrigen Ablagen |
+
+Beim Löschen eines Gesprächs bleiben bei **beiden** Wegen: Fakten und Ziele
+aus dem Gespräch, Wissenseinträge, gespeicherte Bilder und Dateien (`assets`),
+offene Fäden (`data/threads.json`), Rückfragen (`data/choices.json`), Dateien
+von Meldungen und Job-Logs. Bilder sind keinem Gespräch eindeutig zugeordnet;
+der zweite Knopf verspricht deshalb nur den **Nachrichtenverlauf**.
+„Löschen“ sagt mit Supabase ausdrücklich „Der Verlauf im Gedächtnis von tybo
+bleibt.“ Der Name folgt dem eingestellten Markennamen. Ohne Supabase fehlen
+dieser Satz und der zweite Löschweg. Nachrichten, Wissen und Bilder haben
+keinen Datei-Adapter; nur das Gedächtnis für Fakten und Ziele hat einen.
+
+Der Server löscht den Datenbankverlauf unter der Gesprächssperre **vor**
+lokalen Dateien beziehungsweise Telegram. Scheitert das, bleibt das Gespräch
+sichtbar und die Rückfrage zeigt den Fehler. Scheitert Telegram erst danach,
+lautet die Meldung „Verlauf gelöscht, Topic besteht noch.“ Bereits gelöschte
+Zeilen werden bei einem Teilfehler nicht wiederhergestellt. Es werden nur
+Nachrichten mit passender `chat_id` und dem kanonischen `session_key` entfernt;
+andere Topics derselben Gruppe bleiben in der Suche. Fehlt `session_key`,
+nennt die Fehlermeldung die nötige Migration
+`db/migrations/2026-07-02-fable-topics-memory.sql`.
+
+`/wissen` zeigt aktive Wissenseinträge mit Kennung und Titel, je 20 auf einer
+Seite; `/wissen 2` zeigt die nächste Seite. `/wissen loeschen <Kennung>` fragt
+über dieselben Rückfrageknöpfe in Telegram, Browser und Terminal nach.
+Abbrechen, eine nach zehn Minuten abgelaufene Frage oder ein inzwischen
+geänderter Eintrag löschen nichts. Nach Erfolg fehlt das Wissen in Liste,
+Suche und neu aufgebautem Kontext. Bereits ausgegebene Texte und laufende
+Sessions bleiben erhalten; `/new` beginnt eine frische Session.
+
+`tybo daten loeschen` läuft unabhängig vom Bot und greift auf die Supabase-
+Konfiguration des installierten Projekts zu. Vorher zeigt es die Zeilenzahl
+für `messages`, `message_chunks`, `memory`, `knowledge`, `assets` und
+`embedding_reindex_queue` sowie die Anzahl der Dateien im privaten
+Speicherordner (`SUPABASE_ASSETS_BUCKET`, sonst `tybo-assets`). Erst die
+exakte Eingabe **`DATEN LOESCHEN`** bestätigt. Jede andere Eingabe bricht ab;
+ohne interaktives Terminal, etwa über eine Pipe, wird nichts gelöscht.
+Die Löschung läuft in kleinen Stapeln und wird nachgelesen. Bilderdateien
+werden vor ihren Datenbankzeilen entfernt; bei einem Fehler bleibt die Zeile
+mit ihrem Pfad für einen erneuten Versuch bestehen. Auch verwaiste Dateien
+im angegebenen Speicherordner werden entfernt, andere Speicherordner nicht.
+
+Unberührt bleiben `.env`, `config/` einschließlich des festen Kerns, lokale
+Web-Gespräche samt Anhängen und Sessions, Telegram-Nachrichten, Erinnerungen,
+offene Fäden, Rückfragen, Dateien von Meldungen, Job-Logs, Sicherungen und
+andere Tabellen. Ohne Supabase bleibt auch das lokale Gedächtnis unberührt.
+Ein laufender Bot kann neue Daten schreiben; während der Löschung keine
+Gespräche oder Jobs starten. Laufende Sessions behalten ihren Kontext, und
+die Seitenleiste kann bis zum nächsten regulären Neustart alte
+Aktivitätszeiten anzeigen. Der Befehl meldet Teilfehler ausdrücklich und
+führt selbst keinen Neustart aus.
 
 ### Einrichtung im Terminal: `tybo setup` (M8)
 
@@ -453,12 +639,12 @@ geht das auch mit `tybo setup --web`, dann ohne laufenden Bot.
 - Nachrichten, die direkt in Telegram geschrieben werden, erscheinen im
   Browser erst nach dem Neuladen des Gesprächs (Live-Übertragung folgt).
 
-### Ohne Telegram (Issue #227, Entscheidung 0021)
+### Ohne Telegram (Issues #227, #609, Entscheidungen 0013 und 0021)
 
 tybo läuft auch nur mit der WebUI. Ob Telegram eingerichtet ist, entscheidet
 eine Stelle (`telegramConfigured` in `src/lib/channels.ts`): `TELEGRAM_BOT_TOKEN`
-gesetzt und `TELEGRAM_USER_ID` eine gültige Nutzer-ID. Mit Telegram ändert sich
-nichts. Ohne Telegram (den Start ohne Token bringt erst Issue #228):
+gesetzt und `TELEGRAM_USER_ID` eine gültige Nutzer-ID. Der Start ohne Token
+ist seit Issue #228 möglich. Ohne Telegram:
 
 - **Direktchat:** Die WebUI zeigt weiter „Direktchat" (Agent General). Er liegt
   im Nachrichtenspeicher unter der festen Chat-ID `web`, Session `dm:web`,
@@ -470,6 +656,26 @@ nichts. Ohne Telegram (den Start ohne Token bringt erst Issue #228):
   (Nachtrag zu `decisions/0005-neue-gespraeche-als-topics.md`); mit Gruppe
   bleibt es beim Topic. Ohne Telegram gibt es keine Topics, auch wenn in
   `config/topics.json` oder `TELEGRAM_GROUP_ID` noch eine Gruppe steht.
+- **Texte:** Die Anmeldung sagt immer „Dein Assistent im Browser.“. Nach der
+  Anmeldung liefert die Gesprächsliste `telegramConfigured` zusätzlich zur
+  Forum-Gruppe (`telegram.chatId`). Nur mit eingerichteter Gruppe verspricht
+  der Leertext ein Topic in Telegram; ohne Gruppe steht dort „Leg ein neues
+  Gespräch an.“. Auch der leere Direktchat ohne Telegram verspricht keine
+  Spiegelung. `/help` und `/goal` sprechen von Gesprächen.
+- **Aktivität:** Web-Gespräche zeigen die Uhrzeit und rücken bei neuen
+  Antworten oder Meldungen nach oben. Ist das Gespräch nicht geöffnet,
+  erscheint ein Neu-Punkt; Öffnen entfernt ihn, Neuladen erhält ihn. Die
+  Liste speichert dafür neben `updatedAt` die letzte eingehende Aktivität
+  (`lastActivity`), damit eigene Nachrichten keinen Neu-Punkt auslösen.
+  Der Lesestand bleibt pro Browser, ohne Abgleich zwischen Geräten.
+- **Ziele:** `/goal` arbeitet im Direktchat und in jedem Web-Gespräch, auch
+  mit Telegram ohne Forum-Gruppe. Ziel-Antworten landen im eigenen
+  Web-Verlauf und erreichen offene Browser, Seitenleiste und Push. Status
+  kommt über die Outbox als Meldung „Ziel“, das Turn-Budget als Rückfrage
+  mit Knöpfen. Die Zielkarte zeigt laufende Arbeit und erlaubt Pause,
+  Fortsetzen und Stopp. Nach einer normalen Antwort prüfen Gates und Judge
+  das Ziel erneut. Löschen beendet das Ziel und bricht laufende Aufrufe ab;
+  `/new` während eines Ziel-Turns verlangt vorher `/stop`.
 - **Meldungen und Dateien:** `sendAndRecord` (`src/lib/outbox.ts`) hält nur
   fest und sendet nichts (kein Aufruf an `api.telegram.org`); Ziel ohne
   Angabe ist der Web-Direktchat, `--topic` ist ein Fehler. Dateien kommen wie
@@ -507,10 +713,15 @@ nichts. Ohne Telegram (den Start ohne Token bringt erst Issue #228):
 - **Grenzen:** Meldungen setzen Supabase voraus; ohne Datenbank und ohne
   Telegram ist eine Meldung nicht zugestellt. Sprachausgabe (`/voice`) bleibt Telegram.
 - **Browser-Durchlauf:** `bun run scripts/web-ohne-telegram-check.ts
-  --screenshots` prüft Direktchat, neues Gespräch mit Agentenwahl, Meldungen
-  von `bun run notify` und eine Goal-Rückfrage mit einer isolierten Attrappe
+  --screenshots` prüft Direktchat, zwei neue Gespräche mit Agentenwahl,
+  verzögerte Antwort samt Neu-Punkt und Lesestand, Meldungen von
+  `bun run notify`, `/goal` mit Statuskarte und Budget-Rückfrage im
+  Web-Gespräch sowie eine Goal-Rückfrage im Direktchat mit einer isolierten Attrappe
   (gemeinsamer Nachrichtenspeicher, echte Outbox ohne Token, kein
-  `src/bot.ts`, keine `.env`). Bilder: `screenshots/ohne-telegram-*.png`.
+  `src/bot.ts`, keine `.env`). Bilder bei 390 und 1440 Pixeln, jeweils hell
+  und dunkel: `screenshots/ohne-telegram-*.png`. Der Modell-Turn ist eine
+  Attrappe; den vollständigen Ziel-Lauf mit Gates und Judge prüft
+  `tests/web-goal-web.test.ts` ohne Netzaufrufe.
 
 ### Motorwahl und automatischer Wechsel
 
@@ -567,6 +778,31 @@ Stufen: [Ersatzstufen und Automatik](../erweiterungen.md#ersatzstufen-und-automa
 Meldungen und Rückkehr: [Der Motor hat gewechselt](../troubleshooting.md#der-motor-hat-gewechselt).
 Die [Motorwechsel-Abnahme](motorwechsel-abnahme.md) führt durch jede Stufe,
 acht Werkzeugaufgaben und zwei Wechselübungen mit anschließendem Aufräumen.
+
+### Fallback in den Modelleinstellungen
+
+Unter **Einstellungen → Modelle → Fallback** stehen die Ersatzmodelle, die
+nach dem Ausfall von Hauptmotor und Ersatzmotoren einspringen.
+Reihenfolge: Kimi K3, Claude-CLI, OpenRouter-Modell, Ollama.
+
+**Kimi K3 als erste Ersatzstufe** zeigt das wirksame Modell und den bevorzugten
+Unteranbieter. Ohne eigene Vorgaben sind das `moonshotai/kimi-k3` und
+Fireworks; OpenRouter darf vom Unteranbieter abweichen. Der Schalter bietet
+„Standard“, „An“ und „Aus“. Bei „Standard“ steht dabei, ob die Stufe gerade an
+oder aus wäre und ob das aus `.env` oder der Voreinstellung stammt.
+
+Standardmäßig ist K3 an. Aufgerufen wird die Stufe nur mit OpenRouter-Schlüssel
+und ohne **Nur offline (Ollama)**; dann gehen Nachricht, Gedächtnis und Verlauf
+an diese Stufe. „Aus“ schaltet nur die erste Stufe ab, nicht das separat
+gewählte OpenRouter-Modell. Ohne Schlüssel entfallen K3 und das OpenRouter-Modell,
+„Nur offline“ lässt in der Ersatzkette nur Ollama zu.
+
+**Speichern** schreibt `fallback.k3` in `config/settings.json`. Auch „An“ hat
+Vorrang vor `FALLBACK_K3=false` in `.env`. „Standard“ entfernt den Dateieintrag;
+ohne ihn schaltet nur genau `false` in `.env` ab, sonst gilt an. Die Änderung
+wirkt ohne Neustart. Modell und bevorzugter Unteranbieter kommen aus
+`FALLBACK_K3_MODEL` und `FALLBACK_K3_PROVIDER`, siehe
+[Ersatzmodelle](../erweiterungen.md#ersatzmodelle).
 
 ### Sprache (Entscheidungen 0023 und 0024)
 
@@ -844,6 +1080,100 @@ liefert dort einen alten Stand. Fotos: `screenshots/pipelines-*.png`.
   live mit.
 - Dateien, Bilder und Sprachdateien gehen bisher nur über die Schnittstelle
   (Oberfläche folgt in M4), Sprachaufnahme im Browser erst mit HTTPS.
+
+### Servermodule und Größenwächter (Entwicklung)
+
+`src/web/server.ts` baut den Server in der bisherigen Reihenfolge auf und
+bleibt der öffentliche Einstieg für alle bisherigen Laufzeit- und Typ-Exporte.
+Die Abhängigkeiten und öffentlichen Aufrufe stehen in `server-types.ts`.
+Alle Module liegen flach unter `src/web/`, erhalten benannte Parameter und
+kleine typisierte Verträge und importieren den Einstieg nicht zurück.
+
+| Modul | Verantwortung |
+| --- | --- |
+| `server-access.ts` | Sessions und Demo-Token laden, Login-Bremse, Access-Prüfer und gebremste Access-Logs, Halter für CLI-Schlüssel und tatsächlichen Port |
+| `server-request.ts` | Gemeinsamer Weg für Host, Access, Origin, Anmeldung, Abmelden und geordnete Rohdaten-, API- und Seiteneinstiege |
+| `server-http.ts` | Unveränderte Konstanten und Sicherheitsheader, sichere statische Dateiauslieferung, abschließende Header je Antwort |
+| `server-listener.ts` | Bun-Listener, Fehler-Finalisierung, WebSocket-Upgrade und Telefonhörer-Handler |
+| `server-apis.ts` | Vorhandene API-Instanzen für Einstellungen, Agenten, Motoren, Status, Jobs, Pipelines, Routinen, Fäden, Erinnerungen und Schlüssel |
+| `server-api-routes.ts` | Verteilung an diese APIs und die Gesprächs- und Sprachrouten in bisheriger Reihenfolge |
+| `server-conversations.ts` | Nachrichtendekoration, gemeinsame Telegram-Liste, Gesprächstitel und Motor-Ausnahmen |
+| `server-push.ts` | Push-Abos laden, Benachrichtiger, Push- und Anwesenheitsrouten |
+| `server-call.ts` | Call-Manager, Gesprächsprüfung, Denkaufträge, offene Freigaben, Verlauf und Probenbegrenzer |
+| `server-subscriptions.ts` | Choices, Goals, Telegram-Live, Meldungsimport, Topic- und Motoränderungen, automatische Titel sowie Abmeldungen und Meldungs-Flush |
+| `server-lifecycle.ts` | Job-Berichte, Nachrichten von außen, Sichtbarkeit, Anzahl der Ereignisströme und geordnetes Beenden |
+
+Der Einstieg legt Web-Hub und Telegram-Hub in derselben Reihenfolge wie
+bisher an. Der Antwort-Hook liest den später gesetzten Benachrichtiger aus
+einem kleinen Halter. Aktivität und Motor-Reset erreichen ihren Hub über
+später aufgerufene Funktionen. Auch CLI-Schlüssel und tatsächlicher Port
+bleiben veränderlich. Optionale Ports und Agenten werden an den bisherigen
+Stellen frisch gelesen. Neue Promise-Fehlerhandler protokollieren nur den
+Fehlernamen; Push bleibt nebenläufig zur Antwort und zur Meldungsablage.
+
+Die fachlichen Routen verwenden weiterhin `ChatHub`, Topic-Manager und die
+vorhandenen APIs:
+
+| Modul | Verantwortung |
+| --- | --- |
+| `file-routes.ts` | Outbox-Downloads, Uploads und Anhangsdownloads mit interner Gesprächsprüfung |
+| `route-http.ts` | Gemeinsame Fehlerklasse `BodyTooLarge`, begrenzte Body-Leser, Verwerfen des Bodys, JSON-/413-/405-Antworten, JSON-Objekte, Fehlernamen und Dekodieren von Pfadabschnitten |
+| `conversation-routes.ts` | Gesprächspfade, Web-Gespräche umbenennen und löschen, Verteilung an die anderen Gesprächsrouten |
+| `conversation-list-routes.ts` | Gesprächsliste mit Motorabfragen, neue Web-Gespräche oder Topics |
+| `conversation-message-routes.ts` | Nachrichten einschließlich Anhängen und Slash-Befehlen, Befehlsliste |
+| `conversation-action-routes.ts` | Ereignisstrom, Session-Reset, Goals und Choices |
+| `topic-routes.ts` | Telegram-Aktivität und Rechte, Topic-Verlauf und Verwaltung |
+| `conversation-route-types.ts` | Gemeinsame kleine Verträge für Hubs, Anfragen und Nachrichtendekoration |
+| `speech-routes.ts` | Gesprächsprüfung für Sprache und Telefonhörer, Beschäftigt-Abfrage und Sprech-Upload |
+| `tts-routes.ts` | Sprachausgabe mit Text- und Stimmenprüfung |
+| `voice-routes.ts` | Sprachstatus, Aufnahme und Verwaltung eigener Stimmen samt Probe |
+| `call-probe-routes.ts` | Modell- und Stimmprobe des Telefonhörers mit getrennten Grenzen und Abbruchsignalen |
+| `voice-agent-routes.ts` | Session-API und Verwaltung der Sprachagenten |
+| `voice-wizard-routes.ts` | Wizard-API und getrennter Rohdaten-Einstieg für Anhänge |
+
+Die Typen `RequestAuth` und `RouteRequest` in `route-http.ts` beschreiben
+geprüfte Anfragen mit fertig gelesenem Body. Anmeldung und Zugangskontrollen
+laufen zentral in `server-request.ts`. Telefonhörer, Uploads, Sprech-GET/POST,
+Stimmenaufnahme und Wizard-Anhang stehen mit ihren eigenen Grenzen vor dem
+allgemeinen Body-Leser. Dahinter folgen Wizard, Admin und Session-API vor
+dem übrigen API-Verteiler. Dort stehen Telegram-Ereignisse und Rechte vor
+Einstellungen, Sprachstatus, Proben, TTS und Stimmen. Der Stimmen-Zweig
+behält `keepOpen` und fällt bei `null` zum nächsten Pfad durch. Anhänge und
+Choices stehen vor dem allgemeinen Gesprächspfad. Ohne Treffer liefert der
+Verteiler `null` für die zentrale 404-Antwort. Methoden, Body-Grenzen,
+Abbruchsignale und Timer-Aufräumen bleiben an den bisherigen Stellen.
+`server-http.ts` ergänzt die abschließenden Header auch bei Fehlern und
+bewahrt strengere CSP- und Frame-Header von Dateiantworten.
+
+Der Server legt den gemeinsamen TTS-Zähler für Vorlesen und Klonprobe sowie
+die laufenden Erkennungen für Status und Upload genau einmal an. Die
+Sprechfabrik entsteht vor dem Call-Manager; ihre Gesprächsprüfung dient auch
+Anruf und Denkauftrag. Die beiden Probenbegrenzer entstehen beim Call-Aufbau.
+Die Sprach- und Call-Kerne bleiben unverändert.
+
+Startfolge: Demo-Prüfung, UI-Version, Sessions und Demo-Token, Access-Prüfer,
+Gesprächsspeicher, Web-Hub und API-Instanzen, Push-Abos, Telegram-Hub,
+Call-Aufbau und Abos, Bun-Listener, tatsächlicher Port, Upload-Aufräumen,
+zuletzt der CLI-Schlüssel. Schon vor einem gescheiterten Listener laufende
+Abos sind bestehendes Verhalten. Beim Stoppen wird zuerst der Server als
+beendet markiert und der CLI-Schlüssel widerrufen. Danach enden die Abos,
+Uploads und Anrufe, gefolgt vom begrenzten Herunterfahren der Hubs. Auf
+`server.stop(true)` wird höchstens zwei Sekunden gewartet, mit `unref` und
+anschließendem Aufräumen des Zeitgebers. Job-Berichte warten weiterhin auf
+`flush` des Web-Meldungsimports beziehungsweise des Telegram-Live-Feeds,
+damit die Meldung vor der Antwort sichtbar wird.
+
+`tests/web-function-length.test.ts` misst alle implementierten Funktionen
+unter `src/web/` mit dem TypeScript-Syntaxbaum, einschließlich Fabriken,
+IIFEs, eingebetteter Funktionen und Klassenmethoden; `public/vendor/` bleibt
+ausgenommen. Vom Funktionskopf bis zum Ende zählen auch Leerzeilen,
+Kommentare und eingebettete Funktionen. Vorangestelltes JSDoc zählt nicht.
+Neue Funktionen haben höchstens 300 Zeilen. Der feste Erstbestand steht im
+Test, die exakten aktuellen Ausnahmen in
+`tests/fixtures/web-function-lengths.json`. Diese Liste darf nur sinken oder
+Einträge verlieren und wird im PR zusätzlich gegen den Merge-Base geprüft.
+Ganze Klassen werden nicht gemessen: `ChatHub` und `CallSession` bleiben als
+Klassen außerhalb der Grenze, ihre implementierten Methoden zählen einzeln.
 
 ### Ohne Bot ausprobieren (Entwicklung)
 

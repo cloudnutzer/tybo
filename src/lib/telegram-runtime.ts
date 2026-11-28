@@ -26,6 +26,9 @@
  * Scheitert das Polling (401, 409), fängt startAfterFirstSweep den Fehler
  * (Issue #562, telegram-intake.ts). Beim Polling erreicht deleteWebhook nie
  * Telegram, auch nicht beim ersten Start: tybo verdrängt keinen anderen Bot.
+ * Nach der ersten erfolgreichen Anmeldung meldet der Haupt-Bot sein
+ * Befehlsmenü einmal an, unabhängig vom Eingangsweg. Der Start wartet nicht
+ * darauf; bei einem Fehler bleibt es bei einer maskierten Logzeile.
  *
  * Ohne Telegram ruft das Modul die Fabrik nie auf und macht keinen
  * Netzaufruf: keine Agenten-Bots (auch nicht bei übrig gebliebenen
@@ -51,6 +54,7 @@ import { resolveRuntimeProfile } from "./runtime-profile";
 import { rightsFromChatMember, type TelegramTopicApi } from "../web/topics";
 import { safeErrorMessage } from "./telegram-token-mask";
 import { superviseTelegramIntake, type IntakeEvent, type TelegramStartOptions } from "./telegram-intake";
+import type { CommandInfo } from "./commands/types";
 
 type Env = Record<string, string | undefined>;
 type Log = (line: string) => void;
@@ -58,6 +62,7 @@ type Log = (line: string) => void;
 /** Was src/bot.ts von den Agenten-Bots braucht (AgentIdentities passt) */
 export interface AgentBots {
   initialize(): Promise<void>;
+  usernames(): readonly string[];
   agentForMention(text: string): { agent: string; cleanedText: string } | null;
   sendAsAgent(agent: string, chatId: string | number, text: string, options?: { threadId?: number }): Promise<void>;
   sendTypingAsAgent(agent: string, chatId: string | number, threadId?: number): Promise<void>;
@@ -87,6 +92,8 @@ export type TelegramIntake = { mode: "polling" } | { mode: "webhook"; webhook: T
 
 export interface TelegramRuntimeDeps {
   env: Env;
+  /** Kanonische Telegram-Befehle aus dem Register; Menü nur am Haupt-Bot */
+  commands?: () => readonly CommandInfo[];
   /** Weg der Updates; Standard aus dem Betriebsprofil der env (ohne Angabe Polling) */
   intake?: TelegramIntake;
   /** Bot-Fabrik; Standard ein grammY-Bot mit dem Token. Ohne Telegram nie aufgerufen */
@@ -224,6 +231,21 @@ export function createTelegramRuntime(deps: TelegramRuntimeDeps): TelegramRuntim
   let relayOpen = false;
   let stopped = false;
   let readyFired = false;
+  let commandsSent = false;
+  const registerCommands = () => {
+    const commands = deps.commands;
+    if (commandsSent || !commands) return;
+    commandsSent = true;
+    // Einmal nach erfolgreicher Anmeldung, ohne den Eingang aufzuhalten.
+    // Auch ein Fehler löst bei erneutem Polling keinen zweiten Versuch aus.
+    void (async () => {
+      try {
+        await bot.api.setMyCommands(commands().map(({ name, description }) => ({ command: name, description })));
+      } catch (error) {
+        log(`[telegram] Befehlsmenü nicht angemeldet: ${safeErrorMessage(error)}`);
+      }
+    })();
+  };
   const stopController = new AbortController();
   // Issue #562: grammY ruft in jedem bot.start() deleteWebhook. Damit fiele
   // der Webhook eines anderen Bots (Server) weg, schon beim ersten Start;
@@ -289,6 +311,7 @@ export function createTelegramRuntime(deps: TelegramRuntimeDeps): TelegramRuntim
       if (intake.mode === "relay") {
         return bot.init().then(
           () => {
+            registerCommands();
             relayOpen = !stopped;
             log(`[telegram] Profil peer: angemeldet als @${bot.botInfo.username}, Updates nur über /relay`);
             return once(onReady);
@@ -301,7 +324,7 @@ export function createTelegramRuntime(deps: TelegramRuntimeDeps): TelegramRuntim
       }
       if (intake.mode === "webhook") {
         // Auch ohne offenen Listener genau einmal bereit: WebUI und Ziele laufen weiter
-        return startWebhook(bot, intake.webhook, log, () => stopped, deps.routes).then(server => {
+        return startWebhook(bot, intake.webhook, log, () => stopped, registerCommands, deps.routes).then(server => {
           listener = server;
           return once(onReady);
         });
@@ -310,6 +333,7 @@ export function createTelegramRuntime(deps: TelegramRuntimeDeps): TelegramRuntim
       // onStart kommt vor dem ersten getUpdates: online heißt hier angemeldet, nicht konfliktfrei
       return bot.start({
         onStart: (botInfo: UserFromGetMe) => {
+          registerCommands();
           log(`Bot online as @${botInfo.username}`);
           once(onReady);
         },
@@ -376,6 +400,7 @@ async function startWebhook(
   config: TelegramWebhookConfig,
   log: Log,
   stopped: () => boolean,
+  onInitialized: () => void,
   routes?: TelegramRuntimeDeps["routes"],
 ): Promise<ReturnType<typeof Bun.serve> | null> {
   try {
@@ -384,6 +409,7 @@ async function startWebhook(
     log(`[telegram] Webhook nicht gestartet: Anmeldung bei Telegram gescheitert (${reasonOf(error)})`);
     return null;
   }
+  onInitialized();
   if (config.publicUrl) {
     try {
       await bot.api.setWebhook(config.publicUrl, { secret_token: config.secret });
@@ -470,6 +496,7 @@ function createWebOnlyRuntime(log: Log, deps: TelegramRuntimeDeps): TelegramRunt
   };
   const agents: AgentBots = {
     initialize: async () => {},
+    usernames: () => [],
     agentForMention: () => null,
     sendAsAgent: (_agent, chatId) => refuse("Agenten-Nachricht", chatId),
     sendTypingAsAgent: async () => {},

@@ -33,7 +33,7 @@ const SCHEDULE: SetupSchedule = {
 };
 
 const MANAGED = SERVICE_CATALOG.filter(s => s.kind !== "external").map(s => s.name);
-const WRAPPED: ServiceName[] = ["smart-checkin", "morning-briefing", "health-check", "software-update", "wartung"];
+const WRAPPED: ServiceName[] = ["smart-checkin", "morning-briefing", "health-check", "software-update", "wartung", "datenbank-sicherung"];
 
 const plistOf = (name: ServiceName, machine = MACHINE, schedule = SCHEDULE) => servicePlist(serviceDefinition(name), machine, schedule);
 
@@ -43,7 +43,7 @@ describe("Katalog", () => {
     for (const name of SERVICE_NAMES) expect(await selectServices(name, "/gibt/es/nicht/.env")).toEqual([name]);
   });
 
-  test("Arten: Bot dauernd, fünf Routinen über den Wrapper, Supabase einmal, zwei nur bekannt", () => {
+  test("Arten: Bot dauernd, sechs Routinen über den Wrapper, Supabase einmal, zwei nur bekannt", () => {
     const kinds = Object.fromEntries(SERVICE_CATALOG.map(s => [s.name, s.kind]));
     expect(kinds).toEqual({
       "telegram-relay": "daemon",
@@ -55,11 +55,12 @@ describe("Katalog", () => {
       "software-update": "routine",
       supabase: "once",
       wartung: "routine",
+      "datenbank-sicherung": "routine",
     });
     expect(SERVICE_CATALOG.filter(s => s.wrapped).map(s => s.name).sort()).toEqual([...WRAPPED].sort());
     // Routine heißt immer Wrapper
     for (const s of SERVICE_CATALOG) expect([s.name, s.kind === "routine"]).toEqual([s.name, s.wrapped]);
-    expect(SERVICE_CATALOG.filter(s => s.onlyExplicit).map(s => s.name)).toEqual(["software-update", "wartung"]);
+    expect(SERVICE_CATALOG.filter(s => s.onlyExplicit).map(s => s.name)).toEqual(["software-update", "wartung", "datenbank-sicherung"]);
   });
 
   test("Watchdog kommt nicht zurück", () => {
@@ -89,6 +90,7 @@ describe("Wrapper aus A1", () => {
       "health-check": "src/health-check.ts",
       "software-update": "src/software-update.ts",
       wartung: "src/maintenance.ts",
+      "datenbank-sicherung": "src/database-backup.ts",
     };
     for (const name of WRAPPED) {
       const expected = [MACHINE.bun, "--no-env-file", "src/routine-run.ts", "--id", launchdLabel(name), "--", MACHINE.bun, "run", scripts[name]];
@@ -141,7 +143,10 @@ describe("Startverhalten", () => {
       expect(plistStrings(plist, "GO_PROJECT_ROOT")).toEqual([MACHINE.projectRoot]);
       expect(plistStrings(plist, "HOME")).toEqual([MACHINE.home]);
       const path = plistStrings(plist, "PATH")[0].split(":");
-      expect(path.slice(0, 2)).toEqual(["/opt/bun/bin", MACHINE.claudeDir]);
+      if (serviceDefinition(name).path === "docker") {
+        expect(path).toContain(`${MACHINE.home}/.orbstack/bin`);
+        expect(path).toContain("/opt/bun/bin");
+      } else expect(path.slice(0, 2)).toEqual(["/opt/bun/bin", MACHINE.claudeDir]);
       expect(path).toContain("/opt/homebrew/bin");
     }
     for (const name of ["health-check", "software-update"] as const) {

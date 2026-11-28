@@ -2,8 +2,10 @@
 // Cache des Service Workers landen als Entwurf und Anhänge im zuletzt offenen
 // Gespräch, nie gesendet; „Anderes Gespräch" verschiebt nur den geteilten
 // Anteil. Ohne Browser: Attrappen aus app-mobile-fixture.ts.
+import { clickDeviceLogout } from "./settings-device-fixture";
 import { describe, expect, test } from "bun:test";
 import { draftKeys, fakeCaches, fakeLocks, handoffId, html, loginSource, MINUTE, ORIGIN, png, putHandoff, settle, setup, SHARE_CACHE, shareKeys, source, WEB2 } from "./app-mobile-fixture";
+import { DOCUMENTS } from "./document-fixture";
 
 /** Uhr für die Dauer von fn vorstellen (Verfall geteilter Inhalte) */
 async function later<T>(ms: number, fn: () => Promise<T> | T): Promise<T> {
@@ -23,6 +25,31 @@ function attach(app: ReturnType<typeof setup>, ...files: File[]) {
 }
 
 describe("Übernahme ins offene Gespräch", () => {
+  test("fünf Dokumentformate bleiben Entwurf, mit Dokument statt PDF in der Zusammenfassung", async () => {
+    const caches = fakeCaches();
+    await putHandoff(caches, { files: DOCUMENTS.map(doc => new File([doc.bytes], doc.name, { type: doc.ext === "csv" ? "application/vnd.ms-excel" : doc.mime })) });
+    const app = setup({ hash: "#/teilen", caches });
+    await settle();
+    expect(app.chipNames()).toEqual(DOCUMENTS.map(doc => doc.name));
+    expect(app.shareLine()).toBe("Geteilt: 5 Dokumente");
+    expect(app.server.uploads()).toEqual([]);
+    expect(app.server.posts()).toEqual([]);
+    const one = fakeCaches();
+    await putHandoff(one, { files: [new File(["Text"], "notiz.txt", { type: "text/plain" })] });
+    const other = setup({ hash: "#/teilen", caches: one });
+    await settle();
+    expect(other.shareLine()).toBe("Geteilt: 1 Dokument");
+  });
+
+  test("Teilen-Ablehnung bietet Telegram nur bei eingerichtetem Telegram an", async () => {
+    for (const telegramConfigured of [false, true]) {
+      const caches = fakeCaches();
+      await putHandoff(caches, { rejected: [{ name: "seite.html", reason: "type" }] });
+      const app = setup({ hash: "#/teilen", caches, telegramConfigured });
+      await settle();
+      expect(app.note()).toEndWith(telegramConfigured ? "Als PDF speichern oder über Telegram schicken." : "Als PDF speichern.");
+    }
+  });
   test("Text und zwei Bilder nach #/teilen: Entwurf plus zwei Anhänge, nichts gesendet, Übergabe gelöscht", async () => {
     const caches = fakeCaches();
     await putHandoff(caches, { text: "Schau dir das an", url: "https://example.org/artikel", files: [png("a.png"), png("b.png", 60)] });
@@ -83,17 +110,17 @@ describe("Übernahme ins offene Gespräch", () => {
     const caches = fakeCaches();
     await putHandoff(caches, {
       files: [png("ok.png")],
-      rejected: [{ name: "riesig.jpg", reason: "size", kind: "image" }, { name: "notiz.txt", reason: "type" }],
+      rejected: [{ name: "riesig.jpg", reason: "size", kind: "image" }, { name: "seite.html", reason: "type" }],
     });
     const app = setup({ hash: "#/teilen", caches });
     await settle();
     expect(app.chipNames()).toEqual(["ok.png"]);
     expect(app.note()).toBe("riesig.jpg: Bild ist zu groß (höchstens 20 MB). 1 weitere Datei ebenfalls nicht übernommen.");
     const typeOnly = fakeCaches();
-    await putHandoff(typeOnly, { rejected: [{ name: "notiz.txt", reason: "type" }] });
+    await putHandoff(typeOnly, { rejected: [{ name: "seite.html", reason: "type" }] });
     const other = setup({ hash: "#/teilen", caches: typeOnly });
     await settle();
-    expect(other.note()).toBe("notiz.txt: Nur Bilder (PNG, JPEG, WebP, GIF), PDFs, Sprachdateien und Videos (MP4, MOV, WebM, MKV).");
+    expect(other.note()).toBe("seite.html: Nur Bilder (PNG, JPEG, WebP, GIF), Dokumente (PDF, DOCX, XLSX, PPTX, CSV, TXT), Sprachdateien und Videos (MP4, MOV, WebM, MKV). Als PDF speichern.");
   });
 
   test("#/teilen/fehler: Hinweis, dass das Zwischenspeichern scheiterte", async () => {
@@ -792,14 +819,14 @@ describe("Entwürfe über den Seitenwechsel beim Teilen", () => {
     expect(later.chipNames()).toEqual([]);
 
     // Ein anderes Fenster liegt verborgen im Gerät; Abmelden hier verwirft auch dessen Stand
-    const out = setup({ caches });
+    const out = setup({ caches, withSettings: true });
     const hidden = setup({ caches });
     await settle();
     hidden.input.value = "geheim";
     hidden.setVisibility("hidden");
     await settle();
     expect((await draftKeys(caches)).length).toBe(1);
-    out.elements["logout"].dispatch("click");
+    clickDeviceLogout(out.elements);
     await settle();
     expect(out.location.href).toBe("/login");
     expect(await draftKeys(caches)).toEqual([]);
@@ -905,10 +932,10 @@ describe("Entwürfe und Anmeldung", () => {
     app.fire("pageshow", { persisted: true });
     expect(app.session["tybo-reload-drafts"]).toBeUndefined();
 
-    const out = setup();
+    const out = setup({ withSettings: true });
     await settle();
     out.input.value = "geheim";
-    out.elements["logout"].dispatch("click");
+    clickDeviceLogout(out.elements);
     out.fire("pagehide");
     expect(out.session["tybo-reload-drafts"]).toBeUndefined();
   });

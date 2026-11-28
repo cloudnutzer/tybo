@@ -1,3 +1,4 @@
+import { deferMemoryNotices, flushMemoryNotices, type MemoryNotices } from "./memory/notices";
 /**
  * Alte Knöpfe atask:<taskId>:<auswahl> im Bot-Prozess (Issue #337). Neue
  * Rückfragen laufen über das Register (ask-choices.ts); diese Knöpfe stammen
@@ -271,8 +272,9 @@ export async function resumeLegacyMacTask(task: AsyncTask, answer: string, place
   } catch (e) {
     log(`[atask] Antwort zu Auftrag ${task.id} nicht gespeichert (${errorName(e)})`);
   }
+  const notices: MemoryNotices = [];
   try {
-    await processIntents(response, done.result.tools, record.intents);
+    await deferMemoryNotices(notices, () => processIntents(response, done.result.tools, record.intents));
   } catch (e) {
     log(`[atask] Merk-Tags zu Auftrag ${task.id} nicht ausgewertet (${errorName(e)})`);
   }
@@ -283,6 +285,7 @@ export async function resumeLegacyMacTask(task: AsyncTask, answer: string, place
   } catch (e) {
     log(`[atask] Antwort zu Auftrag ${task.id} nicht zugestellt (${errorName(e)})`);
   }
+  await flushMemoryNotices(notices);
   await setStatus({
     status: "completed",
     result: response.slice(0, RESULT_MAX),

@@ -11,7 +11,10 @@
  * (embedWithConfig, embeddingColumns), das Ranking der Fakten holt die
  * Vektoren über embedding_fact_vectors mit Anbieter und Modell des
  * Suchvektors (factVectorsFor). Eine zwischengespeicherte Freigabe allein
- * lässt also keinen Vergleich verschiedener Anbieter zu.
+ * lässt also keinen Vergleich verschiedener Anbieter zu. Seit Issue #742
+ * rechnet die Datenbank die Ähnlichkeit der Fakten selbst
+ * (factSimilaritiesFor), mit derselben Prüfung; die Vektoren verlassen sie
+ * dann nicht mehr.
  *
  * Gibt null zurück, wenn kein Embedding entstehen kann oder darf; Aufrufer
  * fallen dann auf Text bzw. lexikalisches Ranking zurück. Im Log stehen nur
@@ -19,6 +22,7 @@
  */
 
 import { drainQueue, ReindexStoreError, restReindexStore, type DrainOutcome } from "./embedding-reindex";
+import { supabaseFetch } from "./supabase-request";
 import {
   checkProviderSetup,
   embedForDatabase as embedChecked,
@@ -36,6 +40,11 @@ import {
 } from "../../supabase/functions/_shared/embedding";
 
 const processEnv: EnvReader = name => process.env[name];
+/** Registry-Zugriffe teilen die Datenbankfrist; Anbieter behalten ihren eigenen Transport. */
+const embeddingFetch: FetchLike = (url, init) => {
+  const database = process.env.SUPABASE_URL;
+  return database && new URL(String(url)).origin === new URL(database).origin ? supabaseFetch(url, init) : fetch(url, init);
+};
 
 /** Supabase-Adresse und Server-Schlüssel des Bots; null ohne Supabase */
 export function registryTarget(env: EnvReader = processEnv): RegistryTarget | null {
@@ -50,7 +59,7 @@ export interface ConfiguredEmbedding {
   config: EmbeddingConfig;
 }
 
-export async function embedWithConfig(text: string, env: EnvReader = processEnv, fetchFn: FetchLike = (u, i) => fetch(u, i)): Promise<ConfiguredEmbedding | null> {
+export async function embedWithConfig(text: string, env: EnvReader = processEnv, fetchFn: FetchLike = embeddingFetch): Promise<ConfiguredEmbedding | null> {
   const result = await embedChecked(text, env, fetchFn, registryTarget(env));
   if (result.ok && result.config) return { vector: result.vector, config: result.config };
   if (result.ok) return null;
@@ -59,7 +68,7 @@ export async function embedWithConfig(text: string, env: EnvReader = processEnv,
   return null;
 }
 
-export async function embedForDatabase(text: string, env: EnvReader = processEnv, fetchFn: FetchLike = (u, i) => fetch(u, i)): Promise<number[] | null> {
+export async function embedForDatabase(text: string, env: EnvReader = processEnv, fetchFn: FetchLike = embeddingFetch): Promise<number[] | null> {
   return (await embedWithConfig(text, env, fetchFn))?.vector ?? null;
 }
 
@@ -76,24 +85,22 @@ export function parseVector(raw: unknown): number[] | null {
 }
 
 /**
- * Vektoren der Fakten für das Ranking, geprüft in der Datenbank
- * (embedding_fact_vectors): nur ohne Umstellung, nur wenn die Datenbank genau
- * diesen Anbieter festhält, nur Fakten mit demselben embedding_model.
- * „fehlt“: der Datenbank fehlt die Migration 20260928 (dann gibt es auch
- * keine Umstellung, der Aufrufer rankt wie vor #168). null: nicht lesbar,
- * kein Ranking nach Vektoren.
+ * Ruft eine der Funktionen für das Ranking der Fakten und liefert ihre Zeilen.
+ * „fehlt“: die Datenbank kennt die Funktion nicht (PostgREST meldet sie
+ * unbekannt). null: nicht erreichbar, Fehler oder unlesbare Antwort.
  */
-export async function factVectorsFor(
-  config: EmbeddingConfig,
+async function factRankingRows(
+  fn: "embedding_fact_vectors" | "embedding_fact_similarities",
+  body: Record<string, unknown>,
   target: RegistryTarget,
-  fetchFn: FetchLike = (u, i) => fetch(u, i),
-): Promise<Map<string, number[]> | "fehlt" | null> {
+  fetchFn: FetchLike,
+): Promise<unknown[] | "fehlt" | null> {
   let res: Response;
   try {
-    res = await fetchFn(`${target.url.replace(/\/+$/, "")}/rest/v1/rpc/embedding_fact_vectors`, {
+    res = await fetchFn(`${target.url.replace(/\/+$/, "")}/rest/v1/rpc/${fn}`, {
       method: "POST",
       headers: restHeaders(target.key),
-      body: JSON.stringify({ p_provider: config.provider, p_model: config.model }),
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS),
     });
   } catch {
@@ -113,16 +120,60 @@ export async function factVectorsFor(
   }
   try {
     const rows = await res.json();
-    if (!Array.isArray(rows)) return null;
-    const out = new Map<string, number[]>();
-    for (const row of rows) {
-      const v = parseVector(row?.embedding);
-      if (v && row?.id !== undefined && row?.id !== null) out.set(String(row.id), v);
-    }
-    return out;
+    return Array.isArray(rows) ? rows : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * Vektoren der Fakten für das Ranking, geprüft in der Datenbank
+ * (embedding_fact_vectors): nur ohne Umstellung, nur wenn die Datenbank genau
+ * diesen Anbieter festhält, nur Fakten mit demselben embedding_model.
+ * „fehlt“: der Datenbank fehlt die Migration 20260928 (dann gibt es auch
+ * keine Umstellung, der Aufrufer rankt wie vor #168). null: nicht lesbar,
+ * kein Ranking nach Vektoren.
+ *
+ * Die Antwort trägt alle Vektoren (rund 19 KB je Fakt). Seit Issue #742 ist
+ * das nur noch der Rückfall für Datenbanken ohne embedding_fact_similarities.
+ */
+export async function factVectorsFor(
+  config: EmbeddingConfig,
+  target: RegistryTarget,
+  fetchFn: FetchLike = (u, i) => fetch(u, i),
+): Promise<Map<string, number[]> | "fehlt" | null> {
+  const rows = await factRankingRows("embedding_fact_vectors", { p_provider: config.provider, p_model: config.model }, target, fetchFn);
+  if (!rows || rows === "fehlt") return rows;
+  const out = new Map<string, number[]>();
+  for (const row of rows as { id?: unknown; embedding?: unknown }[]) {
+    const v = parseVector(row?.embedding);
+    if (v && row?.id !== undefined && row?.id !== null) out.set(String(row.id), v);
+  }
+  return out;
+}
+
+/**
+ * Ähnlichkeit jedes Fakts zum Suchvektor, gerechnet und geprüft in der
+ * Datenbank (embedding_fact_similarities, Issue #742): dieselben Filter wie
+ * embedding_fact_vectors, aber die Antwort trägt je Fakt nur id und eine Zahl
+ * statt des Vektors. „fehlt“: der Datenbank fehlt die Migration 20261122,
+ * der Aufrufer nimmt den Weg über factVectorsFor. null: nicht lesbar, kein
+ * Ranking nach Vektoren. Zeilen ohne id oder ohne endliche Zahl zählen nicht.
+ */
+export async function factSimilaritiesFor(
+  query: ConfiguredEmbedding,
+  target: RegistryTarget,
+  fetchFn: FetchLike = (u, i) => fetch(u, i),
+): Promise<Map<string, number> | "fehlt" | null> {
+  const body = { p_provider: query.config.provider, p_model: query.config.model, query_embedding: query.vector };
+  const rows = await factRankingRows("embedding_fact_similarities", body, target, fetchFn);
+  if (!rows || rows === "fehlt") return rows;
+  const out = new Map<string, number>();
+  for (const row of rows as { id?: unknown; similarity?: unknown }[]) {
+    const similarity = row?.similarity;
+    if (typeof similarity === "number" && Number.isFinite(similarity) && row?.id !== undefined && row?.id !== null) out.set(String(row.id), similarity);
+  }
+  return out;
 }
 
 /** So oft zieht der Bot vorgemerkte Zeilen nach (drainEmbeddingQueue) */

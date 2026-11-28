@@ -21,6 +21,7 @@ import {
   type IntakeEvent,
   type TelegramStartOptions,
 } from "../src/lib/telegram-intake";
+import { commandRegistry } from "../src/lib/commands/builtin";
 import { createTelegramRuntime, startAfterFirstSweep, type AgentBots } from "../src/lib/telegram-runtime";
 import { isolateAgentCatalog } from "./catalog-fixture";
 import { createChoicePostWeb } from "../src/app/bot-choices";
@@ -290,6 +291,7 @@ function fakeTelegram(getUpdatesPlan: Array<"409" | "401" | "ok">, options: { ge
 
 const fakeAgents: AgentBots = {
   initialize: async () => {},
+  usernames: () => [],
   agentForMention: () => null,
   sendAsAgent: async () => {},
   sendTypingAsAgent: async () => {},
@@ -300,6 +302,7 @@ function realRuntime(telegram: ReturnType<typeof fakeTelegram>, logs: string[]) 
   return createTelegramRuntime({
     env: { TELEGRAM_BOT_TOKEN: TOKEN, TELEGRAM_USER_ID: USER, TYBO_PROFILE: "local" },
     intake: { mode: "polling" },
+    commands: () => commandRegistry.list("telegram"),
     createBot: token => {
       const bot = new Bot(token);
       // Unterste Ebene: hier enden alle Aufrufe, nichts geht ins Netz
@@ -329,6 +332,7 @@ describe("echter Ablauf von grammY mit abgefangener API", () => {
     // Auch der erste Start nicht (Grenze des Issues: kein Verdrängen)
     expect(telegram.methods.filter(m => m === "deleteWebhook").length).toBe(0);
     expect(telegram.methods.filter(m => m === "getMe").length).toBe(1);
+    expect(telegram.methods.filter(m => m === "setMyCommands").length).toBe(1);
     // grammY meldet vor jedem getUpdates „online“; die Pause wächst trotzdem
     expect(logs.filter(l => l.startsWith("Bot online as @haupt_bot")).length).toBe(4);
     expect(sleeps).toEqual([15_000, 30_000, 60_000]);
@@ -357,6 +361,7 @@ describe("echter Ablauf von grammY mit abgefangener API", () => {
     });
     expect(ready).toBe(1);
     expect(telegram.methods).not.toContain("getUpdates");
+    expect(telegram.methods).not.toContain("setMyCommands");
     expect(events.map(e => e.state)).toEqual(["unauthorized"]);
     expect(logs).toContain(INTAKE_TEXT.unauthorized);
     for (const line of logs) expect(line).not.toContain(TOKEN);

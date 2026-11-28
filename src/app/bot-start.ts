@@ -3,11 +3,13 @@
  * nach WebUI, Goal-Engine und MCP anlaufen. Die Prüfung auf Claude Code
  * (Issue #566, checkClaudeBeforeWork) läuft vorher, src/bot.ts wartet auf sie.
  * Reihenfolge in startBackground:
- * Schemaprobe (Issue #560), Embedding-Prüfung und Nachziehen (vorgemerkte Einträge, danach Abschnitte
- * langer Nachrichten), Log-Rotation, verwaiste Jobs,
- * Routinen-Wache, Fäden-Erinnerungen, Erinnerungs-Planer und zuletzt die
- * erste Ablauf-Prüfung der Rückfragen. Auf diese wartet der Start des
- * Pollings und die Fortsetzung aktiver Ziele (startAfterFirstSweep).
+ * Lokale Übernahme nach Supabase (Issue #575) anstoßen, Schemaprobe (Issue #560),
+ * Embedding-Prüfung und Nachziehen (vorgemerkte Einträge, danach Abschnitte
+ * langer Nachrichten), Log-Rotation, verwaiste Jobs, Routinen-Wache,
+ * Fäden-Erinnerungen und die erste Ablauf-Prüfung der Rückfragen.
+ * Nur der Erinnerungs-Planer wartet auf die Übernahme samt Meldung.
+ * Die erste Ablauf-Prüfung läuft unabhängig davon; auf sie warten der Start
+ * des Pollings und die Fortsetzung aktiver Ziele (startAfterFirstSweep).
  */
 import { BRAND } from "../brand";
 import { checkEmbeddingAtStartup, drainEmbeddingQueue, DRAIN_INTERVAL_MS } from "../lib/embedding";
@@ -20,6 +22,12 @@ import { defaultWatchDeps, startRoutineWatch, type RoutineWatch } from "../lib/r
 import { createReminderSender } from "../lib/reminder-choices";
 import { startReminderPlanner, type ReminderPlannerTimer } from "../lib/schedule/planner";
 import { getScheduleStore } from "../lib/schedule/store";
+import { supabaseScheduleStore } from "../lib/schedule/supabase";
+import { getSupabase } from "../lib/supabase";
+import { selectBackend } from "../lib/store";
+import { startMessageRecovery } from "../lib/store/message-recovery";
+import { importLocalStores, localImportNotice } from "../lib/store/local-import";
+import { localImportPaths } from "../lib/store/local-import-state";
 import { dmChatId, telegramConfigured } from "../lib/channels";
 import { sendAndRecord } from "../lib/outbox";
 import type { BotNotices } from "../lib/bot-notices";
@@ -40,6 +48,7 @@ import { getSettings } from "../lib/settings";
 import { setSwitchNotifier, startSwitchWatch } from "../lib/engine-switch-notify";
 import { engineMeasurements } from "../lib/engine-check-now";
 import { measureClaudeUsage, requestClaudeUsageAfterChat, setClaudeUsageAfterChat, startClaudeUsageWatch } from "../lib/engines/claude-usage";
+import { startIdleSessionDistiller } from "../lib/session-idle-distill";
 
 type Env = Record<string, string | undefined>;
 
@@ -121,6 +130,10 @@ export function installClaudeUsageMeasurement(measure = measureClaudeUsage, afte
 
 /** Bausteine der Hintergrunddienste; Tests ersetzen sie, damit keine echten Zeitgeber laufen */
 export const BACKGROUND_SERVICES = {
+  startMessageRecovery,
+  importLocalStores: (env: Env, root: string) => importLocalStores({
+    paths: localImportPaths(env, root), client: getSupabase, schedule: supabaseScheduleStore(getSupabase),
+  }),
   /** Schemaprobe gegen Supabase (Issue #560); null ohne SUPABASE_URL und Server-Schlüssel */
   probeSchema: async (env: Env): Promise<SchemaProbeResult | null> => {
     const url = env.SUPABASE_URL?.trim();
@@ -142,6 +155,7 @@ export const BACKGROUND_SERVICES = {
   watchDeps: defaultWatchDeps,
   startRoutineWatch,
   startThreadReminders,
+  startIdleSessionDistiller,
   startReminderPlanner,
   setSwitchNotifier,
   startSwitchWatch,
@@ -185,6 +199,21 @@ const errorName = (e: unknown) => (e instanceof Error ? e.name : "Fehler");
 export function startBackground(deps: BackgroundDeps): Background {
   const { env } = deps;
   const svc = { ...BACKGROUND_SERVICES, ...deps.services };
+  const stopMessageRecovery = selectBackend(env) === "supabase" ? svc.startMessageRecovery() : () => {};
+
+  // Nur hier, nach acquireLockOrExit. Adapterwahl, Sprach-Brücke und CLI übernehmen nie selbst.
+  const imported = selectBackend(env) === "supabase" ? Promise.resolve()
+    .then(() => svc.importLocalStores(env, deps.root))
+    .then(async report => {
+      const text = localImportNotice(report);
+      if (!text) return;
+      if (report.complete) svc.log(`[ablage] ${text}`);
+      else svc.warn(`[ablage] ${text}`);
+      // Der Abschluss bleibt auch bei gescheitertem Versand bestehen; Zahlen stehen schon im Log.
+      const delivered = await deps.notices.deliverToUser(text, { format: "plain" }).then(r => r.delivered, () => false);
+      if (!delivered) svc.warn("[ablage] Meldung nicht zugestellt; die Zahlen stehen im Log.");
+    })
+    .catch(() => svc.warn("[ablage] Lokale Übernahme gescheitert; der nächste Bot-Start versucht es erneut.")) : Promise.resolve();
 
   // Anmeldung ist für Links nicht nötig. Die Prüfung hält den Bot-Start nicht auf.
   svc.installCodexSkillSync(svc.syncCodexSkills);
@@ -268,12 +297,27 @@ export function startBackground(deps: BackgroundDeps): Background {
     conversationGone: conversationGoneCheck({ webConversationExists: svc.webConversationExists, topicDeleted: svc.topicDeleted }),
   });
 
-  // Erinnerungen (Issue #322): fällige alle 30 Sekunden genau einmal zustellen
-  const reminderPlanner = svc.startReminderPlanner({
-    store: () => getScheduleStore(),
-    now: () => Date.now(),
-    send: createReminderSender({ deliver: deps.notices.deliverToUser, postWeb: deps.postWeb, telegram, refresh }),
+  const idleDistiller = svc.startIdleSessionDistiller({
+    now: () => Date.now(), env: () => env,
+    conversationGone: conversationGoneCheck({ webConversationExists: svc.webConversationExists, topicDeleted: svc.topicDeleted }),
+    log: svc.log,
   });
+
+  // Erinnerungen (Issue #322): fällige alle 30 Sekunden genau einmal zustellen
+  let planner: ReminderPlannerTimer | undefined;
+  let plannerStopped = false;
+  const plannerReady = imported.then(() => {
+    if (!plannerStopped) planner = svc.startReminderPlanner({
+      store: () => getScheduleStore(),
+      now: () => Date.now(),
+      send: createReminderSender({ deliver: deps.notices.deliverToUser, postWeb: deps.postWeb, telegram, refresh }),
+    });
+  });
+  const reminderPlanner: ReminderPlannerTimer = {
+    stop() { plannerStopped = true; planner?.stop(); },
+    async idle() { await plannerReady; await planner?.idle(); },
+    get owner() { return planner?.owner ?? ""; },
+  };
 
   // startBackground läuft erst nach acquireLockOrExit, auch ohne WebUI.
   svc.setSwitchNotifier(deps.notices.deliverToUser);
@@ -281,6 +325,8 @@ export function startBackground(deps: BackgroundDeps): Background {
   const removeClaudeMeasurement = svc.installClaudeUsageMeasurement();
   const stopClaudeUsageWatch = svc.startClaudeUsageWatch();
   const stopSwitchNotices = () => {
+    idleDistiller.stop();
+    stopMessageRecovery();
     stopClaudeUsageWatch(); removeClaudeMeasurement(); stopSwitchWatch(); svc.setSwitchNotifier(null);
   };
 

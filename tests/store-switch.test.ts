@@ -23,6 +23,7 @@ import { resetSupabaseClient } from "../src/lib/supabase";
 import { resetEdgeFallbackWarning } from "../src/lib/store/supabase/edge-warning";
 import deadlineReference from "./fixtures/deadline-reference.json";
 import { onMessageSaved, type SavedMessageEvent } from "../src/lib/store/events";
+import { getMessageQueue } from "../src/lib/store/message-queue";
 import type { Message, MemoryItem } from "../src/lib/store/types";
 import { useFakeSupabase, type FakeRequest } from "./supabase-fixture";
 
@@ -138,7 +139,7 @@ describe("Nachrichten speichern, wie ein Aufrufer es sieht", () => {
     expect(await CALLER.save({ chat_id: GROUP, role: "user", content: "Hallo", metadata: { topicId: 12 } })).toBe(true);
     expect(await CALLER.save({ chat_id: GROUP, role: "assistant", content: "Antwort", metadata: { topicId: 12 } })).toBe(true);
     expect(events.map(e => e.content)).toEqual(["Hallo", "Antwort"]);
-    const sent = f.requests.map(r => JSON.parse(r.body).metadata.msgId);
+    const sent = f.requests.filter(r => r.method === "POST").map(r => JSON.parse(r.body).metadata.msgId);
     expect(events.map(e => e.metadata.msgId)).toEqual(sent);
     for (const id of sent) expect(id).toMatch(UUID);
   });
@@ -150,20 +151,22 @@ describe("Nachrichten speichern, wie ein Aufrufer es sieht", () => {
     expect(String(events[0].metadata.msgId)).toMatch(UUID);
   });
 
-  test("gescheitertes Speichern: false und kein Ereignis", async () => {
+  test("gescheitertes Speichern: lokal vorgemerkt, true und ein Nachrichtenereignis", async () => {
     fake({ respond: r => (r.method === "POST" ? Response.json({ message: "nein" }, { status: 500 }) : undefined) });
-    expect(await CALLER.save({ chat_id: DM, role: "user", content: "x" })).toBe(false);
-    expect(events).toHaveLength(0);
+    expect(await CALLER.save({ chat_id: DM, role: "user", content: "x" })).toBe(true);
+    expect(events.filter(e => !e.metadata.database_notice).map(e => e.content)).toEqual(["x"]);
+    expect(events.filter(e => e.metadata.database_notice)).toHaveLength(1);
+    expect(getMessageQueue().entries().filter(m => !m.metadata?.database_notice).map(m => m.content)).toEqual(["x"]);
   });
 
-  test("Zeitpunkt: gültiger vergangener bleibt, zukünftiger fällt weg", async () => {
+  test("Zeitpunkt: gültiger vergangener bleibt, zukünftiger wird durch den Eingang ersetzt", async () => {
     setSystemTime(new Date("2026-10-16T12:00:00.000Z"));
     const f = fake({});
     await CALLER.save({ chat_id: DM, role: "user", content: "alt", created_at: "2026-10-16T11:59:00.000Z" });
     await CALLER.save({ chat_id: DM, role: "user", content: "später", created_at: "2026-10-16T13:00:00.000Z" });
     const rows = f.requests.filter(r => r.method === "POST" && r.url.pathname === TABLE_PATH).map(r => JSON.parse(r.body));
     expect(rows[0].created_at).toBe("2026-10-16T11:59:00.000Z");
-    expect(rows[1]).not.toHaveProperty("created_at");
+    expect(rows[1].created_at).toBe("2026-10-16T12:00:00.000Z");
     expect(events[0].createdAt).toBe("2026-10-16T11:59:00.000Z");
     expect(events[1].createdAt).toBe("2026-10-16T12:00:00.000Z");
   });
@@ -264,8 +267,8 @@ describe("Ziel- und Faktenliste im Wortlaut", () => {
   ];
 
   test("leere Listen", () => {
-    expect(CALLER.goalsList([])).toBe("No active goals.");
-    expect(CALLER.factsList([])).toBe("No stored facts.");
+    expect(CALLER.goalsList([])).toBe("Keine offenen Ziele.");
+    expect(CALLER.factsList([])).toBe("Keine gespeicherten Fakten.");
   });
 
   test("Ziele nummeriert, Frist als Datum des Systems", () => {
@@ -591,6 +594,6 @@ describe("CONVEX_URL neben gültigem Supabase (Entscheidung E1)", () => {
     await CALLER.recent(DM, 5, null);
     expect(events).toHaveLength(1);
     expect(f.requests.every(r => r.url.origin === "http://supabase.test")).toBe(true);
-    expect(f.requests.map(r => r.url.pathname)).toEqual(["/functions/v1/store-telegram-message", TABLE_PATH]);
+    expect(f.requests.map(r => r.url.pathname)).toEqual([TABLE_PATH, "/functions/v1/store-telegram-message", TABLE_PATH]);
   });
 });

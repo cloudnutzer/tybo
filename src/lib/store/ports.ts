@@ -30,6 +30,7 @@ import type {
   LogLevel,
   MemoryItem,
   Message,
+  MessageSearchOptions,
   NodeStatus,
   PingResult,
   TaskChanges,
@@ -39,12 +40,16 @@ import type {
 
 /** Nachrichten, Verlauf und Meldungen (#309, #310) */
 export interface MessageStore {
-  /** Speichert eine Nachricht samt Embedding; true bei Erfolg */
+  /** Löscht genau Chat und Sitzung samt Abschnitten und Nachindizierung. Jeder Fehler wirft. */
+  deleteSession(chatId: string, sessionKey: string): Promise<number>;
+  /** Speichert samt Embedding; true auch bei dauerhaft lokal vorgemerktem Nachtrag. */
   save(message: Message): Promise<boolean>;
   /** Speichert eine Meldung (metadata.display_only) ohne Embedding */
   saveDisplayOnly(message: Message): Promise<boolean>;
   /** Die letzten Nachrichten eines Chats bzw. Topics, älteste zuerst */
   recent(chatId: string, limit: number, topicId?: number | null): Promise<Message[]>;
+  /** Nur IDs derselben letzten Nachrichten wie recent, älteste zuerst, ohne Inhalte oder Embeddings */
+  recentIds(chatId: string, limit: number, topicId?: number | null): Promise<string[]>;
   /**
    * Rohzeilen der letzten Tage über alle Chats, neueste zuerst, ohne
    * Meldungen, für /board. Fehler ergeben eine leere Liste; mit strict wirft
@@ -58,9 +63,9 @@ export interface MessageStore {
    */
   lastUserMessageAt(): Promise<string | null>;
   /** Suche nach Bedeutung, sonst nach Text */
-  search(chatId: string, query: string, limit: number): Promise<Message[]>;
+  search(chatId: string, query: string, limit: number, options?: MessageSearchOptions): Promise<Message[]>;
   /** Wie search, dazu Fakten aus demselben Suchvektor, ohne weiteren Aufruf beim Anbieter (#523) */
-  searchWithFacts(chatId: string, query: string, limit: number, facts: FactWish): Promise<HitsWithFacts>;
+  searchWithFacts(chatId: string, query: string, limit: number, facts: FactWish, options?: MessageSearchOptions): Promise<HitsWithFacts>;
   /** Verlauf für die WebUI, seitenweise */
   history(chatId: string, topicId: number | null, options: HistoryOptions): Promise<HistoryRow[]>;
   /** Letzte Aktivität je Topic der letzten Tage */
@@ -133,12 +138,22 @@ export interface MemoryStore {
    */
   factVectors(query: ConfiguredEmbedding): Promise<Map<string, number[]> | null>;
   /**
+   * Ähnlichkeit zum Suchvektor je Fakt-ID, im Speicher gerechnet (Issue #742):
+   * nur Fakten, deren Vektor zu Anbieter und Modell des Suchvektors passt.
+   * null, wenn es keine passenden gibt oder der Speicher nicht antwortet.
+   * „fehlt“: der Speicher kann das nicht (Datei-Ablage, Datenbank ohne die
+   * Migration 20261122); dann gilt der Weg über factVectors
+   */
+  factSimilarities(query: ConfiguredEmbedding): Promise<Map<string, number> | "fehlt" | null>;
+  /**
    * Höchstens limit Fakten bzw. offene Ziele, deren Inhalt den Suchtext
    * enthält (ohne Rücksicht auf Groß- und Kleinschreibung), älteste zuerst
    * (#316: mehrere Treffer werden zur Rückfrage)
    */
   matchingFacts(searchText: string, limit: number): Promise<MemoryItem[]>;
   matchingGoals(searchText: string, limit: number): Promise<MemoryItem[]>;
+  /** Genau einen nicht archivierten Fakt oder ein offenes Ziel lesen; null bei fehlendem Eintrag, Fehler werfen. */
+  entryById(type: MemoryItem["type"], id: string): Promise<MemoryItem | null>;
   /**
    * Nicht archivierte Fakten zum Suchtext (#523): auf Wunsch erst nach Bedeutung,
    * dann nach gemeinsamen Wörtern. Leer heißt „nichts gefunden“; wirft, wenn die
@@ -178,6 +193,8 @@ export interface LogStore {
 
 /** Bilder und Dateien (#318) */
 export interface AssetStore {
+  /** Erst Datei, dann Zeile samt Nachindizierung; jeder Fehler wirft. */
+  deleteById(id: string): Promise<boolean>;
   upload(input: AssetUpload): Promise<Asset | null>;
   setDescription(assetId: string, description: string, tags?: string[], relatedProject?: string | null): Promise<void>;
   byId(assetId: string): Promise<Asset | null>;
@@ -188,12 +205,16 @@ export interface AssetStore {
 
 /** Wissensbasis (#317); archivierte, ersetzte und abgelaufene Einträge liefert keine Methode */
 export interface KnowledgeStore {
+  /** Löscht den Eintrag samt allen ersetzten Vorgängern und Nachindizierung; Fehler werfen. */
+  deleteById(id: string): Promise<number>;
+  /** Aktiven Eintrag nach Kennung lesen, Fehler werfen. */
+  byId(id: string): Promise<KnowledgeEntry | null>;
   /** Legt an bzw. ersetzt den Eintrag mit gleicher Kategorie und gleichem Titel */
   add(entry: KnowledgeEntry): Promise<KnowledgeWriteResult>;
   /** Nach Bedeutung, sonst nach Text; ohne Suchwort leer */
   search(query: string, limit: number, category?: KnowledgeCategory): Promise<KnowledgeHit[]>;
   /** Neueste zuerst */
-  recent(limit: number, category?: KnowledgeCategory): Promise<KnowledgeEntry[]>;
+  recent(limit: number, category?: KnowledgeCategory, options?: { strict?: boolean; offset?: number }): Promise<KnowledgeEntry[]>;
   /** Kontext für den Prompt in einem Aufruf: Vorrang, dann Bedeutung, sonst Text; jeder Eintrag einmal */
   context(query: KnowledgeContextQuery): Promise<KnowledgeHit[]>;
 }

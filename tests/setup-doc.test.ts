@@ -10,10 +10,20 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { MIGRATION_GUIDE } from "../src/lib/legacy-database-notice";
 import { SETUP_STEPS } from "../src/setup/steps";
+import { RELOAD_SCHEMA_SQL, SCHEMA_FILES } from "../src/setup/supabase-schema";
 
 const DOC = await readFile(resolve(import.meta.dir, "..", "docs", "einrichtung.md"), "utf8");
 
 describe("docs/einrichtung.md", () => {
+  test("manuelle Einrichtung nennt jede SQL-Datei in SCHEMA_FILES-Reihenfolge mit richtigem Link", () => {
+    const section = DOC.split("##### SQL-Dateien in Reihenfolge\n")[1]?.split("\n#### ")[0] ?? "";
+    const listed = [...section.matchAll(/^(\d+)\. \[`([^`]+)`\]\(([^)]+)\)$/gm)];
+    expect(listed.map(m => [Number(m[1]), m[2], m[3]])).toEqual(
+      SCHEMA_FILES.map((file, i) => [i + 1, file, `../${file}`]),
+    );
+    expect(section).toContain(RELOAD_SCHEMA_SQL);
+  });
+
   test("nennt jeden Schritt mit Titel und Namen für tybo setup <schritt>", () => {
     const missing = SETUP_STEPS.flatMap(s => [s.title, `\`${s.id}\``]).filter(t => !DOC.includes(t));
     expect(missing).toEqual([]);

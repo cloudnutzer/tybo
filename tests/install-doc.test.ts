@@ -2,6 +2,7 @@
  * Issue #146: Doku zum Installer (install.sh, Issues #144 und #145).
  *
  * - docs/einrichtung.md und README.md zeigen den Einzeiler wörtlich.
+ * - Vor dem Einzeiler erklärt der Schnellweg das Terminal für Mac, Linux und SSH.
  * - Jede Option und Umgebungsvariable aus `sh install.sh --help` steht im
  *   Abschnitt „Schnellweg: ein Befehl“ (nur dort gesucht). Die Liste kommt aus
  *   der echten Hilfe, eine neue Option ohne Doku fällt also auf.
@@ -104,11 +105,78 @@ describe("Einzeiler", () => {
     expect(QUICK).toContain(ONE_LINER);
   });
 
+  // Issue #598: Öffnen und Einfügen müssen vor dem ersten Installationsbefehl erklärt sein.
+  test("Schnellweg erklärt das Terminal für Mac, Linux und SSH vor dem Einzeiler", () => {
+    const terminalIndex = QUICK.indexOf("### Terminal öffnen");
+    const commandIndex = QUICK.indexOf(ONE_LINER);
+    expect(terminalIndex).toBeGreaterThan(-1);
+    expect(commandIndex).toBeGreaterThan(terminalIndex);
+
+    const instructions = QUICK.slice(terminalIndex, commandIndex).replace(/\s+/g, " ");
+    for (const hint of [
+      "Mac", "Cmd (⌘) + Leertaste", "Terminal", "Enter",
+      "Finder", "Programme", "Dienstprogramme",
+      "Linux", "Anwendungsmenü", "meist", "Strg + Alt + T",
+      "Server", "SSH (verschlüsselte Fernanmeldung)", "ssh nutzer@server", "SSH-Sitzung",
+      "Cmd (⌘) + V", "Strg + Umschalt + V", "Einfügen",
+    ]) expect(instructions).toContain(hint);
+  });
+
   test("Schnellweg steht vor dem Weg von Hand, README zeigt den Einzeiler vor git clone", () => {
     expect(EINRICHTUNG.indexOf("## Schnellweg: ein Befehl")).toBeGreaterThan(-1);
     expect(EINRICHTUNG.indexOf("## Schnellweg: ein Befehl")).toBeLessThan(EINRICHTUNG.indexOf("## Von Hand einrichten"));
     expect(README.indexOf(ONE_LINER)).toBeLessThan(README.indexOf("git clone"));
     expect(README).not.toContain("<!--");
+  });
+
+  test("Schnellweg bietet beide Einrichtungswege samt Rückfrage und Claude-Anmeldung", () => {
+    const start = QUICK.match(/^6\. [\s\S]*?(?=^7\. )/m)?.[0] ?? "";
+    for (const text of ["`tybo setup`", "`tybo setup --web`", "Einrichtung im Browser öffnen? [J/n]", "Einmal-Code", "127.0.0.1"]) {
+      expect(start).toContain(text);
+    }
+    for (const variable of ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT", "DISPLAY", "WAYLAND_DISPLAY"]) {
+      expect(start).toContain(`\`${variable}\``);
+    }
+    const noSetup = QUICK.split("\n").find(l => l.startsWith("| `--no-setup`")) ?? "";
+    expect(noSetup).toContain("`tybo setup`");
+    expect(noSetup).toContain("`tybo setup --web`");
+    expect(QUICK).toContain("bestätigt sonst nichts");
+    expect(QUICK).toContain("[Der Weg im Browser](#der-weg-im-browser)");
+    expect(QUICK).toContain("`tybo setup voraussetzungen`");
+    expect(QUICK).toContain("`claude`");
+  });
+
+  test("README und CLAUDE.md nennen beide Wege direkt beim Installer", () => {
+    const readmeInstall = section(README, "## Installation").split("**By hand**")[0];
+    const claudeInstall = section(read("CLAUDE.md"), "## Einrichten mit Claude Code").split("2. **Vorhandener Checkout:")[0];
+    for (const text of [readmeInstall, claudeInstall]) {
+      expect(text).toContain("`tybo setup`");
+      expect(text).toContain("`tybo setup --web`");
+    }
+  });
+
+  // Issue #616: Die vier Einstiegstexte erklären dieselbe Startbedingung
+  // und lassen den ausdrücklichen Weg ohne Claude offen.
+  const installerDocs = [
+    ["README.md", section(README, "## Installation").split("**By hand**")[0], /Without a working Claude CLI, it stops before setup/],
+    ["docs/einrichtung.md", QUICK, /Ohne lauffähige Claude CLI hält er vor dem Assistenten/],
+    ["docs/troubleshooting.md", TROUBLE, /Ohne lauffähige Claude CLI hält der Installer vor dem Assistenten an/],
+    ["CLAUDE.md", section(read("CLAUDE.md"), "## Einrichten mit Claude Code").split("2. **Vorhandener Checkout:")[0], /Ohne lauffähige Claude CLI hält er vor dem Assistenten an/],
+  ] as const;
+  for (const [file, text, stop] of installerDocs) {
+    test(`${file}: Claude vor dem Assistenten, anderer Motor nach Bestätigung oder --no-setup`, () => {
+      const normalized = text.replace(/\s+/g, " ");
+      expect(normalized).toMatch(stop);
+      for (const hint of ["`j`", "`--no-setup`", "Modelle und Fallback", "`tybo setup`"]) {
+        expect(normalized).toContain(hint);
+      }
+      expect(normalized).toMatch(/anderen Motor|another engine/);
+    });
+  }
+  test("Schnellweg und Fehlerhilfe nennen die eigene Rückfrage wörtlich", () => {
+    for (const text of [QUICK, TROUBLE]) {
+      expect(text).toContain("Einrichtung trotzdem mit einem anderen Motor starten? [j/N]");
+    }
   });
 
   // Issue #375: der Einrichtungsabschnitt der neuen CLAUDE.md, ohne Phasen

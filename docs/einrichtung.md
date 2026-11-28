@@ -1,5 +1,19 @@
 # tybo einrichten
 
+tybo ist für eine Person mit eigenem Mac, Linux-Rechner oder Raspberry Pi 5
+gedacht, die sich ein paar Befehle im Terminal zutraut; Antworten kommen nur,
+solange der Rechner läuft.
+Du brauchst Git, die Claude CLI (das Kommandozeilenprogramm von Claude Code)
+und für das Gedächtnis im Standardweg ein Konto bei Supabase; Bun bringt der
+Installer auf Wunsch mit.
+tybo selbst kostet nichts; für Claude Code brauchst du ein bezahltes
+Claude-Abo (das kostenlose Claude-Konto reicht nicht) oder einen API-Schlüssel
+mit Abrechnung nach Verbrauch, weitere Dienste sind optional
+([Kosten und Alternativen](faq.md#was-kostet-das-und-wie-rechnet-claude-code-ab),
+Quellen geprüft am 21.11.2026).
+Plane eine gute halbe Stunde für die Einrichtung ein, auf einem frischen
+Rechner länger.
+
 Diese Anleitung führt auf einem frischen Rechner bis zur ersten Antwort in
 Telegram oder in der WebUI. Du brauchst dafür weder Claude Code als Gesprächspartner noch die
 `CLAUDE.md`. Der Assistent `tybo setup` fragt alles ab, prüft jede Angabe
@@ -13,10 +27,74 @@ tybo rund um die Uhr auf einem Raspberry Pi 5: [raspberry-pi.md](raspberry-pi.md
 ergänzt diese Anleitung um Hardware, System, Claude CLI ohne Node.js,
 Autostart und Betrieb auf dem Pi.
 
+## Was tybo auf deinem Rechner darf
+
+Freigabe per Knopf gilt für Werkzeuge, die tybo selbst ausführt
+(Ersatzmodelle, Motor API, Sprach-Brücke). Claude Code, Codex und OpenCode
+arbeiten mit den Rechten, die du ihnen gibst. Dieselbe Grenze gilt im
+Telefonhörer: Der Knopf von tybo kontrolliert keine Werkzeuge, die ein
+CLI-Motor selbst ausführt.
+
+Im Chat gelten diese Stufen, auch wenn ein Motor als Ersatz einspringt,
+für einen Agenten eingestellt ist oder mit `/motor` im Gespräch gewählt wird:
+
+| Motor | Stufe | Was sie erlaubt |
+|---|---|---|
+| Codex | `full` (Vorgabe, „Voller Zugriff“) | ohne Sandbox: Dateien ändern, Befehle ausführen und ins Netz, auch außerhalb des Projekts, mit den Rechten deines Benutzerkontos |
+| Codex | `workspace-write` („Projekt schreiben“) | im Projektordner schreiben, mit Netz |
+| Codex | `read-only` („Nur lesen“) | lesen und antworten |
+| OpenCode | `auto` (Vorgabe, „Automatisch freigeben“) | jede Rückfrage selbst bestätigen (`--auto`), auch außerhalb des Projekts; `deny` aus der OpenCode-Konfiguration gilt weiter |
+| OpenCode | `ask-deny` („Fragen ablehnen“) | jede Rückfrage ablehnen; nur ausführen, was die OpenCode-Konfiguration mit `allow` freigibt |
+
+Die Stufen wählst du in der WebUI unter Einstellungen, Modelle, Motor,
+bei Codex bzw. OpenCode. Sie stehen in `config/settings.json` als
+`engine.codex.sandbox` und `engine.opencode.permission` und werden bei jedem
+Aufruf neu gelesen. Codex fragt in keiner Stufe nach einer Freigabe.
+Bei Claude Code setzt tybo im Chat keinen Rechte-Schalter; es gelten
+`~/.claude/settings.json` und `.claude/settings*.json`.
+
+`tybo pruefen` zeigt im Abschnitt „Rechte“ die Rechte im Chat, den
+Standard-Motor, die Ersatzstufen und abweichende Motoren je Agent. Codex
+mit `full` und OpenCode mit `auto` ergeben eine Warnung, wenn sie dort
+eingestellt sind. Ohne solche Auswahl nennt der Bericht die Stufe und den
+Weg über `/motor codex` bzw. `/motor opencode`; einzelne Gespräche liest er
+nicht aus. Warnungen lassen den Exit-Code bei 0. Bei öffentlicher oder
+nicht prüfbarer Netzadresse und Codex auf `full` kommt unabhängig von der
+Motorwahl ein Hinweis auf `sudo`: Ohne Passwort erlaubte sudo-Befehle stehen
+auch Codex zur Verfügung. Für einen Dienst ein eigenes Konto ohne `sudo`
+verwenden; der Bericht prüft die sudo-Rechte nicht.
+
+**Hintergrund-Jobs haben eigene Werkzeugrechte.** Die Chat-Einstellung
+`engine.codex.sandbox` gilt dort nicht. `--full-access` bedeutet bei Claude
+`bypassPermissions` und bei Codex volle Rechte ohne Sandbox und ohne
+Rückfragen. Die eingeschränkten Stufen und die Grenzen für solche Aufträge
+stehen unter [Werkzeugrechte der Hintergrund-Jobs](hintergrund-jobs.md#werkzeugrechte).
+
 ## Schnellweg: ein Befehl
 
 Auf macOS und Linux (auch WSL) holt ein einziger Befehl tybo auf den Rechner
-und startet danach den Assistenten:
+und prüft vor dem Assistenten die Claude CLI.
+
+### Terminal öffnen
+
+**Mac:** Öffne das Programm Terminal: Drücke Cmd (⌘) + Leertaste, tippe
+„Terminal“ und drücke Enter; falls die Suche (Spotlight) nicht reagiert, öffne
+im Finder „Programme“ → „Dienstprogramme“ → „Terminal“.
+
+**Linux am eigenen Rechner:** Suche im Anwendungsmenü nach „Terminal“;
+meist öffnet auch Strg + Alt + T das Programm.
+
+**Server:** Melde dich zuerst im Terminal per SSH (verschlüsselte
+Fernanmeldung) mit `ssh nutzer@server` an, wobei du `nutzer` durch deinen
+normalen Benutzernamen (nicht `root`) und `server` durch die Server-Adresse
+ersetzt.
+
+Kopiere die Befehle aus dieser Anleitung und füge sie im Terminal ein
+(auf dem Mac mit Cmd (⌘) + V, unter Linux meist mit Strg + Umschalt + V
+oder Rechtsklick → „Einfügen“), für einen Server in der geöffneten SSH-Sitzung,
+und drücke Enter.
+
+### tybo installieren
 
 ```bash
 curl -fsSL https://tybo.ai/install | sh
@@ -25,8 +103,13 @@ curl -fsSL https://tybo.ai/install | sh
 **Was der Befehl tut**, der Reihe nach:
 
 1. Prüft, dass er nicht als root läuft, und das System (macOS oder Linux).
-2. Prüft, ob Git da ist. Fehlt es, bricht er mit dem Befehl zum Nachholen ab
-   (`xcode-select --install` bzw. `sudo apt install git`).
+2. Prüft, ob Git da ist. Auf macOS muss außerdem `git --version` erfolgreich
+   sein. Fehlen die Entwicklerwerkzeuge oder startet Git nicht, bricht der
+   Installer vor dem Laden von Bun und tybo ab. Im Fenster von macOS auf
+   „Installieren“ klicken, warten und denselben Befehl erneut ausführen.
+   Erscheint kein Fenster oder fehlt Git ganz im Suchpfad:
+   `xcode-select --install`. Unter Linux nennt er den Befehl zum Nachholen
+   (`sudo apt install git` bzw. `sudo dnf install git`).
 3. Prüft, ob Bun 1.3.10 oder neuer da ist. Fehlt Bun oder ist es zu alt,
    fragt er, ob er den offiziellen Installer von bun.sh starten bzw.
    `bun upgrade` ausführen soll. Der Bun-Installer braucht `bash`, `curl` und
@@ -34,17 +117,52 @@ curl -fsSL https://tybo.ai/install | sh
 4. Holt tybo per `git clone` nach `~/tybo`.
 5. Installiert die Pakete (`bun install`) und legt den Befehl `tybo` an
    (`bun link`).
-6. Startet `tybo setup`, den Assistenten aus dieser Anleitung.
+6. Prüft vor dem Assistenten `claude --version` im PATH, sonst
+   `~/.local/bin/claude`. Nur eine erfolgreiche Versionsausgabe zählt; pro
+   Programm wartet er höchstens 15 Sekunden, danach noch 2 Sekunden zum
+   Beenden. Eine lauffähige native Installation reicht auch ohne PATH-Eintrag.
+   Ohne lauffähige Claude CLI hält er vor dem Assistenten und der Browser-Frage
+   an. tybo ist trotzdem installiert (Exit-Code 0). Die Anleitung zum
+   Installieren und Anmelden steht ganz am Ende, gefolgt von
+   `cd ~/tybo && tybo setup` (bei `--dir` mit deinem gewählten Ordner).
+   Für einen anderen Motor kannst du die Rückfrage
+   `Einrichtung trotzdem mit einem anderen Motor starten? [j/N]` mit `j`
+   bestätigen. Standard ist Nein, auch bei leerer Eingabe oder Dateiende.
+   `--yes` bestätigt diese Frage nicht. Alternativ mit `--no-setup`
+   installieren und später `tybo setup` starten; im Schritt „Modelle und
+   Fallback“ einen anderen Motor wählen, etwa Codex.
+   Mit lauffähiger CLI oder nach deiner Bestätigung fragt er auf einem
+   Rechner mit Bildschirm:
+   `Einrichtung im Browser öffnen? [J/n]`. Mit Enter oder `J` startet
+   `tybo setup --web` im Browser, mit `n` startet `tybo setup` im Terminal.
+   Adresse und Einmal-Code erscheinen im Terminal; öffne die Adresse selbst
+   im Browser und gib den Code ein. Die Seite bleibt auf `127.0.0.1`.
+   Als Rechner mit Bildschirm zählt ein Mac ohne SSH oder Linux mit
+   `DISPLAY` oder `WAYLAND_DISPLAY`. Bei `SSH_CONNECTION`, `SSH_TTY` oder
+   `SSH_CLIENT` sowie unter Linux ohne grafische Sitzung bleibt es ohne
+   Frage beim Terminal. Ohne Terminal, mit `--no-setup` oder beim erneuten
+   Lauf zum Aktualisieren startet keine Einrichtung und diese Vorprüfung entfällt.
 7. Nennt am Ende, was noch fehlt: Bun im `PATH` (steht in der Startdatei
    deiner Shell schon ein Eintrag, empfiehlt er „neues Terminal öffnen oder
    `source …`“ und nennt die zwei Zeilen als Rückfall, falls `tybo` danach
    trotzdem fehlt; sonst nur die zwei Zeilen zum Eintragen), die Claude CLI (nativer Installer;
-   liegt sie schon in `~/.local/bin` und meldet dort ihre Version, nur der
-   Hinweis auf eine neue Sitzung, sonst der Hinweis zum Neuinstallieren)
-   und Node.js nur als Hinweis, wofür es gebraucht wird (PM2, npm).
+   liegt sie schon lauffähig in `~/.local/bin`, nennt er eine kopierbare
+   Zeile für den Befehl `claude` im Terminal, unter Linux vorher den Hinweis
+   auf eine neue Sitzung; ist die Datei defekt, den Hinweis zum Neuinstallieren).
+   Ein im Assistenten übernommener Claude-Pfad gilt bereits für tybo.
+   Node.js nennt er nur als Hinweis, wofür es gebraucht wird (PM2, npm).
+   Hat er vor dem Assistenten angehalten, steht die Anhalteanleitung nach
+   diesen Hinweisen; ihre letzte Zeile nennt den Fortsetzungsbefehl.
 
-**Was er nicht tut:** Node.js, die Claude CLI und PM2 installiert er nicht,
-die kommen danach von Hand dazu (siehe [Voraussetzungen](#voraussetzungen)).
+Die Versionsprüfung des Installers prüft keine Anmeldung. Auch der Browser
+prüft die Claude-Anmeldung nicht. Danach im Terminal
+`tybo setup voraussetzungen` oder `claude` starten, wie unter
+[Der Weg im Browser](#der-weg-im-browser) erklärt.
+
+**Was er nicht tut:** Node.js, die Claude CLI und PM2 installiert er nicht.
+Die Claude CLI vor dem Assistenten von Hand installieren und anmelden, sofern
+du Claude Code nutzen willst; Node.js und PM2 nur bei Bedarf nachholen
+(siehe [Voraussetzungen](#voraussetzungen)).
 Er ruft nie `sudo` auf, braucht keine Root-Rechte und ändert selbst keine
 Shell-Startdateien.
 
@@ -54,7 +172,7 @@ Shell-Startdateien.
 |---|---|---|
 | `--dir <pfad>` | anderer Zielordner statt `~/tybo` | `curl -fsSL https://tybo.ai/install \| sh -s -- --dir ~/apps/tybo` |
 | `--yes` | Bun ohne Rückfrage installieren bzw. aktualisieren; bestätigt sonst nichts | `curl -fsSL https://tybo.ai/install \| sh -s -- --yes` |
-| `--no-setup` | nur installieren, `tybo setup` später selbst starten | `curl -fsSL https://tybo.ai/install \| sh -s -- --no-setup` |
+| `--no-setup` | nur installieren, später `tybo setup` im Terminal oder `tybo setup --web` im Browser starten | `curl -fsSL https://tybo.ai/install \| sh -s -- --no-setup` |
 | `--help` | alle Optionen anzeigen, nichts installieren | `curl -fsSL https://tybo.ai/install \| sh -s -- --help` |
 
 Den Zielordner kann auch die Variable `TYBO_DIR` setzen, wenn `--dir` fehlt.
@@ -74,7 +192,14 @@ Zielordner (also auch mit demselben `--dir` bzw. `TYBO_DIR`). Er holt dann den
 neuesten Stand und installiert die Pakete neu. Das geht nur, wenn der Ordner
 ein unveränderter Klon von tybo auf dem Branch `master` ist: ohne lokale
 Änderungen an verwalteten Dateien und ohne eigene Commits. Sonst bricht er ab
-und ändert nichts. Klone von 2.15.x oder älter stellt er einmalig auf die mit
+und ändert nichts. Eine Ausnahme gilt beim Umstieg der bisher versionierten
+`config/mcp-servers.json`: Ist nur diese Datei ungestagt geändert, bleibt sie
+erhalten und das Update läuft weiter. Danach gehört sie dir und wird von Git
+ignoriert ([Grenzen und Update von Hand](troubleshooting.md#eigene-mcp-datei-beim-update)).
+Wer mit `git pull --ff-only` aktualisiert, muss eine geänderte alte MCP-Datei
+vorher außerhalb des Projektordners wegkopieren, mit
+`git restore -- config/mcp-servers.json` zurücksetzen, den Pull ausführen und
+sie danach zurückkopieren. Klone von 2.15.x oder älter stellt der Installer einmalig auf die mit
 2.16.0 neu aufgebaute Historie um
 ([mehr](troubleshooting.md#historie-neu-aufgebaut)). `tybo setup` startet beim Aktualisieren nicht noch einmal,
 und ein laufender Bot wird nicht von selbst neu gestartet; den Befehl dafür
@@ -108,9 +233,12 @@ Neustart ausführen:
   der Nachlauf vorher, bleibt die Lücke offen; der nächste Start wiederholt
   ihn, auch wenn einzelne Dateien bereits eingespielt sind.
   `tybo setup datenbank` geht denselben Weg.
-- Zugangsdaten selbst eingetragen: die fehlenden Dateien aus
-  `db/migrations/` der Reihe nach im SQL-Editor ausführen, nie
-  `db/schema.sql` allein.
+- Zugangsdaten selbst eingetragen: ab der ersten fehlenden Datei **alle
+  späteren Dateien**, auch bereits eingespielte, im SQL-Editor ausführen.
+  Es gilt die [SQL-Liste](#sql-dateien-in-reihenfolge), nicht nur die Auswahl
+  der als fehlend gemeldeten Dateien. Danach das dort genannte Neuladen des
+  Schemas ausführen. Nie `db/schema.sql` allein auf eine bestehende Datenbank
+  anwenden: Ältere Dateien können neuere Fassungen von Funktionen ersetzen.
 
 Ob etwas fehlt, zeigt `tybo pruefen` in der Zeile „Schema“ (siehe
 [Schemaprobe](#schemaprobe)). Der Bot prüft das bei jedem Start auch und
@@ -163,22 +291,55 @@ Schritt „Voraussetzungen“, installiert sie aber nicht selbst.
   `sudo`, aktualisiert sich selbst und legt `claude` in `~/.local/bin` ab:
   ```bash
   curl -fsSL https://claude.ai/install.sh | bash
-  claude          # einmal starten, dann /login
+  ~/.local/bin/claude          # einmal starten, dann /login
   ```
   Ohne Claude-Konto geht es mit Codex als Motor; dann ist die Claude CLI
   keine Pflicht, siehe [Server und Codex](server.md).
-  Findet die Shell `claude` danach nicht, ist `~/.local/bin` in dieser
-  Sitzung noch nicht im `PATH`: neues Terminal bzw. neue SSH-Sitzung öffnen.
-  Hilft das nicht, `export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc`
-  bzw. `~/.bashrc` eintragen. Unter Windows (ohne WSL), oder wenn du npm
+  Findet die Shell `claude` danach nicht, starte `tybo setup voraussetzungen`.
+  Bei einer lauffähigen Datei fragt der Assistent „Claude liegt in
+  ~/.local/bin. Diesen Pfad verwenden? [J/n]“. Mit **J** oder Enter speichert
+  er den absoluten Pfad als `CLAUDE_PATH` in der `.env`. Im
+  Einrichtungsassistenten im Browser heißt der Knopf **Pfad verwenden**.
+  Damit ist diese Voraussetzung für tybo erfüllt, ohne Shell-Startdateien
+  zu ändern. Bei Nein bleibt sie offen; ein schon gesetzter Pfad wird nicht
+  überschrieben, eine defekte Datei nicht angeboten. Mit einem anderen Motor
+  bleibt Claude optional und das Angebot entfällt.
+
+  Zur Anmeldung weiterhin `~/.local/bin/claude` starten und `/login`
+  eingeben: Die Übernahme macht den kurzen Befehl `claude` nicht in der Shell
+  verfügbar und meldet dich nicht bei Claude an. Ein laufender Bot liest
+  den Pfad erst beim nächsten Start; der Assistent startet ihn nicht neu.
+
+  Soll auch der kurze Befehl `claude` im Terminal funktionieren, unter Linux
+  zuerst eine neue Terminal- oder SSH-Sitzung öffnen. Debian und Raspberry Pi
+  OS nehmen `~/.local/bin` dabei häufig automatisch auf. Hilft das nicht,
+  die zu deiner Shell passende Zeile kopieren und im Terminal ausführen:
+
+  zsh (etwa auf macOS):
+  ```sh
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
+  ```
+  bash unter Linux oder WSL:
+  ```sh
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
+  ```
+  bash unter macOS:
+  ```sh
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bash_profile && source ~/.bash_profile
+  ```
+
+  Unter Windows (ohne WSL), oder wenn du npm
   bevorzugst: `npm install -g @anthropic-ai/claude-code` (braucht Node.js 22
   oder neuer; unter Linux oft nur mit `sudo`, und das automatische Update geht
   dann nicht). Wie Claude Code abrechnet, legt `CLAUDE_AUTH` in der `.env`
   fest: `subscription` über dein Claude-Abo, `apiKey` nach Verbrauch mit
   `ANTHROPIC_API_KEY`. Ohne Wert nimmt tybo den Schlüssel, wenn einer
   gesetzt ist, sonst das Abo ([Kosten](faq.md#was-kostet-das-und-wie-rechnet-claude-code-ab)).
-- **Git**: auf macOS `xcode-select --install`, auf Linux etwa
-  `sudo apt install git`.
+- **Git**: mit `git --version` prüfen. Auf macOS kann der vorhandene Befehl
+  nur ein Platzhalter für fehlende Entwicklerwerkzeuge sein. Öffnet sich ein
+  Fenster, auf „Installieren“ klicken und warten. Ohne Fenster
+  `xcode-select --install` ausführen. Erst wenn `git --version` erfolgreich
+  ist, den Installer erneut starten. Auf Linux etwa `sudo apt install git`.
 - **Linux mit systemd** (etwa Raspberry Pi OS, Debian, Ubuntu): für den
   Autostart nichts weiter, er läuft als systemd-Benutzerdienst. PM2 nur, wenn
   du lieber PM2 nimmst oder Supabase auf diesem Rechner betreibst. Für einen
@@ -409,10 +570,58 @@ erste ist der Standard und der einfachste.
   Steht schon eine Supabase-Adresse auf `….supabase.co` in der `.env`,
   zeigt der Assistent beim erneuten Einrichten „Supabase in der Cloud“ an,
   bei genau `http://127.0.0.1:54421` „Supabase auf diesem Rechner“, bei jeder
-  anderen Adresse „Zugangsdaten selbst eintragen“. Zwischen den Wegen
-  zieht der Assistent keine Daten um.
+  anderen Adresse „Zugangsdaten selbst eintragen“. Zwischen verschiedenen
+  Supabase-Projekten zieht der Assistent keine Daten um.
+
+#### Von der lokalen Ablage zu Supabase
+
+Hast du tybo zunächst ohne Datenbank benutzt, nimmt der Bot beim ersten
+Start mit Supabase die lokalen Fakten, offenen Ziele und wartenden
+Erinnerungen mit. Dazu müssen `SUPABASE_URL` und
+`SUPABASE_SERVICE_ROLE_KEY` gesetzt sein. Die Einrichtung zeigt vorher,
+wie viele lokale Einträge noch ausstehen. `tybo pruefen` warnt darüber nur,
+wenn Supabase bereits aktiv ist; die Warnung allein ändert den Exit-Code nicht.
+
+Gelesen werden `memory.json.sqlite` und `data/reminders.json.sqlite` im
+Projektordner. Gibt es erst die älteren JSON-Dateien ohne `.sqlite`, werden
+diese gelesen. Ein eigener `MEMORY_FILE_PATH` gilt auch für die Übernahme;
+ein relativer Pfad beginnt im Projektordner. Die Dateien bleiben als Kopie
+liegen. Der Fortschritt steht nach jedem bestätigten Eintrag darin, der
+Abschluss zusätzlich mit Datum. Ein abgebrochener Lauf wird beim nächsten
+Bot-Start fortgesetzt, ohne schon bestätigte Einträge erneut anzulegen.
+
+Nach dem Abschluss kommt im Direktchat eine Meldung, etwa „Übernommen aus
+der lokalen Ablage: 3 Fakten, 1 Ziel, 2 Erinnerungen.“ Sie nennt nur Zahlen,
+keine Inhalte; dieselben Zahlen stehen im Log, auch wenn die Zustellung
+scheitert. Fakten mit Passwörtern oder Schlüsseln bleiben lokal und zählen
+als „nicht übernommen“. Archivierte Fakten behalten ihren Archivstatus und
+ihre Daten; erledigte Ziele und Gesprächsverläufe werden nicht übernommen.
+Bereits vorhandene Supabase-Einträge bleiben unverändert, auch archivierte
+Fakten, erledigte Ziele und abgesagte Erinnerungen. Verpasste Erinnerungen
+kommen danach mit dem Hinweis „verspätet“
+([Einzelheiten](erinnerungen.md#wo-die-erinnerungen-liegen)).
+
+Ist Supabase nicht erreichbar oder fehlt eine benötigte Tabelle oder Spalte,
+bleibt der Lauf unvollständig und wird beim nächsten Bot-Start erneut
+versucht. Nach erfolgreicher Übernahme verwendet das Briefing die lokale
+Kopie nicht mehr als Rückfall für Ziele. Es meldet bei einem Datenbankfehler,
+dass die Ziele nicht lesbar sind.
+
+Es gibt keinen Rückumzug nach der Datei. Entfernst du die Supabase-Werte,
+arbeitet tybo wieder mit der alten lokalen Kopie. Neue lokale Einträge mit
+neuen Kennungen werden bei einem späteren Wechsel zu Supabase nachgeholt.
+Änderungen an bereits übernommenen Einträgen werden nicht synchronisiert;
+in Supabase gelöschte Fakten oder gestrichene Ziele kommen nicht zurück.
 
 #### Supabase in der Cloud (Standard)
+
+**Im kostenlosen Tarif sichert Supabase die Datenbank nicht automatisch.**
+Tägliche Sicherungen gibt es ab Pro; Storage-Dateien sind auch darin nicht
+enthalten. Supabase empfiehlt für kostenlose Projekte eigene Exporte und
+eine Kopie außerhalb des Projekts ([Supabase: Sicherungen](https://supabase.com/docs/guides/platform/backups),
+[kostenloser Tarif](https://supabase.com/kb/faqs/platform/free-plan-backups), geprüft am 20.11.2026).
+`tybo datenbank sichern` übernimmt den Export samt Bildern. Einrichtung,
+Fristen und Grenzen stehen unter [Sicherung und Export](#sicherung-und-export).
 
 1. Auf [supabase.com](https://supabase.com) ein kostenloses Konto anlegen.
    Eine Organisation im kostenlosen Tarif (Free) entsteht dabei mit.
@@ -485,12 +694,23 @@ Meldungen des Ablaufs:
 | „Supabase lehnt das Zugangstoken ab. …“ | Token abgelaufen, gelöscht oder falsch kopiert: ein neues erzeugen. |
 | „Supabase legt kein weiteres Projekt an: Kostenlos gibt es zwei aktive Projekte pro Konto. …“ | Im Dashboard ein Projekt pausieren oder löschen, oder „Zugangsdaten selbst eintragen“ wählen und ein vorhandenes nutzen. |
 | „Die Organisation ist nicht im kostenlosen Tarif; …“ | Eine kostenlose Organisation wählen. |
-| „Das Projekt bei Supabase ist pausiert. …“ | Im Dashboard „Restore project“, dann erneut. |
+| „Das Projekt bei Supabase ist pausiert …“ | Im Dashboard „Restore project“ bzw. „Resume project“ wählen, warten, bis das Projekt bereit ist, dann erneut. |
+| „Das Projekt antwortet nicht … Ist es pausiert?“ | Eine Pause ist möglich, aber nicht sicher. Siehe [Verbindung zu Supabase scheitert](troubleshooting.md#verbindung-zu-supabase-scheitert). |
 | „Supabase meldet, dass das Projekt nicht starten konnte. …“ | Im Dashboard nachsehen, das Projekt dort löschen oder neu starten, dann erneut. |
 | „Das Projekt ist angelegt, aber noch nicht bereit. …“ | Ein paar Minuten warten, dann `tybo setup datenbank` erneut. |
 | „Supabase bremst gerade (zu viele Anfragen in kurzer Zeit). …“ | Eine Minute warten, dann erneut. Der Assistent wartet vorher selbst, wie lange Supabase es verlangt. |
 | „Der Bilder-Ordner aus SUPABASE_ASSETS_BUCKET ist bei Supabase öffentlich. …“ | Im Dashboard unter Storage auf privat stellen oder einen anderen Namen eintragen. |
 | „… Die Schreibprobe ist aber fehlgeschlagen: Supabase verweigert dem Schlüssel das Recht, … (permission denied …)“ | Siehe [Rechte der Tabellen](#rechte-der-tabellen). |
+
+Auch wenn die Einrichtung schon abgeschlossen ist, kann die Verbindung
+später ausfallen. `tybo pruefen` zeigt dann unter „Einrichtung / Datenbank“
+eine Warnung mit Verweis auf „Datenbank / Verbindung“. Die Ursachen und
+Abhilfen stehen in der Störungshilfe unter
+[Verbindung zu Supabase scheitert](troubleshooting.md#verbindung-zu-supabase-scheitert).
+Supabase nennt den Knopf in der aktuellen
+[Anleitung zum Fortsetzen](https://supabase.com/docs/guides/platform/free-project-pausing#restoring-a-paused-project)
+„Resume project“; „Restore project“ ist die bisherige Bezeichnung in dieser
+Anleitung. tybo setzt ein pausiertes Projekt nicht selbst fort.
 
 #### Supabase auf diesem Rechner
 
@@ -624,9 +844,10 @@ nennt er nur den Weg, unter Linux fragt er systemd.
 
 #### Supabase lokal im Alltag
 
-Für jeden Tag gibt es den Befehl `tybo datenbank`. Er tut nur etwas, wenn
-`SUPABASE_URL` in der `.env` genau auf `http://127.0.0.1:54421` zeigt; bei
-Supabase in der Cloud sagt er das und ändert nichts.
+Für jeden Tag gibt es den Befehl `tybo datenbank`. `start`, `stop` und
+`status` wirken nur auf das von tybo eingerichtete Supabase auf diesem Rechner
+(`SUPABASE_URL=http://127.0.0.1:54421`). `sichern` funktioniert auch für die
+Cloud und einen eigenen Server, dort über die REST-Schnittstelle.
 
 | Befehl | Was er tut |
 |---|---|
@@ -634,8 +855,10 @@ Supabase in der Cloud sagt er das und ändert nichts.
 | `tybo datenbank start --studio` | Dasselbe mit Studio, um die Daten im Browser anzusehen: `http://127.0.0.1:54423`, ohne Anmeldung, nur auf diesem Rechner. Läuft Supabase schon ohne Studio, hält er es kurz an und startet es mit Studio neu (die Daten bleiben). Studio wieder aus: `tybo datenbank stop`, dann `tybo datenbank start`. |
 | `tybo datenbank stop` | Hält Supabase an. Die Daten bleiben. |
 | `tybo datenbank status` | Läuft es, Adresse, Platz der Docker-Volumes. Zeigt keine Schlüssel. |
-| `tybo datenbank sichern` | Sicherung nach `data/backups/supabase-<JJJJMMTT-HHMM>/`. |
+| `tybo datenbank sichern` | Sicherung ins eingestellte Ziel, standardmäßig `data/backups/supabase-<JJJJMMTT-HHMM>/`. |
 | `tybo datenbank sichern --ziel <Ordner>` | Sicherung nach `<Ordner>/supabase-<JJJJMMTT-HHMM>/`. |
+| `tybo datenbank sichern --fortsetzen <Sicherungsordner>` | Unvollständigen REST-Export fortsetzen; lokale Dumps werden neu begonnen. |
+| `tybo dienste datenbank-sicherung` | Freiwillige wöchentliche Sicherung einrichten, samstags 04:15. |
 
 **Nach einem Neustart des Rechners.** Zwei Dinge müssen von selbst starten:
 
@@ -670,7 +893,8 @@ es vollständig neu (im Versuch 23 Sekunden, die Daten bleiben).
 `tybo datenbank status` zeigt „Edge Runtime fehlt“, wenn das noch aussteht.
 
 **Sichern.** `tybo datenbank sichern` legt einen neuen Ordner an (Rechte
-0700, nur für dich lesbar) mit vier Teilen und einem Inhaltsverzeichnis
+0700, nur für dich lesbar) mit den bisherigen vier Datenbankteilen,
+ausgewählten lokalen Dateien und einem Inhaltsverzeichnis
 `sicherung.txt`:
 
 | Datei | Inhalt |
@@ -679,13 +903,17 @@ es vollständig neu (im Versuch 23 Sekunden, die Daten bleiben).
 | `daten.sql` | Inhalte der Tabellen von tybo (Schema `public`): Gespräche, Gedächtnis, Ziele, Einträge zu Bildern |
 | `storage.sql` | Einträge des Bilder-Ordners in Supabase (`storage.buckets`, `storage.objects`) |
 | `bilder.tar.gz` | die Bilddateien selbst, aus dem Docker-Volume `supabase_storage_tybo` |
+| `lokal/` | Gefilterte Dateien aus `config/` und der Positivliste für `data/`, wie unter [Sicherung und Export](#sicherung-und-export) beschrieben |
+| `herkunft.json` | Zuordnung für das vorsichtige Aufräumen nach Frist, ohne Zugangsdaten |
 
 Nicht dabei sind die übrigen Supabase-Schemas wie `auth` (Benutzerkonten von
 Supabase, tybo nutzt sie nicht). Eine vorhandene Sicherung wird nie
 überschrieben; zwei Sicherungen in derselben Minute bekommen
 `supabase-<Zeit>-2`. Scheitert ein Teil oder brichst du mit Strg+C ab, löscht
 der Befehl die unvollständige Sicherung und meldet es. Nur ein Ordner mit
-`sicherung.txt` ist vollständig.
+`sicherung.txt` ist vollständig. Die `.env` fehlt und muss getrennt gesichert
+werden. Dieselben Ziel- und Aufbewahrungseinstellungen wie beim REST-Export
+gelten auch hier; lokale Dumps behalten ihre Vektoren.
 
 Die Sicherung läuft bei laufendem Bot. Die Reihenfolge ist fest: erst die
 Tabellen von tybo, dann die Einträge der Bilder, zuletzt die Dateien. So
@@ -777,10 +1005,200 @@ Colima). Studio nur bei Bedarf einschalten.
 - tybo hat sein Gedächtnis nur, solange dieser Rechner läuft und Docker und
   Supabase gestartet sind. Kommt eine Telegram-Nachricht, während Supabase
   steht (etwa in den ersten Minuten nach dem Anmelden), antwortet der Bot
-  ohne Gedächtnis und ohne Verlauf, und das Gespräch landet dann nicht im
-  Verlauf (tybo holt das nicht nach).
-- Keine zeitgesteuerte Sicherung: `tybo datenbank sichern` rufst du selbst
-  auf.
+  ohne verfügbares Gedächtnis und ohne Datenbankverlauf. Nachrichten und
+  Meldungen merkt er lokal vor und trägt sie mit ihrem ursprünglichen
+  Zeitpunkt nach, sobald Supabase wieder erreichbar ist. Neue Fakten,
+  Ziele und Erinnerungen werden währenddessen nicht nachgetragen; ein
+  gescheiterter Merk-Tag wird im Gespräch gemeldet. Die Warteschlange ist
+  begrenzt. Grenzen, Fristen und Meldungen stehen unter
+  [Datenbank vorübergehend nicht erreichbar](troubleshooting.md#datenbank-vorübergehend-nicht-erreichbar).
+- Eine zeitgesteuerte Sicherung läuft erst nach `tybo dienste datenbank-sicherung`.
+  Sie braucht auch lokal laufendes Docker und Supabase. [Mehr](#sicherung-und-export).
+
+#### Sicherung und Export
+
+`tybo datenbank sichern` sichert Supabase in der Cloud oder auf einem eigenen
+Server über HTTP, mit `SUPABASE_URL` und `SUPABASE_SERVICE_ROLE_KEY` aus der
+vorhandenen Einrichtung. Es braucht weder Docker noch ein neues Zugangstoken.
+Beim von tybo eingerichteten lokalen Supabase bleibt es beim SQL-Dump und
+Storage-Archiv aus dem Abschnitt oben. `start`, `stop` und `status` bleiben
+auf dieses lokale Supabase beschränkt.
+
+```bash
+tybo datenbank sichern
+tybo datenbank sichern --ziel ~/Documents/tybo-sicherungen
+tybo datenbank sichern --fortsetzen ~/Documents/tybo-sicherungen/supabase-20261120-0800
+```
+
+Jeder neue Lauf bekommt einen eigenen Ordner `supabase-<JJJJMMTT-HHMM>`;
+bei gleichem Zeitpunkt wird `-2`, `-3` usw. angehängt. Die Ordner haben Rechte
+0700, die Dateien 0600. **Nur `sicherung.txt` kennzeichnet einen vollständig
+abgeschlossenen Lauf.** Darin stehen Zeilenzahlen, enthaltene lokale Dateien,
+Auslassungen und fehlende Bilder. Vollständig heißt, dass der beschriebene
+Umfang abgearbeitet ist, einschließlich der ausdrücklich genannten Lücken.
+Die Daten bleiben vertraulich; die Sicherung ist nicht verschlüsselt.
+**Die `.env` wird nie mitgenommen und muss getrennt gesichert werden.**
+
+Beim REST-Export liegt unter `tabellen/` je Tabelle eine `.jsonl`-Datei mit
+einem JSON-Objekt je Zeile. Enthalten sind `messages`, `message_chunks`,
+`memory`, `logs`, `call_transcripts`, `async_tasks`, `node_heartbeat`, `assets`,
+`knowledge`, `embedding_settings`, `embedding_reindex`,
+`embedding_reindex_progress`, `embedding_reindex_queue` und `scheduled_tasks`.
+Damit dient derselbe Ordner auch als lesbarer Datenexport; es gibt kein
+gesondertes Auskunftsformat. Auth-Benutzer, fremde Tabellen, Edge Functions
+und Supabase-Projekteinstellungen gehören nicht dazu. Das Schema kommt beim
+Zurückspielen aus `db/schema.sql` und `db/migrations/` dieser tybo-Fassung.
+
+Die Spalte `embedding` fehlt in den fünf Vektortabellen bewusst. Die Texte,
+Beschreibungen und die Modellkennung bleiben. Vektoren lassen sich mit
+`tybo suche neu-berechnen` erneut erzeugen; sie würden bei jedem Wochenlauf
+viel Übertragungsvolumen verbrauchen. Auch ohne Vektoren zählen Export und
+Bilder zum ausgehenden Datenverkehr von Supabase. Lokale Dumps enthalten
+weiterhin die Vektoren.
+
+Der Export liest nach Primärschlüsseln bis zur anfangs ermittelten Obergrenze
+je Tabelle. Jede anfangs vorhandene und bis zum Lesen erhaltene Zeile kommt
+genau einmal vor. Währenddessen neu angelegte Zeilen können enthalten sein
+oder fehlen, auch bei UUID-Schlüsseln. **REST liefert keinen gemeinsamen
+Schnappschuss aller Tabellen:** gelöschte, noch nicht gelesene Zeilen fehlen,
+Änderungen während des Lesens können einen gemischten Stand ergeben. Für
+einen ruhigen Stand Bot und schreibende Routinen während der Sicherung
+anhalten. Eine Sicherung ersetzt keine Prüfung vor dem Zurückspielen.
+
+Ein abgebrochener REST-Export bleibt ohne `sicherung.txt` liegen.
+`fortschritt.json` enthält je Tabelle den bestätigten Stand. `--fortsetzen`
+liest dort weiter, schneidet nicht bestätigte Bytes der letzten Seite ab und
+exportiert sie erneut. Es akzeptiert nur einen unvollständigen REST-Export
+derselben Installation, Datenbank und Exportfassung. Bilder und lokale
+Dateien werden dabei neu gelesen. Die wöchentliche Routine beginnt immer
+einen neuen Lauf, damit sie bei Fehlern keinen alten Stand als frisch meldet.
+Lokale Dumps werden nach einem Fehler wie bisher gelöscht und neu begonnen.
+
+**Bilder.** Erst nach den Tabellen werden die in `assets.storage_path`
+genannten Dateien aus dem privaten Bucket geladen (`SUPABASE_ASSETS_BUCKET`,
+sonst `tybo-assets`). Unter `bilder/` bleibt ihre Pfadstruktur erhalten.
+Signierte Links werden weder gespeichert noch ausgegeben. Ein inzwischen
+gelöschtes Bild mit HTTP 404 steht als fehlend im Inhaltsverzeichnis; andere
+Downloadfehler lassen den Lauf scheitern. Dateien ohne Eintrag in `assets`
+werden beim REST-Export nicht gesucht.
+
+**Lokale Dateien.** Beide Sicherungswege legen unter `lokal/` diese Auswahl ab:
+
+- Sichtbare UTF-8-Textdateien unter `config/`, einschließlich Unterordnern.
+- Aus `data/` genau `sessions.json`, `session-handover.json`, `threads.json`,
+  `goals.json`, `choices.json`, `pending-reviews.json`, `topic-names.json`,
+  `engine-usage.json` und `engine-switch.json`.
+- Aus `data/web/` genau `conversations.json` und Gesprächsdateien
+  `<uuid>.jsonl`. Eine angefangene letzte JSON-Zeile entfällt mit Hinweis.
+
+Je Datei höchstens 10 MiB, insgesamt höchstens 100 MiB für lokale Dateien.
+Zu große, ungültige JSON-Dateien oder während des Lesens veränderte Dateien
+werden mit Grund ausgelassen. Ebenso entfällt **die ganze Datei**, wenn ihr
+Inhalt oder Name ein Geheimnis aus der `.env` enthält: Nichtleere Werte mit
+Geheimnisnamen (`*_TOKEN`, `*_KEY`, `*_SECRET`, `*_PASS`, Namen mit `PASSWORD`
+sowie `SUPABASE_*` und `TELEGRAM_*`, ohne Beachtung der Großschreibung) zählen
+immer, auch aus der übergebenen Umgebung. Andere `.env`-Werte zählen ab
+16 Zeichen. `USER_NAME`, `USER_TIMEZONE` und `BOT_NAME` sind unabhängig von
+ihrer Länge Profilangaben und bleiben erhalten. Wahrheitswerte und kurze
+Zahlen wie `true`, `off`, `3100`, `3` oder `5` zählen nur bei einem
+Geheimnisnamen. Frühere Werte doppelter Zeilen und JSON-maskierte
+Schreibweisen der Geheimnisse werden ebenfalls erkannt. Dieselbe Regel
+maskiert Geheimnisse in Terminal-Ausgabe, Routine-Meldung und `sicherung.txt`,
+einschließlich betroffener Dateinamen. Profil, normale JSON-Dateien, Pfade
+und Zeilenzahlen bleiben so erhalten.
+Tabelleninhalte werden nicht mit diesem Filter verändert.
+
+Nie kopiert werden `.env`, versteckte Dateien (auch Google-Anmeldedaten),
+Verknüpfungen, Sperren, SQLite-Dateien, `data/backups/`, `data/cli-token`,
+`data/web-sessions.json`, `data/launchd-backup/`, Outbox, Jobs und Uploads.
+Lokale SQLite-Speicher und die Sitzungen der Motoren außerhalb des Projekts
+brauchen bei Bedarf eine eigene konsistente Sicherung; laufend beschriebene
+SQLite-Dateien nicht einfach kopieren. Der Befehl ist keine vollständige
+Sicherung des Rechners und funktioniert nur mit eingerichtetem Supabase.
+
+**Ziel und Aufbewahrung.** In `config/sicherung.json`, nach der Vorlage
+`config/sicherung.example.json`:
+
+```json
+{
+  "ziel": "~/Documents/tybo-sicherungen",
+  "behaltenTage": 14,
+  "unvollstaendigTage": 7
+}
+```
+
+Ohne Datei gilt `data/backups` als Ziel, mit denselben Fristen. Relative
+Konfigurationspfade gelten ab dem tybo-Installationsordner, relatives
+`--ziel` ab dem aktuellen Terminalordner. `--ziel` überschreibt den Ort nur
+für diesen Lauf. Ein Ziel innerhalb von `config/` wird wegen möglicher
+Rekursion abgelehnt. Ungültige Einstellungen stoppen den Lauf ohne Export
+oder Aufräumen.
+
+Nach einem erfolgreichen Lauf werden eigene vollständige Sicherungen älter
+als 14 Tage und eigene unvollständige älter als 7 Tage entfernt. Fristen
+sind ganze Tage von 1 bis 3650. Der aktuelle und der jüngste vollständige
+Stand bleiben immer. Erkannt werden nur reguläre `supabase-<Datum>`-Ordner
+mit passender `herkunft.json`; fremde Dateien, `env-*`, `agents-*`, Links und
+ältere Dumps ohne diese Herkunft bleiben. Bei fehlgeschlagenem Export wird
+nichts aufgeräumt. Ohne erfolgreichen Lauf gibt es daher keine garantierte
+Löschfrist. Die Regel gilt auch für einen manuell gestarteten Lauf und ist
+unabhängig von der Verlauf-Frist in der WebUI.
+
+Ein Ziel außerhalb von `data/`, möglichst auf einem getrennten Datenträger
+oder in einem weiteren Sicherungsprogramm, ist sinnvoll: Bilder können
+schnell die Warnschwelle von 2 GiB der Nachtcheck-Zeile „Datenablagen“ erreichen.
+Eine Sicherung auf derselben defekten Platte hilft nicht.
+
+**Wöchentlich.** `tybo dienste datenbank-sicherung` richtet samstags 04:15 ein.
+Die normale Diensteinrichtung nimmt diese Routine nicht mit. Der Dienst
+nutzt dieselben Einstellungen ohne `--ziel`. Er meldet Erfolg über die Outbox
+in WebUI und Telegram, Fehler über den Routinen-Wrapper.
+[Bedienung und Zeitzonen](routinen.md#datenbank-sicherung).
+
+**REST-Export von Hand zurückspielen.** Das braucht Datenbankkenntnisse und
+ist kein automatischer Wiederherstellungsweg. Eine JSONL-Datei ist weder ein
+SQL-Dump noch direkt als SQL im Dashboard ausführbar. Dafür vorgehen:
+
+1. Den vollständigen Ordner aufbewahren, `sicherung.txt` auf fehlende Bilder
+   und ausgelassene lokale Dateien prüfen. Ein leeres Ersatzprojekt mit
+   derselben tybo-Fassung vorbereiten und Schema samt Migrationen in der
+   [dokumentierten Reihenfolge](#sql-dateien-in-reihenfolge) einspielen.
+   Der Bot und schreibende Routinen bleiben bis zum Abschluss angehalten.
+2. JSONL je Tabelle in JSON-Objekte einlesen, die Spalten gegen das neue
+   Schema prüfen und mit erhaltenen IDs importieren, beispielsweise als
+   JSON-Array über PostgreSQL `jsonb_populate_recordset`. Unbekannte Spalten
+   oder Typfehler klären, keine Fehler still übergehen. Zuerst `messages`,
+   danach `message_chunks` wegen `message_id`; bei `knowledge` zuerst die
+   Zeilen mit `superseded_by = NULL`, danach diese Verweise anhand des Exports
+   nachtragen. Die übrigen fachlichen Tabellen können unabhängig folgen.
+3. Nach dem Import die Sequenzen der Tabellen mit numerischer ID auf deren
+   größte ID setzen (`messages`, `message_chunks`, `memory`, `logs`,
+   `call_transcripts`), etwa `setval(pg_get_serial_sequence('public.messages',
+   'id'), (select max(id) from public.messages), true)` für eine nicht leere
+   Tabelle. Sonst kann die nächste neue Nachricht an einem doppelten Schlüssel
+   scheitern. Bei leeren Tabellen den frisch angelegten Zähler belassen.
+4. Laufzeitdaten bewusst behandeln: `embedding_reindex`,
+   `embedding_reindex_progress` und `embedding_reindex_queue` sind alte
+   Rechenzustände, keine erneut zu startenden Aufträge. Nicht ungeprüft
+   zurückspielen; auch `embedding_settings` über die aktuelle Sucheinrichtung
+   herstellen. Bei `scheduled_tasks` laufende Sperren und überfällige
+   Erinnerungen prüfen, bevor der Bot wieder sendet. Alte `async_tasks` und
+   `node_heartbeat` sind ebenfalls kein Nachweis laufender Prozesse.
+5. Einen privaten Storage-Bucket anlegen. Die vorhandenen Dateien aus
+   `bilder/` unter genau ihren bisherigen Pfaden hochladen. Fehlende Bilder
+   lassen sich aus dem Export nicht erzeugen; alte `public_url`-Links sind
+   keine gültigen neuen Downloadlinks. Neue Zugangsdaten für das Ersatzprojekt
+   in der getrennt wiederhergestellten `.env` eintragen, nie alte Schlüssel
+   oder signierte Links als Datenbankinhalt verwenden.
+6. Gewünschte Dateien aus `lokal/config/` und `lokal/data/` bei angehaltenem
+   Bot einzeln an ihre bisherigen Orte kopieren. Alte aktive Ziele,
+   Freigaben und Sessions vor einer Fortsetzung prüfen. Ausgelassene Dateien
+   aus einer anderen Sicherung ergänzen; Anmeldungen neu einrichten.
+7. Mit `tybo setup suche` den Suchanbieter einrichten und
+   `tybo suche neu-berechnen` ausführen. Danach `tybo suche status` und
+   `tybo suche abschnitte` prüfen; lange Nachrichten brauchen neu berechnete
+   Abschnittsvektoren. Erst nach Prüfung von Zeilenzahlen, Fakten, einem
+   alten Gespräch und einem Bild den normalen Betrieb wieder aufnehmen.
 
 #### Rechte der Tabellen
 
@@ -803,8 +1221,8 @@ Meldet der Verbindungstest „Supabase verweigert dem Schlüssel das Recht, …
 - **Zugangsdaten selbst eintragen oder eigener Server:** im Dashboard **SQL
   Editor**, neue Abfrage, den Inhalt von `db/migrations/20261021_base_grants.sql`
   einfügen und ausführen. Sie ändert nur Rechte, keine Zeilen, und lässt sich
-  beliebig oft ausführen. Nicht `db/schema.sql` dafür neu einspielen: das setzt
-  Policies und Suchfunktionen auf die Grundfassung zurück.
+  beliebig oft ausführen. Nicht `db/schema.sql` allein dafür neu einspielen:
+  das setzt Policies und Suchfunktionen auf die Grundfassung zurück.
 
 Bleibt die Meldung danach, ist der eingetragene Schlüssel nicht der Secret
 key (`sb_secret_…`) bzw. `service_role`.
@@ -842,8 +1260,28 @@ schreiben, steht der Hinweis nur im Log (`logs/`) und in `tybo pruefen`.
 Wer eine neue Migration anlegt, trägt sie in `SCHEMA_FILES`
 (`src/setup/supabase-schema.ts`) und ihr Merkmal in `SCHEMA_MARKERS`
 (`src/lib/schema-probe.ts`) ein; `tests/schema-probe.test.ts` scheitert sonst.
+Auch die [SQL-Liste](#sql-dateien-in-reihenfolge) muss ergänzt werden;
+`tests/setup-doc.test.ts` prüft sie samt Reihenfolge und Links gegen
+`SCHEMA_FILES`.
 
 #### Zugangsdaten selbst eintragen
+
+Der Verbindungstest liest zuerst `messages` und führt danach die
+[Schemaprobe](#schemaprobe) aus. Fehlen sicher Dateien, scheitert der Test
+vor jedem Schreiben. Die Meldung nennt die Anzahl, die erste fehlende Datei
+und den Weg über den SQL-Editor. Dieser Einrichtungsweg spielt selbst kein
+SQL ein. „Nicht vollständig prüfbar“ ist nur ein Hinweis, etwa bei fehlenden
+Rechten auf eine Funktion; später noch einmal prüfen, statt eine Migration
+auf Verdacht als fehlend anzunehmen.
+
+Danach schreibt und löscht der Test eine Testzeile in `memory` und zusätzlich
+eine Nachricht mit Gesprächsschlüssel (`session_key`) in `messages`. Sie
+gehört zu einem eigenen Testchat und ist von Gesprächskontext und Suche
+ausgeschlossen. Die Nachricht und ihr möglicher Eintrag in der
+Suchwarteschlange werden gezielt entfernt. Nur ein bestätigtes Löschen gilt
+als Erfolg; sonst nennt die Meldung die liegengebliebene Testzeile zum
+Aufräumen im Tabelleneditor. Die reine Statusanzeige und `tybo pruefen`
+schreiben keine Testzeilen.
 
 Bei **Supabase, Zugangsdaten selbst eintragen** fragt er:
 
@@ -861,16 +1299,17 @@ Bei **Supabase, Zugangsdaten selbst eintragen** fragt er:
 
 #### Supabase vorbereiten
 
-Nur für „Zugangsdaten selbst eintragen“; in der Cloud erledigt der Assistent
-das selbst.
+Nur für „Zugangsdaten selbst eintragen“. Bei den Wegen „Cloud“ und „auf
+diesem Rechner“ erledigt der Assistent das selbst.
 
 1. Auf [supabase.com](https://supabase.com) ein kostenloses Konto und ein
    neues Projekt anlegen.
-2. Im Dashboard **SQL Editor**, neue Abfrage, den Inhalt von `db/schema.sql`
-   aus dem Projektordner einfügen und ausführen. Das legt unter anderem die
-   Tabelle `messages` an, die der Verbindungstest liest, und vergibt die
-   nötigen Rechte ([Rechte der Tabellen](#rechte-der-tabellen)). Die Datei ist
-   wiederholbar, vorhandene Tabellen bleiben.
+2. Im Dashboard **SQL Editor** öffnen. Für jede Datei aus der
+   [Liste unten](#sql-dateien-in-reihenfolge) eine neue Abfrage anlegen, den
+   ganzen Dateiinhalt einfügen und ausführen, genau in dieser Reihenfolge.
+   Erst nach erfolgreicher Ausführung mit der nächsten Datei fortfahren.
+   Das Grundschema allein reicht nicht: Erst die Migrationen ergänzen unter
+   anderem die Gesprächszuordnung, Wissen und Erinnerungen sowie deren Rechte.
 3. Unter **Project Settings, API** die Project URL kopieren. Dann unter
    **Project Settings, API Keys** den Secret key kopieren; er beginnt mit
    `sb_secret_`. Neue Projekte haben schon einen (Name `default`) und nur
@@ -883,15 +1322,82 @@ das selbst.
    anderer Name geht auch: Bucket privat anlegen und den Namen in `.env` als
    `SUPABASE_ASSETS_BUCKET` eintragen.
 
+##### SQL-Dateien in Reihenfolge
+
+Die Liste entspricht `SCHEMA_FILES` in `src/setup/supabase-schema.ts`; ein
+Test hält sie vollständig und in derselben Reihenfolge. Die einzelnen Dateien
+bleiben die einzige Quelle des SQL, es gibt keine zweite Gesamtkopie.
+
+1. [`db/schema.sql`](../db/schema.sql)
+2. [`db/migrations/2026-07-02-fable-topics-memory.sql`](../db/migrations/2026-07-02-fable-topics-memory.sql)
+3. [`db/migrations/20260909_security_knowledge.sql`](../db/migrations/20260909_security_knowledge.sql)
+4. [`db/migrations/20260927_embedding_provider.sql`](../db/migrations/20260927_embedding_provider.sql)
+5. [`db/migrations/20260928_embedding_reindex.sql`](../db/migrations/20260928_embedding_reindex.sql)
+6. [`db/migrations/20261015_message_chunks.sql`](../db/migrations/20261015_message_chunks.sql)
+7. [`db/migrations/20261017_knowledge_context.sql`](../db/migrations/20261017_knowledge_context.sql)
+8. [`db/migrations/20261017_scheduled_tasks.sql`](../db/migrations/20261017_scheduled_tasks.sql)
+9. [`db/migrations/20261018_scheduled_tasks_lease.sql`](../db/migrations/20261018_scheduled_tasks_lease.sql)
+10. [`db/migrations/20261021_base_grants.sql`](../db/migrations/20261021_base_grants.sql)
+11. [`db/migrations/20261031_memory_archive.sql`](../db/migrations/20261031_memory_archive.sql)
+12. [`db/migrations/20261031_memory_facts_search.sql`](../db/migrations/20261031_memory_facts_search.sql)
+13. [`db/migrations/20261119_message_identity.sql`](../db/migrations/20261119_message_identity.sql)
+14. [`db/migrations/20261122_fact_similarities.sql`](../db/migrations/20261122_fact_similarities.sql)
+15. [`db/migrations/20261125_message_search_scope.sql`](../db/migrations/20261125_message_search_scope.sql)
+
+Für eine neue Datenbank die ganze Liste ausführen. Für eine Reparatur ab der
+ersten fehlenden Datei alle späteren in dieser Reihenfolge ausführen, auch
+wenn sie bereits eingespielt wurden. Eine ältere Datei allein kann neuere
+Suchfunktionen oder Policies zurücksetzen. Insbesondere `db/schema.sql`
+allein nie erneut auf eine bestehende Datenbank anwenden. Die **ganze Folge
+in Reihenfolge** ist wiederholbar; vorhandene Tabellen und Inhalte bleiben
+erhalten. Scheitert eine Datei, dort anhalten, den Fehler beheben und ab
+dieser Datei samt allen späteren fortfahren.
+
+`20261119_message_identity.sql` verhindert doppelte Nachrichtenkennungen im
+selben Chat auch bei gleichzeitigen Schreibern. Bei bereits vorhandenen
+Dubletten behält die früheste Zeile ihre `msgId`; weitere behalten ihren
+Inhalt und bekommen die alte Kennung als `duplicate_msgId`. Zeilen ohne
+Kennung bleiben unverändert. Der Bot prüft auch vor dieser Migration vor
+jedem erneuten Schreibversuch, ob die Nachricht schon gespeichert ist.
+Die zusätzliche Absicherung gegen gleichzeitige Zugriffe verlangt den Index.
+Die aktualisierte Function wird über `tybo setup suche` eingespielt;
+der Bot funktioniert beim Nachtragen auch mit der bisherigen Function.
+
+`20261122_fact_similarities.sql` lässt die Datenbank rechnen, welche Fakten
+am besten zu einer Nachricht passen (Funktion `embedding_fact_similarities`).
+Das betrifft den Start einer Session, wenn nicht alle Fakten ins Budget des
+Prompts passen (`MEMORY_CONTEXT_CHARS`). Ohne die Migration holt der Bot dafür
+wie zuvor die Vektoren aller Fakten ab, rund 19 KB je Fakt, und rechnet
+selbst; im Log steht dann einmal je Start eine Zeile mit dem Dateinamen. Mit
+ihr kommen je Fakt nur Kennung und Ähnlichkeit zurück. Das zählt vor allem im
+Free Plan von Supabase, der die ausgelieferte Datenmenge (Egress) begrenzt.
+Die Datenbank rechnet mit vier Byte je Zahl, der Bot mit acht: Liegen zwei
+Fakten in der Ähnlichkeit erst ab der siebten Stelle auseinander, kann an der
+Grenze des Budgets der andere in den Prompt kommen.
+
+**Bilder-Ordner vorher prüfen:** `20260909_security_knowledge.sql` stellt
+einen vorhandenen öffentlichen Ordner `tybo-assets` privat. Im SQL-Editor
+geschieht das ohne Rückfrage, öffentliche Bildlinks funktionieren danach
+nicht mehr. Im Dashboard unter **Storage** vorher prüfen, ob dieser Ordner
+öffentlich ist und seine Links noch gebraucht werden. Der automatische
+lokale Ablauf bricht in diesem Fall mit einem Hinweis ab.
+
+Zum Schluss in einer neuen Abfrage ausführen, damit die Schnittstelle von
+Supabase die neuen Tabellen und Funktionen kennt:
+
+```sql
+notify pgrst, 'reload schema';
+```
+
 #### Umzug von Convex
 
 Frühere Versionen konnten statt Supabase auch Convex nutzen. Das gibt es
 nicht mehr: tybo liest `CONVEX_URL` nicht, und der Assistent bietet Convex
 nicht mehr an. Steht `CONVEX_URL` noch in der `.env`, schreibt der Bot beim
 Start einen Hinweis ins Log. Bis Supabase eingerichtet ist, speichert tybo
-nur Fakten und Ziele, lokal in `memory.json`; den Verlauf aus Telegram
-speichert es ohne Supabase nicht. Die Gespräche der WebUI liegen davon
-unabhängig unter `data/web/`.
+Fakten und Ziele lokal in `memory.json.sqlite` sowie Erinnerungen in
+`data/reminders.json.sqlite`; den Verlauf aus Telegram speichert es ohne
+Supabase nicht. Die Gespräche der WebUI liegen davon unabhängig unter `data/web/`.
 
 1. **Altbestand sichern**, am besten noch vor dem Update: im
    Convex-Dashboard unter Backups einen Export anlegen und herunterladen,
@@ -902,11 +1408,14 @@ unabhängig unter `data/web/`.
    Die alten Convex-Zeilen in der `.env` stören dabei nicht; der Assistent
    fasst sie nicht an.
 3. **Daten übernehmen, mit Grenzen:** Ein Umzugswerkzeug von Convex nach
-   Supabase gibt es nicht; in Supabase beginnen Verlauf, Fakten, Ziele und
-   Bilder neu. Das frühere `scripts/migrate-to-convex.ts` arbeitete in die
-   Gegenrichtung (Supabase nach Convex) und ist entfernt. Wichtige Fakten
-   und Ziele trägst du im Chat neu ein („Merk dir, dass …“), die Sicherung
-   bleibt zum Nachschlagen. `tybo erinnerungen importieren` liest nur eine
+   Supabase gibt es nicht. Daten, die ausschließlich in Convex liegen,
+   bleiben dort oder im Export. Wichtige Fakten und Ziele daraus trägst du
+   im Chat neu ein („Merk dir, dass …“), die Sicherung bleibt zum Nachschlagen.
+   Die zwischenzeitlich lokal gespeicherten Fakten, offenen Ziele und
+   wartenden Erinnerungen übernimmt tybo dagegen beim ersten Start mit
+   Supabase automatisch, wie [oben beschrieben](#von-der-lokalen-ablage-zu-supabase).
+   Das frühere `scripts/migrate-to-convex.ts` arbeitete in die Gegenrichtung
+   (Supabase nach Convex) und ist entfernt. `tybo erinnerungen importieren` liest nur eine
    alte `config/reminders.json`, keine Convex-Daten; offene Erinnerungen
    aus Convex legst du neu an ([Erinnerungen](erinnerungen.md)).
 4. **Aufräumen:** `CONVEX_URL`, `CONVEX_AUTH_TOKEN` und, falls vorhanden,
@@ -944,6 +1453,53 @@ Stichwörter allein reichen oft nicht. Die Abschnitte entstehen beim Speichern i
 `store-telegram-message`; was dabei nicht klappt, rechnet der Bot beim Start
 und alle zehn Minuten nach. Für ältere lange Nachrichten einmal
 `tybo suche abschnitte` ausführen, `tybo suche status` zeigt den Stand.
+
+#### Frühere Nachrichten in eigenen Chats
+
+`MEMORY_SEARCH_SCOPE` in der `.env` steuert die Suche nach früheren Nachrichten
+für den Prompt. `chat` und ohne Wert bedeutet wie bisher: alle Topics des
+aktuellen Chats. `own` sucht im Direktchat, in den Gruppen aus
+`config/topics.json` und in den gespeicherten Web-Gesprächen. Die Liste wird
+je Suche neu gelesen; neue Web-Gespräche und geänderte Gruppen gelten ohne
+Neustart. Eine Änderung des Schalters in der `.env` gilt nach dem nächsten
+regulären Bot-Neustart. Leerraum und Groß-/Kleinschreibung werden ignoriert.
+Ungültige Werte zählen als `chat`, mit einer Warnung je Prozess, ohne den Wert
+im Log. Es gibt dafür keinen Schalter in der WebUI.
+
+Bewusst Standard aus: In der Messung passten rund 60 % der zusätzlichen
+Treffer aus anderen Chats nicht zur Frage (44 von 71, rund 62 %). Eine höhere
+Schwelle oder eine Obergrenze für andere Chats trennte nicht zuverlässig.
+Schon ein einziger Bedeutungstreffer aus einem anderen Chat verhindert den
+Stichwort-Rückfall. In einer Gruppe mit anderen Mitgliedern kann eine Antwort
+mit `own` Inhalte aus dem Direktchat aufgreifen. Nur einschalten, wenn diese
+Grenzen gewollt sind.
+
+Schwellen 0,5 für Nachrichten und 0,35 für Abschnitte sowie höchstens fünf
+Treffer bleiben. Der jüngste Verlauf bleibt im aktuellen Gespräch; Fakten,
+Wissen und gezieltes Nachschlagen ändern ihren Umfang nicht. WhatsApp und
+Gruppen außerhalb von `topics.json` suchen nur bei sich und gehören nie zur
+eigenen Menge. Gäste und Sprachagenten werden nicht hinzugefügt;
+`voice_call`-Zeilen innerhalb eigener Chats bleiben wie bisher suchbar.
+Der gemeinsame Chat-Kern liest die Einstellung auch für das WhatsApp-Gateway.
+
+Treffer aus anderen Chats oder Topics nennt der Prompt nur mit `own` mit
+Herkunft: Direktchat, Web-Gespräch, Gruppen-Topic oder General. Topic-Namen
+kommen aus dem vorhandenen Namensspeicher; ohne Namen steht die Nummer. Bei
+mehreren Gruppen steht vorsichtig immer die Nummer, weil die Namen nur nach
+Topic-Nummer gespeichert sind. Web-Gespräche erhalten eine neutrale Herkunft
+statt eines Titels.
+
+Voraussetzungen: Migration `20261125_message_search_scope.sql` über
+`tybo setup datenbank` und die aktuelle Function `search-memory` über
+`tybo setup suche`. Fehlt eine davon, geht die Suche im Einzelchat weiter,
+mit einer Log-Zeile je Prozess bei der ersten betroffenen Suche. Auch der
+direkte Stichwort-Rückfall verträgt die alte Datenbank. Leere Listen geben
+nie alle Chats frei; ungültige Listen oder mehr als 500 Chats führen zum
+Einzelchat-Rückfall. Es werden weiter nur Treffer übertragen, keine Vektoren.
+Die exakte Suche muss aber mehr eigene Vektoren vergleichen und kann dadurch
+länger dauern.
+
+#### Anbieter der semantischen Suche
 
 - **Anbieter der Embeddings:** wer die Embeddings rechnet. Zur Wahl:
   - OpenAI (Standard): text-embedding-3-small, kostet Cent-Beträge (0,02 US-Dollar pro Million Tokens), braucht einen OpenAI-Schlüssel
@@ -1071,7 +1627,7 @@ anzufassen. Sonst richtet er alles wie sonst ein und startet
 Einrichtung, gibt er den Lauf wieder frei. Neu berechnet werden Verlauf (`messages`),
 Erinnerungen (`memory`, nur Fakten), Wissen (`knowledge`) und Bilder
 (`assets`), auch Einträge, die bisher kein Embedding hatten. Anzeige-Meldungen
-(Pipeline, Briefing, Dateien) bekommen keins. Die Abschnitte langer
+(Hintergrund-Jobs, Briefing, Dateien) bekommen keins. Die Abschnitte langer
 Nachrichten rechnet sie direkt nach dem Umschalten neu; bis dahin übergeht
 die Suche die alten Abschnitte, und was offen bleibt, rechnet der Bot nach.
 
@@ -1079,7 +1635,7 @@ Während der Umstellung:
 
 - sucht tybo nur nach Text. Die Datenbank prüft das selbst: jeder Eintrag
   trägt, womit sein Vektor entstand (Spalte `embedding_model`), und die Suche
-  (auch das Ranking der Fakten im Bot) nennt, womit der Suchvektor entstand.
+  (auch das Ranking der Fakten für den Prompt) nennt, womit der Suchvektor entstand.
   Während der Umstellung vergleicht die Datenbank gar nichts, danach nur
   gleiche Modelle. Das gilt auch für einen Prozess, der sich die alte
   Freigabe noch merkt, und für eine Anfrage, die vor dem Beginn losging.
@@ -1163,9 +1719,12 @@ entsteht `config/profile.md`. Gibt es die Datei schon, passt der Assistent nur
 
 ### 7. Modelle und Fallback (optional)
 
-Welcher Motor und welches Claude-Modell antworten und was einspringt, wenn
-der Motor nicht erreichbar ist. Leer lassen heißt jeweils: Standard aus dem
-Code.
+Welcher Motor und welches Claude-Modell antworten, was bei einem Ausfall
+einspringt und ob Gespräche fortlaufen. Leere Modellfelder behalten den
+vorhandenen Wert oder den Standard aus dem Code.
+
+Reihenfolge: Kimi K3, Claude-CLI, OpenRouter-Modell, Ollama. Die Ersatzmodelle
+springen ein, wenn der Hauptmotor und seine Ersatzmotoren ausfallen.
 
 - **Motor (optional):** wer die Antworten schreibt: Claude Code (Standard),
   Codex, OpenCode oder Anthropic API (Motor `api`, braucht
@@ -1176,16 +1735,48 @@ Code.
 - **Standard-Effort (optional):** wie gründlich Claude nachdenkt (low,
   medium, high, xhigh).
 - **OpenRouter-Schlüssel (optional):** Cloud-Fallback, Schlüssel von
-  [openrouter.ai/keys](https://openrouter.ai/keys).
-- **OpenRouter-Modell (optional):** etwa `anbieter/modell`.
+  [openrouter.ai/keys](https://openrouter.ai/keys). Der Hilfetext nennt Kimi K3
+  als erste Stufe, standardmäßig `moonshotai/kimi-k3` mit dem bevorzugten
+  Unteranbieter Fireworks. OpenRouter darf davon abweichen.
+- **Kimi K3 als erste Ersatzstufe nutzen?:** erscheint im Terminal und Browser,
+  sobald ein OpenRouter-Schlüssel eingetragen oder vorhanden ist. Vorschlag Ja,
+  sofern noch keine Wahl in der Einstellungsdatei oder `.env` steht. Nein
+  schaltet die erste Stufe ab. Sie wirkt nur mit Schlüssel und ohne „Nur offline“;
+  dann gehen Nachricht, Gedächtnis und Verlauf über OpenRouter an diese Stufe.
+  Später unter Einstellungen → Modelle → Fallback abschaltbar.
+- **OpenRouter-Modell (optional):** dritte Stufe, etwa `anbieter/modell`.
 - **Ollama-Modell (optional):** lokales Modell als letzter Rückfall, vorher
   mit `ollama pull <modell>` laden.
-- **Nur lokal zurückfallen:** Ja heißt: OpenRouter nie nutzen, nur Ollama.
+- **Nur lokal zurückfallen:** Ja überspringt Kimi K3, Claude-CLI und das
+  OpenRouter-Modell; nur Ollama bleibt.
+- **Fortlaufende Gespräche je Topic?:** Vorschlag Ja. Speichert
+  `SESSION_MODE=resume` in der `.env`; Nein speichert `SESSION_MODE=off`.
+  Gilt für Claude Code, Codex, OpenCode und API, auch im Direktchat und in
+  Web-Gesprächen. Folgenachrichten schicken nur einen schlanken Prompt,
+  `/new` beginnt eine neue Session. Die Änderung gilt nach einem Neustart
+  des Bots; der Schritt startet ihn nicht neu.
 
-Modell, Effort und Fallback-Modelle landen in `config/settings.json` (dieselbe
-Datei wie die Einstellungen der WebUI), nur der OpenRouter-Schlüssel in der
+Modell, Effort, Fallback-Modelle und `fallback.k3` landen in `config/settings.json` (dieselbe
+Datei wie die Einstellungen der WebUI), OpenRouter-Schlüssel und Session-Modus in der
 `.env`. Der Test prüft den OpenRouter-Schlüssel und ob Ollama läuft und das
 Modell geladen ist.
+
+Bei K3 geht die Einstellungsdatei vor `.env`, auch ein gespeichertes Ja.
+Ohne Dateiwert schaltet nur genau `FALLBACK_K3=false` ab, sonst ist die Stufe an.
+`FALLBACK_K3_MODEL` und `FALLBACK_K3_PROVIDER` ändern Modell bzw. bevorzugten
+Unteranbieter dieser Stufe; ohne Wert gelten `moonshotai/kimi-k3` und `Fireworks`.
+
+Bei einer frischen Einrichtung heißt „mit Vorschlagswerten“: bei
+„Jetzt einrichten? [J/n]“ dieses optionalen Schritts Enter drücken, die
+Session-Frage mit Enter übernehmen und „Speichern?“ bestätigen. Wer den
+Schritt überspringt, bleibt ohne Wert bei Session-Modus aus. Bestehende
+Installationen ohne Wert ändern sich durch Statusanzeige, Gesamtprüfung
+oder `tybo pruefen` nicht. Ein erneuter Durchlauf von `tybo setup modelle`
+ohne bisherigen Wert schlägt ebenfalls Ja vor und schaltet erst beim
+Speichern ein. Vorhandene Werte bleiben bei leerer Eingabe erhalten.
+Unbekannte Werte zählen als aus und erzeugen einmal je Bot-Prozess eine
+Warnung ohne den Wert im Log; leer und `off` warnen nicht. Leerraum am Rand
+und Groß-/Kleinschreibung werden ignoriert.
 
 Der Motor landet als `engine.default` in `config/settings.json` und gilt
 vor `TYBO_ENGINE` aus der `.env`. Ist ein anderer Motor als Claude Code
@@ -1352,7 +1943,7 @@ TTS, ohne sie spricht der Browser.
 - **Modellweg für den Telefonhörer:**
   - „Automatisch: der erste bereite Weg (API-Schlüssel, dann Claude-Abo, dann OpenRouter)“
   - „Claude Sonnet 5.5 über VOICE_ANTHROPIC_API_KEY: gleichmäßig, kostet pro Turn“
-  - „Claude Sonnet 5.5 über dein Claude-Abo (Claude Code): keine Zusatzkosten außer Guthaben, einzelne Antworten langsamer“
+  - „Claude Sonnet 5.5 über dein Claude-Abo (Claude Code): zählt gegen die Limits des Abos, einzelne Antworten langsamer“
   - „OpenRouter: kostet pro Turn, nur mit wenig Vordenken flüssig“
   - „Ollama auf diesem Rechner: kostenlos, aber zäh“
 
@@ -1369,8 +1960,11 @@ Sprechpause. Ohne Pocket spricht der Browser, der erste Ton ist dann nicht
 messbar. Scheitert eine Stufe, nennt das Ergebnis sie. Danach drei
 Testfragen ans Modell („Antwort beginnt nach 1,3 s (3 Proben: 1,1 bis
 1,6 s), flüssig“; bis 2 Sekunden flüssig, bis 4 Sekunden geht, darüber zäh).
-Die Probe mit dem API-Schlüssel oder OpenRouter kostet ein paar Cent, im Abo
-zählt sie gegen das Guthaben. Danach speichert er den Weg in
+Die Probe mit dem API-Schlüssel oder OpenRouter wird nach Verbrauch abgerechnet,
+mit Abo-Anmeldung zählt sie gegen die Limits des Abos.
+[Anthropic zur Abo-Anmeldung](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)
+und [API-Preise](https://platform.claude.com/docs/en/about-claude/pricing),
+geprüft 21.11.2026. Danach speichert er den Weg in
 `config/settings.json` (`speech.call.model`, bei Claude dazu
 `speech.call.claudeVia`); „Automatisch“ lässt einen leeren Wert leer, außer
 `SPEECH_CALL_MODEL` in der `.env` wählt einen festen Weg: dann speichert er
@@ -1392,6 +1986,35 @@ einzige Weg zu tybo und damit nicht mehr optional.
   (Handy im selben WLAN).
 - **Port (optional):** Standard 3100.
 
+„Heimnetz“ setzt `WEB_HOST=0.0.0.0` und bindet damit alle IPv4-Adressen des
+Rechners. Auf einem gemieteten Server kann das auch ein direkter Zugang aus
+dem Internet sein. Der Assistent prüft deshalb die Schnittstellenadressen.
+Findet er eine öffentliche Adresse, warnt er bei der Auswahl und fragt:
+
+> Dieser Rechner hat eine öffentliche Adresse. Mit „Heimnetz“ kann die WebUI aus dem Internet erreichbar sein, ohne HTTPS und nur durch das Passwort geschützt. Trotzdem? [j/N]
+
+Im Terminal bedeutet Enter **Nein**. Im Browser steht dieselbe Frage neben
+einem zunächst leeren Kästchen. Ohne ausdrückliche Zustimmung wird nichts
+gespeichert, auch keine Sicherung oder Push-Schlüssel. Das gilt auch beim
+Behalten eines gespeicherten Hosts und beim Wiedereinschalten der WebUI.
+Die Zustimmung gilt nur für dieses Speichern und wird nicht aufbewahrt.
+Ohne öffentliche Adresse bleibt „Heimnetz“ wie bisher wählbar. Scheitert das
+Lesen der Adressen, wird „Heimnetz“ nicht gespeichert: erneut versuchen oder
+„Nur dieser Rechner“ wählen.
+
+Die Prüfung beweist keine Erreichbarkeit: Eine Firewall kann den Zugang
+verhindern, und eine ausschließlich öffentliche IPv6-Adresse beweist keinen
+offenen IPv4-Zugang. Der Assistent fragt auch dann vorsichtshalber nach.
+tybo prüft oder richtet keine Firewall ein.
+
+`tybo pruefen` zeigt bei eingeschalteter WebUI, `WEB_HOST=0.0.0.0` und einer
+öffentlichen Adresse die Warnzeile **Direktzugang**. Nicht lesbare Adressen
+ergeben ebenfalls eine Warnung. Warnungen allein lassen den Exit-Code bei 0.
+Die Abhilfe: `WEB_HOST=127.0.0.1` über „Nur dieser Rechner“ wählen und für
+Fernzugang `tybo setup zugang` mit **Tailscale Serve** oder **Cloudflare Tunnel
+mit Access** verwenden. Ein Tunnel allein schließt einen offenen Direktzugang
+nicht. Die Host-Prüfung der WebUI ersetzt keine Netzabschottung.
+
 tybo als App auf dem Handy (installieren, Benachrichtigungen, Teilen aus
 anderen Apps) braucht zusätzlich eine HTTPS-Adresse, die richtet der nächste
 Schritt ein. Mehr zur App: [handy-app.md](handy-app.md).
@@ -1411,9 +2034,10 @@ eingeschaltet ist. Hintergrund und Sicherheit:
   - „Cloudflare Tunnel mit eigener Domain und Cloudflare Access“: für wen
     schon eine Domain bei Cloudflare hat, siehe unten.
   - „Nur auf diesem Rechner, keinen zusätzlichen Zugang einrichten“: ändert
-    nichts. Die WebUI bleibt auf diesem Rechner bzw. im Heimnetz, die App
-    auf dem Handy und Benachrichtigungen gehen dann nicht. Ein schon
-    eingerichteter Zugang bleibt, wie er ist.
+    nichts, auch nicht einen offenen Direktzugang. Für `WEB_HOST=127.0.0.1`
+    im Schritt `webui` „Nur dieser Rechner“ wählen. Ohne HTTPS gehen die App
+    auf dem Handy und Benachrichtigungen nicht. Ein schon eingerichteter
+    Zugang bleibt, wie er ist.
 - **Vorhandenen Zugang ersetzen:** kommt nur, wenn schon ein anderer Weg
   eingerichtet ist. Ja ersetzt dessen Werte in der `.env`, Nein ändert
   nichts. Den Tunnel oder die Tailscale-Einstellung selbst rührt der
@@ -1534,12 +2158,13 @@ Werte beim nächsten Lauf, der laufende Bot (für `/board`) nach einem Neustart.
 
 ### 12. Autostart
 
-tybo startet mit dem Rechner und nach Abstürzen von selbst. Keine Felder,
+tybo läuft als Dienst und startet nach Abstürzen von selbst. Keine Felder,
 nur die Frage „Autostart jetzt einrichten? [j/N]“. Eingerichtet wird nur der
 Bot selbst (Dienst `telegram-relay`), keine Check-ins und kein Briefing.
 
 - **macOS:** launchd-Dienst `ai.tybo.telegram-relay` in
-  `~/Library/LaunchAgents/`. Er startet sofort.
+  `~/Library/LaunchAgents/`. Er startet beim Einrichten sofort und nach
+  einem Neustart erst mit deiner Anmeldung. Siehe [Autostart auf dem Mac](#autostart-auf-dem-mac).
 - **Supabase auf diesem Rechner:** zeigt `SUPABASE_URL` auf
   `http://127.0.0.1:54421`, richtet der Schritt zusätzlich
   `ai.tybo.supabase` (macOS) bzw. `tybo-supabase` (PM2) ein, mit eigener
@@ -1575,6 +2200,32 @@ Alle zeitgesteuerten Dienste dieses Rechners (Nachtcheck, eigene Watcher)
 zeigt später `/routinen`, mit letztem und nächstem Lauf; eigene Dienste mit
 anderem Label trägst du dafür in `config/routines.json` ein (Vorlage
 `config/routines.example.json`). Mehr dazu in [Routinen](routinen.md).
+
+#### Autostart auf dem Mac
+
+Der Dienst gehört zu deinem Benutzerkonto und startet erst mit deiner
+Anmeldung am Bildschirm oder per Bildschirmfreigabe. Nach einem Neustart,
+etwa nach einem Stromausfall oder einem Update, bleibt tybo bis dahin aus.
+`tybo pruefen` nennt diese Voraussetzung als Hinweis in der erfolgreichen
+Autostart-Zeile, ohne Warnung oder Fehler.
+
+**FileVault:** Bei eingeschalteter Festplattenverschlüsselung bietet macOS
+keine automatische Anmeldung an. Nach einem normalen Neustart wartet der Mac
+am Entsperrbildschirm auf dein Passwort. Erst entsperren und im Benutzerkonto
+anmelden, unter dem tybo eingerichtet ist; danach startet launchd den Bot.
+
+**Mac ohne Bildschirm:** Automatische Anmeldung ist eine mögliche Abwägung,
+keine allgemeine Empfehlung. Sie geht nur ohne FileVault: Unter
+Systemeinstellungen → Benutzer:innen & Gruppen → „Automatisch anmelden als“
+kannst du dein Benutzerkonto wählen. Dann kommt jeder mit Zugriff auf das
+Gerät durch einen Neustart ohne Passwort in dieses Konto und an dessen Daten.
+FileVault dafür abzuschalten schwächt den Schutz deiner Daten. Mehr zur
+[automatischen Anmeldung bei Apple](https://support.apple.com/de-de/guide/mac-help/mchlp1158/mac).
+
+Die Einstellung „Nach Stromausfall automatisch starten“ schaltet den Mac
+lediglich wieder ein und ersetzt die Anmeldung nicht. Verpasste Erinnerungen
+kommen erst nach dem Start des Bots mit dem Hinweis „verspätet“; die Regeln
+für Serien stehen unter [Wann die Erinnerung kommt](erinnerungen.md#wann-die-erinnerung-kommt).
 
 #### Autostart mit systemd
 
@@ -1689,9 +2340,11 @@ dem Passwort an und schreib dort in den Direktchat. Nach einigen Sekunden
 antwortet tybo über Claude. Die Testnachricht aus der Einrichtung zählt
 nicht; erst eine Antwort auf deine eigene Nachricht zeigt, dass alles läuft.
 
-Kommt keine Antwort: Läuft tybo (Autostart oder `bun run start`)? Dann
-`logs/telegram-relay.log` und `logs/telegram-relay.error.log` im
-Projektordner ansehen.
+Kommt keine Antwort oder nur die eines Ersatzmodells: Im Reiter „Status“
+Installation und Anmeldung prüfen. Die Schritte für Anmeldung, Nutzungslimit
+und Suchpfad stehen unter
+[Claude Code antwortet nicht](troubleshooting.md#claude-code-antwortet-nicht).
+Ist auch die WebUI nicht erreichbar, siehe [Bot antwortet nicht](troubleshooting.md#bot-antwortet-nicht).
 
 ## Deinstallieren
 
@@ -1751,18 +2404,19 @@ Zwei Dinge macht der Browser-Weg nicht, die musst du selbst erledigen:
 
 | Meldung des Assistenten | Was zu tun ist |
 |---|---|
-| „Telegram lehnt das Token ab. Bitte das Token bei @BotFather prüfen oder neu erzeugen.“ | Token komplett kopieren (Zahl, Doppelpunkt, Rest); bei @BotFather mit `/token` ein neues holen. |
+| „Telegram lehnt das Token ab. Bitte das Token bei @BotFather prüfen oder neu erzeugen.“ | Token komplett kopieren (Zahl, Doppelpunkt, Rest). Ist es in fremde Hände geraten, bei @BotFather mit `/revoke` entwerten und den Bot auswählen; falls nötig mit `/token` das neue Token abrufen. Den neuen Wert in der `.env` eintragen und tybo bewusst neu starten. Bei möglichem Fremdzugriff zuerst den [Gesamtablauf](handy-app.md#handy-verloren-oder-zugang-in-fremden-händen) befolgen. |
 | „Telegram kennt diese Nutzer-ID nicht, oder du hast dem Bot noch nie geschrieben. …“ (Telegram meldet „chat not found“) | Den eigenen Bot öffnen, **Start** tippen, dann „Erneut eingeben“ und Enter für die vorigen Werte. Prüfen, ob die ID von @userinfobot stammt. |
 | „Der Bot ist in der Gruppe kein Admin. …“ | In der Gruppe den Bot zum Admin machen. |
-| „Die Tabelle messages fehlt. db/schema.sql im SQL-Editor von Supabase ausführen.“ | Siehe [Supabase vorbereiten](#supabase-vorbereiten), Schritt 2. |
+| „Die Tabelle messages fehlt. Im SQL-Editor alle SQL-Dateien …“ | Siehe [Supabase vorbereiten](#supabase-vorbereiten), Schritt 2 und die vollständige [SQL-Liste](#sql-dateien-in-reihenfolge). |
+| „Der Datenbank fehlen … Dateien, zuerst …“ | Ab der ersten genannten Datei alle späteren aus der [SQL-Liste](#sql-dateien-in-reihenfolge) im SQL-Editor ausführen, danach das Schema neu laden und erneut testen. |
 | „Supabase lehnt den Schlüssel ab. …“ | Den Secret-Schlüssel (`sb_secret_…`) oder `service_role` nehmen, nicht Publishable oder `anon`. |
 | „Supabase verweigert dem Schlüssel das Recht, … (permission denied …)“ | Der Tabelle oder ihrem Zähler fehlt ein Recht; siehe [Rechte der Tabellen](#rechte-der-tabellen). |
 | „Das ist der öffentliche Publishable-Schlüssel …“ | Im Dashboard unter API Keys den Secret key kopieren, nicht den Publishable key. |
 | „CONVEX_URL ist gesetzt, aber Convex wird nicht mehr unterstützt …“ (Log beim Start) | Convex gibt es nicht mehr; siehe [Umzug von Convex](#umzug-von-convex). |
-| „Claude CLI nicht gefunden.“ | `curl -fsSL https://claude.ai/install.sh \| bash` (unter Windows ohne WSL `npm install -g @anthropic-ai/claude-code`), danach Terminal neu öffnen. |
-| „Claude CLI liegt in ~/.local/bin, das ist noch nicht im PATH: neue Sitzung öffnen. …“ | Nichts neu installieren: neues Terminal bzw. neue SSH-Sitzung öffnen. Hilft das nicht, die angezeigte Zeile `export PATH="$HOME/.local/bin:$PATH"` in `~/.zshrc` bzw. `~/.bashrc` eintragen. |
+| „Claude CLI nicht gefunden.“ | `curl -fsSL https://claude.ai/install.sh \| bash` (unter Windows ohne WSL `npm install -g @anthropic-ai/claude-code`), danach `tybo setup voraussetzungen` erneut ausführen. |
+| „Claude CLI liegt in ~/.local/bin, das ist noch nicht im PATH. …“ | Im Assistenten der Pfadübernahme zustimmen, im Browser **Pfad verwenden**. Für den kurzen Shell-Befehl unter Linux zuerst eine neue Sitzung öffnen, sonst die angezeigte vollständige `echo … && source …`-Zeile ausführen ([Voraussetzungen](#voraussetzungen)). |
 | „Die Claude CLI ist da, startet aber nicht richtig …“ bzw. „… liegt in ~/.local/bin, startet dort aber nicht …“ (auch vom Installer) | Die CLI ist vorhanden, aber `claude --version` scheitert. Mit dem nativen Installer neu installieren; steht `CLAUDE_PATH` in der `.env`, den Pfad dort prüfen. |
-| „Claude CLI ist nicht angemeldet. …“ | `claude` starten, `/login`. |
+| „Claude CLI ist nicht angemeldet. …“ | Bei übernommener lokaler Datei `~/.local/bin/claude` starten, sonst `claude`, darin `/login` eingeben. |
 | „PM2 fehlt. Erst installieren mit: npm install -g pm2“ | PM2 installieren, dann `tybo setup autostart`. Unter Linux mit systemd geht auch der systemd-Benutzerdienst ohne PM2. |
 | „Noch offen: nach einem Neustart des Rechners startet tybo erst, wenn du dich anmeldest. …“ | Den genannten Befehl `sudo loginctl enable-linger <name>` ausführen, dann `tybo setup autostart`. |
 | „Der systemd-Benutzerdienst antwortet nicht (systemctl --user). …“ | `tybo setup` als normaler Benutzer in einer Anmeldesitzung starten (SSH oder am Gerät), nicht über `sudo` oder `su`. Sonst PM2 wählen. |
@@ -1804,8 +2458,10 @@ Diese Punkte kommen nach der Einrichtung von Hand dazu, je mit Anleitung in
   ([Sprachnachrichten und Cloud-Stimmen](erweiterungen.md#sprachnachrichten-und-cloud-stimmen))
 - Anrufe von tybo: `/anruf` mit ElevenLabs und Twilio
   ([Anrufe](erweiterungen.md#anrufe))
-- MCP-Server: `config/mcp-servers.json` oder `~/.claude.json`, Test mit
-  `bun run test:tools` ([MCP-Server](erweiterungen.md#mcp-server))
+- MCP-Server: Claude Code in `~/.claude.json` oder `.mcp.json`, Test im Chat;
+  Ersatzmodelle: `bun run test:tools` ([MCP-Server](erweiterungen.md#mcp-server))
+  Die Einrichtung legt keine MCP-Datei an; ohne sie gilt der eingebaute
+  `firecrawl`-Standard für Codex und Ersatzmodelle.
 - Server-Betrieb und Hybrid: `TYBO_PROFILE`, [telegram-webhook.md](telegram-webhook.md)
   ([Server und Hybrid](erweiterungen.md#server-und-hybrid))
 - Linux-Dienste nach Neustart und Abmelden: `pm2 startup` bzw.
@@ -1815,6 +2471,7 @@ Diese Punkte kommen nach der Einrichtung von Hand dazu, je mit Anleitung in
 - Prüfbericht: `tybo pruefen` ([Prüfbericht](erweiterungen.md#prüfbericht))
 
 Außerdem: Beim Weg „Zugangsdaten selbst eintragen“ legst du Supabase-Projekt,
-Schema und Bilder-Ordner selbst an (siehe oben), und zwischen den
-Datenbank-Wegen zieht der Assistent keine Daten um. Erinnerungen sind
+Schema und Bilder-Ordner selbst an (siehe oben), und zwischen verschiedenen
+Supabase-Projekten zieht der Assistent keine Daten um. Die lokale Ablage
+übernimmt der Bot beim ersten Start mit Supabase. Erinnerungen sind
 eingebaut und brauchen keine Einrichtung ([erinnerungen.md](erinnerungen.md)).

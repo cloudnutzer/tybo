@@ -24,7 +24,7 @@ export type { JobReportTurn, ReturnResult };
 export const MAX_MESSAGE_CHARS = 200_000;
 export const DEFAULT_KEEPALIVE_MS = 20_000;
 export const ABORTED_TEXT = "Abgebrochen.";
-export const TURN_FAILED_TEXT = "Bei der Antwort ist ein Fehler aufgetreten. Bitte noch einmal versuchen.";
+export const TURN_FAILED_TEXT = "Bei der Antwort ist ein Fehler aufgetreten. Versuch es noch einmal. Kommt das öfter: in der WebUI Einstellungen, Status oder im Terminal tybo pruefen.";
 export const EMPTY_REPLY_TEXT = "Keine Antwort erhalten. Bitte noch einmal versuchen.";
 export const SAVE_FAILED_TEXT = "Die Antwort konnte nicht gespeichert werden.";
 export const DEFAULT_SHUTDOWN_GRACE_MS = 3000;
@@ -151,7 +151,7 @@ export type ApiMessage = StoredMessage & {
   /** Absender der Meldung, z. B. pipeline */
   source?: string;
   /** Datei der Meldung, Download über /api/files/<id> */
-  file?: NoticeFile;
+  file?: NoticeFile & { expired?: boolean };
   /**
    * Antwort auf einen Sprech-Turn (Issue #249): vorlesbare Fassung als
    * Klartext und in Sätzen. html und text bleiben unverändert.
@@ -309,6 +309,8 @@ export interface ChatHubOptions {
    * antwortet. Läuft unabhängig davon, ob jemand zuhört; Fehler landen im Log.
    */
   onReply?: (event: { conversationId: string; text: string; agent?: string; source: MessageSource }) => void;
+  /** Antwort oder Meldung veröffentlicht: nur Kennung und Zeitpunkt für die Seitenleiste. */
+  onActivity?: (conversationId: string, at: string) => void;
 }
 
 const encoder = new TextEncoder();
@@ -325,6 +327,7 @@ export class ChatHub {
   private readonly publishUserMessages: boolean;
   private readonly decorate?: (conversationId: string, message: ApiMessage) => Promise<ApiMessage>;
   private readonly onReply?: ChatHubOptions["onReply"];
+  private readonly onActivity?: ChatHubOptions["onActivity"];
   /** Ereignisse je Gespräch, die auf eine Ergänzung (decorate) warten */
   private readonly pending = new Map<string, Promise<void>>();
   private readonly running = new Map<string, RunningTurn>();
@@ -343,6 +346,7 @@ export class ChatHub {
     this.publishUserMessages = !!options.publishUserMessages;
     this.decorate = options.decorate;
     this.onReply = options.onReply;
+    this.onActivity = options.onActivity;
   }
 
   get available(): boolean {
@@ -932,6 +936,10 @@ export class ChatHub {
    * alle späteren Ereignisse des Gesprächs warten so lange
    */
   private publishApiMessage(id: string, message: ApiMessage): void {
+    if (message.role === "assistant") {
+      try { this.onActivity?.(id, message.createdAt); }
+      catch (e) { this.log(`Aktivität in ${id} nicht gemeldet (${e instanceof Error ? e.name : typeof e})`); }
+    }
     const { choiceId, ...rest } = message;
     const decorate = this.decorate;
     if (!choiceId || !decorate) {

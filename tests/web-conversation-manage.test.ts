@@ -449,3 +449,10 @@ describe("ChatHub.exclusive", () => {
 
 // Übergabe an startWebUi: Verhalten in tests/app-bot-web.test.ts (Issue #344)
 
+
+
+test.each(["file", "supabase"] as const)("Gesprächsliste nennt die gewählte Ablage %s", async storeBackend => {
+  const ctx = await start({ storeBackend });
+  const res = await fetch(`${ctx.origin}/api/conversations`, { headers: { cookie: ctx.cookie } });
+  expect((await res.json()).storeBackend).toBe(storeBackend);
+});

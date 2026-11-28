@@ -13,7 +13,7 @@ async function setup() {
     return { tag, children: [], attrs: {}, events: {}, hidden: false, open: false, className: "", _text: "", scrollTop: 0,
       get textContent() { return this._text + this.children.map((c: El) => c.textContent).join(" "); },
       set textContent(value) { this._text = value; this.children = []; },
-      set innerHTML(_value) { throw new Error("Freitext darf nie HTML werden"); },
+      set innerHTML(_value: string) { throw new Error("Freitext darf nie HTML werden"); },
       appendChild(c: El) { this.children.push(c); return c; },
       setAttribute(k: string, v: string) { this.attrs[k] = v; }, getAttribute(k: string) { return this.attrs[k] ?? null; }, removeAttribute(k: string) { delete this.attrs[k]; },
       addEventListener(k: string, f: () => void) { this.events[k] = f; }, focus() { document.activeElement = this; },
@@ -45,8 +45,8 @@ async function setup() {
     openConversation: (id: string) => calls.push({ open: id }),
   });
   const body = elements["pipelines-body"];
-  const find = (key: string) => body.querySelectorAll("[data-pipeline-focus]").find(n => n.attrs["data-pipeline-focus"] === key)!;
-  const details = (key: string) => body.querySelectorAll("details").find(n => n.children[0].attrs["data-pipeline-focus"] === key)!;
+  const find = (key: string) => body.querySelectorAll("[data-pipeline-focus]").find((n: El) => n.attrs["data-pipeline-focus"] === key)!;
+  const details = (key: string) => body.querySelectorAll("details").find((n: El) => n.children[0].attrs["data-pipeline-focus"] === key)!;
   return { view, elements, body, data, calls, document, timers, find, details, scroll,
     respond(fn: typeof response) { response = fn; }, advance(ms: number) { now += ms; },
     tick() { const t = [...timers.values()].find(t => t.delay === 1000); expect(t).toBeDefined(); t!.fn(); }, age: window.TyboPipelines.age };
@@ -58,12 +58,14 @@ test("vier Zustände, Wartezähler, Wächterstopp, Ruhe eingeklappt, nur Gesprä
   expect(a.elements["open-pipelines"].hidden).toBe(false);
   expect(a.elements["pipelines-count"].textContent).toBe("1");
   expect(a.elements["pipelines-count"].attrs["data-waiting"]).toBe("true");
-  expect(a.body.querySelectorAll(".pipeline-item").map(n => n.attrs["data-state"])).toEqual(["waiting", "halted", "running", "resting"]);
+  expect(a.elements["pipelines-count"].attrs["aria-label"]).toBe("1 Pipelines warten auf dich");
+  expect(a.elements["open-pipelines"].attrs["aria-current"]).toBe("page");
+  expect(a.body.querySelectorAll(".pipeline-item").map((n: El) => n.attrs["data-state"])).toEqual(["waiting", "halted", "running", "resting"]);
   expect(a.body.textContent).toContain("Pipelines gestoppt: Die Wächter sind aus");
   expect(a.body.textContent).toContain("wartet seit 1 Tag 3 Std");
   expect(a.body.textContent).toContain("zuletzt: wartet auf dich");
   expect(a.details("resting").open).toBe(false);
-  expect(a.body.querySelectorAll("button").every(n => n.textContent === "Zum Gespräch")).toBe(true);
+  expect(a.body.querySelectorAll("button").every((n: El) => n.textContent === "Zum Gespräch")).toBe(true);
   a.find("demo-waiting:open").click(); expect(a.calls.at(-1)).toEqual({ open: "topic-60" });
   expect(a.find("demo-resting:open")).toBeUndefined();
   expect(a.calls.some(c => c.method && c.method !== "GET")).toBe(false);

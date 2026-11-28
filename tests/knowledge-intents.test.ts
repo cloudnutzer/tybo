@@ -23,6 +23,8 @@ import {
 } from "../src/lib/session-distill";
 import { resetSupabaseClient } from "../src/lib/supabase";
 import { callMemoryNotice } from "../src/web/bot-call";
+import { PROTECTED_TAG_CONTEXTS } from "./fixtures/protected-tags";
+import { stripControlTags } from "../src/web/markdown";
 
 const base = mkdtempSync(join(tmpdir(), "knowledge-intents-"));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -95,12 +97,18 @@ describe("Parser", () => {
 });
 
 describe("direkt angewendet", () => {
-  test("ohne fremde Inhalte: genau ein Eintrag, Ergebnis nennt ihn", async () => {
+  test("derselbe KNOWLEDGE: geschützt kein Eintrag, im Fließtext genau einer", async () => {
+    for (const { wrap } of PROTECTED_TAG_CONTEXTS) {
+      expect((await gateTurnIntents(wrap(TAG), { uses: [] }, { chatId: "111", origin: "Telegram" })).outcome).toBe("none");
+      expect(stripControlTags(wrap(TAG))).toBe(wrap(TAG));
+    }
+    expect(writes).toEqual([]);
     const result = await gateTurnIntents(`Notiert. ${TAG}`, { uses: [], cwd: PROJECT }, { chatId: "111", origin: "Telegram" }, { projectRoot: PROJECT, log: () => {} });
     expect(result.outcome).toBe("applied");
     expect(result.processed?.knowledgeAdded).toEqual(["Rahmengröße"]);
     expect(writes).toHaveLength(1);
     expect(writes[0]).toMatchObject({ category: "reference", title: "Rahmengröße", content: "Der Rahmen hat 56 cm", related_project: "Rad", status: "active" });
+    expect(stripControlTags(`Notiert. ${TAG}`)).toBe("Notiert.");
     expect(describeApplied(result.processed!)).toBe("✅ Übernommen: 0 Fakt(en), 0 Ziel(e), 1 Wissenseintrag/-einträge.");
   });
 

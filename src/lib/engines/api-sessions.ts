@@ -17,8 +17,8 @@
  *   Anfrage kommt nie ein Pfadanteil.
  * - Schreiben atomar (temporäre Datei, dann umbenennen), Datei 0600, Ordner 0700.
  *   Ist das Signal des Laufs vor dem Umbenennen ausgelöst, bleibt die alte Datei.
- * - Werkzeugergebnisse werden beim Speichern auf TOOL_RESULT_KEEP Zeichen
- *   gekürzt, damit Sitzungen nicht unbegrenzt wachsen.
+ * - Werkzeugergebnisse werden vor dem ersten Senden auf TOOL_RESULT_KEEP
+ *   Zeichen gekürzt. Die Datei bewahrt den gesendeten Verlauf unverändert.
  * - Sitzungen, die SESSION_MAX_IDLE_DAYS nicht benutzt wurden, entfernt der
  *   Speicher beim nächsten Schreiben.
  * - Unbekannt, ungültig oder beschädigt heißt: nicht ladbar, nichts wird
@@ -28,13 +28,13 @@
  *   Verlaufs passt. So geht nie ein halber Verlauf an die API.
  */
 
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { AContent, AnthropicTurn } from "../anthropic-stream";
+import type { AContent, AnthropicToolDef, AnthropicTurn } from "../anthropic-stream";
 import type { ToolUse } from "../turn-tools";
 
-/** So viele Zeichen eines Werkzeugergebnisses bleiben in der Datei */
+/** So viele Zeichen eines neuen Werkzeugergebnisses gehen an Modell und Datei. */
 export const TOOL_RESULT_KEEP = 4_000;
 /** Nach so vielen Tagen ohne Nutzung wird eine Sitzung entfernt */
 export const SESSION_MAX_IDLE_DAYS = 30;
@@ -68,6 +68,10 @@ export interface ApiSession {
   createdAt: string;
   updatedAt: string;
   messages: AnthropicTurn[];
+  /** Stabiler Systemtext; alte Sitzungen ohne Feld bleiben ohne system. */
+  system?: string;
+  /** Fingerabdruck des Systemtexts und des sortierten Werkzeugangebots. */
+  prefixHash?: string;
   pause?: ApiPause;
 }
 
@@ -114,16 +118,12 @@ export function newPauseMark(): string {
   return randomBytes(6).toString("hex");
 }
 
-function cut(text: string): string {
-  return text.length > TOOL_RESULT_KEEP ? `${text.slice(0, TOOL_RESULT_KEEP)} […gekürzt]` : text;
+export function apiPrefixHash(system: string | undefined, tools: AnthropicToolDef[]): string {
+  return createHash("sha256").update(JSON.stringify({ system: system || null, tools })).digest("hex");
 }
 
-/** Werkzeugergebnisse im Verlauf und in der Pause gekürzt */
-export function trimSession(session: ApiSession): ApiSession {
-  const trimBlock = (block: AContent): AContent => (block.type === "tool_result" ? { ...block, content: cut(block.content) } : block);
-  const messages = session.messages.map((turn) => (typeof turn.content === "string" ? turn : { ...turn, content: turn.content.map(trimBlock) }));
-  const pause = session.pause ? { ...session.pause, results: session.pause.results.map((r) => ({ ...r, content: cut(r.content) })) } : undefined;
-  return { ...session, messages, ...(pause ? { pause } : {}) };
+export function trimToolResult(text: string): string {
+  return text.length > TOOL_RESULT_KEEP ? `${text.slice(0, TOOL_RESULT_KEEP)} […gekürzt]` : text;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -235,6 +235,8 @@ const isTime = (v: unknown) => typeof v === "string" && Number.isFinite(Date.par
 /** Sitzung mit gültigem Verlauf und einer Pause, die zu dessen Ende passt; sonst null */
 export function asSession(raw: unknown, id: string): ApiSession | null {
   if (!isObject(raw) || raw.id !== id || !filled(raw.model) || !isTime(raw.createdAt) || !isTime(raw.updatedAt)) return null;
+  if (!optional(raw.system, "string")) return null;
+  if (raw.prefixHash !== undefined && (typeof raw.prefixHash !== "string" || !/^[0-9a-f]{64}$/.test(raw.prefixHash))) return null;
   if (raw.pause !== undefined && !validPause(raw.pause)) return null;
   if (!validHistory(raw.messages, raw.pause as ApiPause | undefined)) return null;
   return raw as unknown as ApiSession;
@@ -286,7 +288,7 @@ export function fileApiSessionStore(dir: () => string, now: () => number = Date.
       const target = join(folder, `${session.id}.json`);
       const temp = join(folder, `.${session.id}.${randomBytes(4).toString("hex")}.tmp`);
       try {
-        await writeFile(temp, JSON.stringify(trimSession(session)), { mode: 0o600 });
+        await writeFile(temp, JSON.stringify(session), { mode: 0o600 });
         await hooks.beforeCommit?.();
         // Umbenennen ist das endgültige Schreiben: davor beendet heißt, der alte Stand bleibt
         signal?.throwIfAborted();

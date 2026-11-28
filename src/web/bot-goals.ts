@@ -1,13 +1,13 @@
 /**
  * Ziele (/goal) in der WebUI (Issue #76): Status-Karte und Knöpfe für
- * Direktchat und Topics. Nur src/bot.ts bindet diese Datei ein; Goal-Engine
+ * Direktchat, Topics und Web-Gespräche. Nur src/bot.ts bindet diese Datei ein; Goal-Engine
  * und gemeinsame Aktionen (src/lib/goal-actions.ts, dieselben wie die
  * Telegram-Knöpfe) kommen als Abhängigkeiten herein, damit Tests ohne
  * src/bot.ts auskommen.
  *
  * Ein Gespräch gehört zu genau dem Session-Schlüssel, unter dem auch
- * Telegram das Ziel führt (resolveTelegramTarget). Ältere reine
- * Web-Gespräche haben keine Ziele. Änderungen kommen aus der Goal-Engine
+ * der Chat-Kern das Ziel führt, für Web-Gespräche web:<uuid>.
+ * Änderungen kommen aus der Goal-Engine
  * (onGoalChange), egal ob Browser, Terminal, Telegram oder die laufende
  * Arbeit sie ausgelöst hat.
  *
@@ -17,6 +17,7 @@
  * die Frage selbst wirkt nicht noch einmal.
  */
 
+import { isWebConversationId, webConversationOf } from "../lib/channels";
 import type { GoalAction, GoalActionResult } from "../lib/goal-actions";
 import type { ActiveGoal, GoalChange } from "../lib/goal-engine";
 import { sanitizeModelOutput } from "../lib/telegram";
@@ -71,11 +72,14 @@ export function createBotGoals(deps: BotGoalsDeps): GoalPort {
   const log = deps.log ?? ((m: string) => console.log(`[web] ${m}`));
 
   function sessionKeyOf(conversationId: string): string | null {
+    if (isWebConversationId(conversationId)) return `web:${conversationId}`;
     return resolveTelegramTarget(conversationId, deps)?.sessionKey ?? null;
   }
 
-  /** Gespräch zu einem Session-Schlüssel; null für fremde Chats und ältere Web-Gespräche */
+  /** Gespräch zu einem Session-Schlüssel; null für fremde Chats */
   function conversationIdOf(sessionKey: string): string | null {
+    const webId = webConversationOf(sessionKey);
+    if (webId) return webId;
     const userId = deps.userId?.trim();
     if (userId && sessionKey === `dm:${userId}`) return "dm";
     let groupId: string | null;

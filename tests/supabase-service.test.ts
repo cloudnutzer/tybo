@@ -123,8 +123,7 @@ describe("tybo setup autostart mit Supabase auf diesem Rechner (macOS)", () => {
 
     const r = await autostartStep.apply!({}, ctx);
     expect(r.ok).toBe(true);
-    expect(r.message).toContain("Autostart eingerichtet: tybo läuft jetzt");
-    expect(r.message).toContain("Supabase-Autostart eingerichtet");
+    expect(r.message).toBe("Autostart eingerichtet: tybo läuft jetzt und startet, sobald du an diesem Mac angemeldet bist. Supabase-Autostart eingerichtet: ai.tybo.supabase startet Supabase beim Anmelden (wartet bis zu 5 Minuten auf Docker), Protokoll in logs/supabase.log.");
     expect(r.changed).toEqual([join(ctx.launchAgentsDir, `${BOT}.plist`), join(ctx.launchAgentsDir, `${SUPA}.plist`)]);
     expect(changes(run)).toEqual([`load ${BOT}.plist`, `load ${SUPA}.plist`]);
 
@@ -145,6 +144,9 @@ describe("tybo setup autostart mit Supabase auf diesem Rechner (macOS)", () => {
     const after = await autostartStep.status(ctx);
     expect(after.state).toBe("erledigt");
     expect(after.items?.every(i => i.ok)).toBe(true);
+    expect(after.detail).toContain("Nach einem Mac-Neustart startet tybo erst mit deiner Anmeldung am Bildschirm oder per Bildschirmfreigabe.");
+    expect(after.detail).toContain("ai.tybo.supabase ist eingerichtet und startet Supabase beim Anmelden.");
+    expect(after.detail.length).toBeLessThanOrEqual(300);
     const again = await autostartStep.apply!({}, ctx);
     expect(again.message).toBe("Autostart ist schon eingerichtet, nichts geändert. Supabase-Autostart ist schon eingerichtet, nichts geändert.");
     expect(changes(run)).toEqual([`load ${BOT}.plist`, `load ${SUPA}.plist`]);
@@ -171,7 +173,7 @@ describe("tybo setup autostart mit Supabase auf diesem Rechner (macOS)", () => {
     const status = await autostartStep.status(ctx);
     expect(status.items).toBeUndefined();
     const r = await autostartStep.apply!({}, ctx);
-    expect(r).toEqual({ ok: true, message: "Autostart eingerichtet: tybo läuft jetzt und startet mit dem Rechner.", changed: [join(ctx.launchAgentsDir, `${BOT}.plist`)] });
+    expect(r).toEqual({ ok: true, message: "Autostart eingerichtet: tybo läuft jetzt und startet, sobald du an diesem Mac angemeldet bist.", changed: [join(ctx.launchAgentsDir, `${BOT}.plist`)] });
     expect(changes(run)).toEqual([`load ${BOT}.plist`]);
     expect(await readdir(ctx.launchAgentsDir)).toEqual([`${BOT}.plist`]);
   });

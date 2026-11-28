@@ -34,6 +34,7 @@ import { bootBot } from "./app/bot-boot";
 import { createBotCommandServices } from "./app/command-services";
 import { wireBotChoices } from "./app/bot-choices";
 import { wireTelegramChannel } from "./app/bot-telegram-channel";
+import { createGoalOutput } from "./app/bot-goal-output";
 import { startBotWeb } from "./app/bot-web";
 import { checkClaudeBeforeWork, defaultModelLabel, startBackground, startBanner, type Background } from "./app/bot-start";
 import { allowedChat } from "./lib/http-security";
@@ -41,7 +42,7 @@ import { processInBackground } from "./lib/process-background";
 import { createBotNotices } from "./lib/bot-notices";
 import { sendAndRecord } from "./lib/outbox";
 import { setEdgeFallbackNotifier } from "./lib/store/supabase/edge-warning";
-import { dmChatId, isWebChatId, telegramConfigured } from "./lib/channels";
+import { dmChatId, telegramConfigured } from "./lib/channels";
 import { chooseStartMode } from "./setup/start-mode";
 import { createTelegramRuntime, startAfterFirstSweep } from "./lib/telegram-runtime";
 import { createIntakeReporter, intakeStatePath } from "./lib/telegram-intake";
@@ -98,7 +99,7 @@ const log = (level: LogLevel, message: string, metadata?: Record<string, unknown
 // kein Bot, kein Polling, kein getMe
 // Im Server-Profil hängen /health, /deploy und /webhook/elevenlabs am
 // Webhook-Listener (Issue #351); den Anrufdienst gibt es erst weiter unten
-const runtime = createTelegramRuntime({ env, routes: createServerRoutes({ env, root, transcripts: () => choices.aftercall }) });
+const runtime = createTelegramRuntime({ env, commands: () => commandRegistry.list("telegram"), routes: createServerRoutes({ env, root, transcripts: () => choices.aftercall }) });
 const owner = env.TELEGRAM_USER_ID ?? "";
 const timezone = env.USER_TIMEZONE || "UTC";
 // Höchstens so viele [INVOKE:]-Konsultationen je Antwort (Schutz vor Schleifen)
@@ -192,6 +193,7 @@ const turns = createBotTurns({
   rememberSession: (id, engine) => lastSession.remember(id, engine),
   sendAsAgent: (agent, chatId, text, options) => runtime.agents.sendAsAgent(agent, chatId, text, options),
   progressSink: createTelegramProgressSink,
+  notifyWeb: notices.notifyUser,
 });
 
 const services = createBotCommandServices({
@@ -279,9 +281,10 @@ initGoalEngine({
   callAgent: goalAgentCall(turns, turnInfoCollector),
   // Abbruch durch Neustart pausiert kein Ziel (Issue #190)
   isShuttingDown,
-  // Web-Direktchat ohne Telegram (Issue #227): die Antwort steht schon im Verlauf
-  sendAsAgent: (goal, text) =>
-    isWebChatId(goal.chatId) ? Promise.resolve() : runtime.agents.sendAsAgent(goal.agentName, goal.chatId, text, { threadId: goal.topicId }),
+  sendAsAgent: createGoalOutput({
+    web: () => web,
+    sendTelegram: (agent, chatId, text, threadId) => runtime.agents.sendAsAgent(agent, chatId, text, { threadId }),
+  }),
   // Pause, Wartet, Fertig auch für die WebUI; die Budget-Frage als Rückfrage (Issue #118)
   sendStatus: notices.goalStatus({ ask: (target, text) => choices.goalChoices.ask(target, text), noButtonsHint: GOAL_NO_BUTTONS_HINT }),
 });
