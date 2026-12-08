@@ -34,6 +34,7 @@ import {
   type BuiltinTool,
 } from "../tools";
 import { loadServerSpecs, resolveSpec, type ServerSpec, type ServerSpecs } from "./config";
+import { logSecretsFromEnv, maskTelegramTokens } from "../telegram-token-mask";
 
 /** Name, unter dem sich tybo bei einem MCP-Server meldet */
 export function mcpClientName(server: string): string {
@@ -63,11 +64,16 @@ export const realTransportFactory: TransportFactory = (spec) => {
   if (spec.kind === "http") {
     return new StreamableHTTPClientTransport(new URL(spec.url), { requestInit: { headers: spec.headers } });
   }
-  return new StdioClientTransport({
+  const transport = new StdioClientTransport({
     command: spec.command,
     args: spec.args,
     env: { ...(process.env as Record<string, string>), ...spec.env },
+    // Fehlerausgabe des Servers über die maskierte Ausgabe des Bots (Issue
+    // #948); geerbt schriebe der Kindprozess an der Maske vorbei ins Fehlerlog
+    stderr: "pipe",
   });
+  transport.stderr?.on("data", (chunk: Buffer) => process.stderr.write(chunk));
+  return transport;
 };
 
 export interface McpManagerOptions {
@@ -135,6 +141,17 @@ class ServerErrorLog {
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Fehlertext für das Log (Issue #948): Ein Server wiederholt in seiner
+ * Fehlermeldung gern die Argumente des Aufrufs, eine Adresse trägt mitunter
+ * einen Schlüssel. Beides geht durch dieselbe Maske wie die ganze Ausgabe des
+ * Bots, auch wenn dieses Modul außerhalb des Bots läuft. Das Ergebnis für das
+ * Modell bleibt unverändert.
+ */
+function logErrorText(err: unknown): string {
+  return maskTelegramTokens(errorText(err), logSecretsFromEnv(process.env));
 }
 
 function errorResult(message: string): ToolCallResult {
@@ -213,7 +230,7 @@ export class McpManager {
     outcomes.forEach((outcome, index) => {
       const name = specs[index][0];
       if (outcome.status === "rejected") {
-        console.error(`[MCP] ❌ ${name}: ${errorText(outcome.reason)}`);
+        console.error(`[MCP] ❌ ${name}: ${logErrorText(outcome.reason)}`);
         return;
       }
       const { client, tools, replies } = outcome.value;
@@ -348,7 +365,7 @@ export class McpManager {
       });
       return { content: flattenContent(result.content), isError: result.isError === true };
     } catch (err) {
-      console.error(`[MCP] ${tool.server}/${name} fehlgeschlagen: ${errorText(err)}`);
+      console.error(`[MCP] ${tool.server}/${name} fehlgeschlagen: ${logErrorText(err)}`);
       // Ein Abbruch kommt vom SDK mit demselben Code wie ein Zeitlimit
       const aborted = currentExecution()?.controller.signal.aborted === true;
       // Fehlerantwort des Servers (etwa ungültige Argumente): der Server hat geantwortet

@@ -2,11 +2,12 @@
 import { serveOutboxFile, type FilesDeps } from "./files";
 import { OUTBOX_FILE_ID_PATTERN, type NoticeFile } from "./notice";
 import { isConversationId, type ConversationStore } from "./store";
-import { parseTelegramConversationId, type TelegramConversation, type TelegramSource } from "./telegram";
+import { parseTelegramConversationId, type TelegramSource } from "./telegram";
 import { UPLOAD_TEXT, UploadStore } from "./uploads";
 import { FILE_NAME_HEADER, MAX_ATTACHMENT_BYTES, parseAttachmentName } from "./attachments";
 import { TEXT as TOPIC_TEXT } from "./topics";
 import { BodyTooLarge, readLimitedBytes, discardBody, errorName, json, tooLarge } from "./route-http";
+import type { HubConversation } from "./chat";
 
 export interface FileRoutesDeps {
   files?: FilesDeps;
@@ -14,6 +15,12 @@ export interface FileRoutesDeps {
   store: Pick<ConversationStore, "listConversations" | "getConversation">;
   telegram?: Pick<TelegramSource, "getConversation">;
   log: (message: string) => void;
+}
+
+/** Gemeinsame Zielprüfung für Einzelupload und Inbox, ohne ein Gespräch anzulegen. */
+export async function attachmentTarget(deps: Pick<FileRoutesDeps, "store" | "telegram">, id: string): Promise<(HubConversation & { closed?: boolean }) | null> {
+  if (parseTelegramConversationId(id)) return await deps.telegram?.getConversation(id, { activity: false }) ?? null;
+  return isConversationId(id) ? deps.store.getConversation(id) : null;
 }
 
 export function createFileRoutes(deps: FileRoutesDeps) {
@@ -50,18 +57,10 @@ export function createFileRoutes(deps: FileRoutesDeps) {
    * geschlossenen Topics.
    */
   async function attachmentConversation(id: string): Promise<{ closed: boolean } | { error: Response }> {
-    if (!parseTelegramConversationId(id)) {
-      if (isConversationId(id) && (await store.getConversation(id))) return { closed: false };
-      return { error: json({ error: "Gespräch nicht gefunden" }, 404) };
-    }
-    let conversation: TelegramConversation | null = null;
-    if (deps.telegram) {
-      try {
-        conversation = await deps.telegram.getConversation(id, { activity: false });
-      } catch (e) {
-        log(`Telegram-Gespräch nicht lesbar (${errorName(e)})`);
-      }
-    }
+    const conversation = await attachmentTarget(deps, id).catch(e => {
+      log(`Gespräch nicht lesbar (${errorName(e)})`);
+      return null;
+    });
     if (!conversation) return { error: json({ error: "Gespräch nicht gefunden" }, 404) };
     return { closed: !!conversation.closed };
   }

@@ -18,7 +18,7 @@ import type { WebServerDeps } from "./server-types";
 
 export function createServerApis({ deps, log, conversationTitleFor, engineConversations, hubFor }: {
   deps: Pick<WebServerDeps, "agentCatalog" | "agents" | "settings" | "onSettingsSaved" | "models" |
-    "opencodeModels" | "instructions" | "status" | "jobs" | "pipelines" | "routines" | "threads" |
+    "opencodeModels" | "agyModels" | "instructions" | "status" | "jobs" | "pipelines" | "routines" | "threads" |
     "reminders" | "engines" | "resetConversation" | "keys">;
   log: (message: string) => void;
   conversationTitleFor: (id: string) => Promise<string>;
@@ -31,7 +31,7 @@ export function createServerApis({ deps, log, conversationTitleFor, engineConver
   // Wie ein Set, aber bei jeder Abfrage aktuell
   const agentNames = { has: (name: string) => currentAgents().some(a => a.name === name) };
   const settingsApi = deps.settings ? createSettingsApi(deps.settings, log, undefined, deps.onSettingsSaved) : null;
-  const models = deps.models ?? createModelCatalog({ log, ...(deps.opencodeModels ? { opencode: deps.opencodeModels } : {}) });
+  const models = deps.models ?? createModelCatalog({ log, agy: deps.agyModels, ...(deps.opencodeModels ? { opencode: deps.opencodeModels } : {}) });
   const agentsApi = catalog ? createAgentsApi({ port: catalog, settingsApi, settingsPort: deps.settings, log }) : null;
   const instructionsApi = deps.instructions ? createInstructionsApi(deps.instructions, agentNames, log) : null;
   const statusApi = deps.status ? createStatusApi(deps.status, log) : null;

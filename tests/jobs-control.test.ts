@@ -107,7 +107,7 @@ describe("job list", () => {
       const text = await formatJobList(deps);
       expect(text).toContain(`${running} · Läuft mit [verborgen] · läuft · 1 Std 5 Min`);
       expect(text).not.toContain("geheim-123456");
-      expect(text).toContain("Laufend (1):");
+      expect(text).toContain("Aktiv (1):");
       expect(text).toContain("Zuletzt beendet:");
       for (let i = 5; i < 25; i++) expect(text).toContain(`Fertig ${i} ·`);
       for (let i = 0; i < 5; i++) expect(text).not.toContain(`Fertig ${i} ·`);
@@ -601,7 +601,7 @@ describe("/jobs in Telegram, Browser und Terminal", () => {
       const lines = sent.flatMap(part => part.split("\n")).filter(l => l.startsWith("- "));
       expect(lines).toHaveLength(65);
       for (const line of lines) expect(line).toMatch(/^- \d{8}-\d{6}-[0-9a-f]{6} · \d{3} .+ · (läuft|fehlgeschlagen) · .+$/);
-      expect(all).toContain("Laufend (45):");
+      expect(all).toContain("Aktiv (45):");
       expect(all).toContain("Zuletzt beendet:");
     } finally {
       done();
@@ -770,7 +770,9 @@ describe("Befehlseinstiege: bun run job und tybo job", () => {
       mkdirSync(join(caller, "config"), { recursive: true });
       writeFileSync(join(caller, "config", "settings.json"), JSON.stringify({ defaults: { model: "falscher-ordner", effort: "low" }, engine: { codex: { model: "auch-falsch", effort: "low" } } }));
       const fake = join(r, `fake-${engine}.sh`);
-      writeFileSync(fake, `#!/bin/sh\ncase "$1" in\n  --version) echo 'codex-cli 0.169.0'; exit 0 ;;\n  login) exit 0 ;;\n  app-server)\n    IFS= read -r initialize\n    printf '%s\\n' '{"id":1,"result":{}}'\n    IFS= read -r initialized\n    IFS= read -r config\n    printf '%s\\n' '{"id":2,"result":{"config":{"mcp_servers":{"lokal.test":{"enabled":true}}}}}'\n    exit 0 ;;\nesac\nprintf '%s\\n' "$@" > aufruf.txt\ncat > auftrag-gelesen.txt\necho "Attrappe arbeitet"\nprintf 'Alles erledigt.' > "data/jobs/$TYBO_JOB_ID/report.md"\n`);
+      const output = engine === "claude" ? { type: "assistant", message: { content: [{ type: "text", text: "Attrappe arbeitet" }] } } :
+        { type: "item.completed", item: { id: "1", type: "agent_message", text: "Attrappe arbeitet" } };
+      writeFileSync(fake, `#!/bin/sh\ncase "$1" in\n  --version) echo 'codex-cli 0.169.0'; exit 0 ;;\n  login) exit 0 ;;\n  app-server)\n    IFS= read -r initialize\n    printf '%s\\n' '{"id":1,"result":{}}'\n    IFS= read -r initialized\n    IFS= read -r config\n    printf '%s\\n' '{"id":2,"result":{"config":{"mcp_servers":{"lokal.test":{"enabled":true}}}}}'\n    exit 0 ;;\nesac\nprintf '%s\\n' "$@" > aufruf.txt\ncat > auftrag-gelesen.txt\nprintf '%s\\n' '${JSON.stringify(output)}'\nprintf 'Alles erledigt.' > "data/jobs/$TYBO_JOB_ID/report.md"\n`);
       chmodSync(fake, 0o755);
       const p = Bun.spawn({
         cmd: [process.execPath, "--no-env-file", join(repo, "scripts/tybo.ts"), "job", "start", "--engine", engine, "--title", "E2E", "--text", "Tu so als ob."],
@@ -781,8 +783,10 @@ describe("Befehlseinstiege: bun run job und tybo job", () => {
       });
       const code = await p.exited;
       const out = await new Response(p.stdout).text();
-      expect(code).toBe(0);
-      const id = /Job (\S+) (läuft|startet)/.exec(out)![1];
+      expect(code, out).toBe(0);
+      const match = /^Job (\S+) (?:läuft|startet|beendet) \(/m.exec(out);
+      if (!match) throw new Error(`Startzeile mit Job-ID fehlt in der Ausgabe:\n${out}`);
+      const id = match[1];
       let status: JobStatus | null = null;
       for (let i = 0; i < 200; i++) {
         status = await readStatus(r, id);
@@ -801,7 +805,13 @@ describe("Befehlseinstiege: bun run job und tybo job", () => {
       });
       expect(status!.watcher!.pid).not.toBe(p.pid);
       expect(readFileSync(join(r, "auftrag-gelesen.txt"), "utf8")).toContain(`Tu so als ob.\n\n---\nSchreibe am Ende einen kurzen Bericht nach data/jobs/${id}/report.md`);
-      expect(readFileSync(jobFile(r, id, "log"), "utf8")).toContain("Attrappe arbeitet");
+      expect(readFileSync(jobFile(r, id, "log"), "utf8")).toBe("Attrappe arbeitet\n");
+      const logged = Bun.spawn({
+        cmd: [process.execPath, "--no-env-file", join(repo, "scripts/tybo.ts"), "job", "log", id],
+        cwd: caller, env: env(r), stdout: "pipe", stderr: "pipe",
+      });
+      expect(await logged.exited).toBe(0);
+      expect(await new Response(logged.stdout).text()).toBe("Attrappe arbeitet\n\n");
       const args = readFileSync(join(r, "aufruf.txt"), "utf8");
       expect(args).toContain(status!.model!);
       expect(args).toContain(status!.effort!);

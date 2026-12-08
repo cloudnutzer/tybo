@@ -1,5 +1,8 @@
 import { legacyServiceRoleKey, secretKeys, type EnvReader } from "./admin-key.ts";
 
+// Das gemeinsame Modul wird auch außerhalb der Deno-Typprüfung importiert.
+declare const Deno: { env: { get: EnvReader } };
+
 /** Zeitkonstanter Vergleich, die Laufzeit hängt nur von der Länge ab */
 function sameSecret(actual: string, expected: string): boolean {
   let difference = actual.length ^ expected.length;

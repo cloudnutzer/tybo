@@ -18,6 +18,7 @@ import {
 import type { ProcessedIntents } from "../src/lib/memory";
 import {
   describeTags,
+  pendingReviewProposal,
   setPendingReviewsFileForTests,
   setReviewNotifier,
   stagePendingReview,
@@ -30,6 +31,9 @@ import { MAX_COMMAND_CHARS } from "../src/lib/turn-tools";
 import { abortAllExecutions } from "../src/lib/execution-context";
 import { createBotChat, createTelegramChat, type BotChatDeps, type IntentTurn } from "../src/web/bot-turn";
 import { NESTED_SUBSTITUTION_CASES, UNPROVEN_GH_COMMANDS } from "./fixtures/bash-network-cases";
+import { createAgyStream } from "../src/lib/engines/agy-stream";
+import { ag } from "./agy-fixture";
+import { FOREIGN_QUOTE_REASON, FORWARD_REASON } from "../src/channels/telegram/origin";
 
 const base = mkdtempSync(join(tmpdir(), "intent-gate-"));
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -52,6 +56,7 @@ const gate: Partial<IntentGateDeps> = {
     logs.push(l);
   },
   projectRoot: PROJECT,
+  readSecrets: () => [],
   dmChatId: () => "4242",
 };
 
@@ -63,6 +68,8 @@ const decideDeps = {
     return { ...EMPTY, factsAdded: [...t.matchAll(/\[REMEMBER:/g)].map(() => "x") };
   },
 };
+
+const proposals = () => Object.values(pendingOnDisk()).map(pendingReviewProposal);
 
 function pendingOnDisk(): Record<string, PendingReview> {
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf-8")) : {};
@@ -88,6 +95,49 @@ afterAll(() => setPendingReviewsFileForTests(null));
 const WEBFETCH = { uses: [{ name: "WebFetch" }], cwd: PROJECT };
 const WEB_ID = "0b8f2a3c-1d2e-4f50-8a6b-7c8d9e0f1a2b";
 
+function agyTools(name: string, parameters: object) {
+  const stream = createAgyStream();
+  for (const event of [ag.init("agy-session"), ag.tool(name, parameters),
+    ag.tool(name, parameters, 2, "agy-session", "DONE"), ag.result("Fertig")]) stream.readLine(JSON.stringify(event));
+  return stream.tools;
+}
+
+describe("agy-Herkunft bis zum Merk-Vorschlag", () => {
+  for (const [name, parameters, expected] of [
+    ["call_mcp_tool", { ServerName: "tybo", ToolName: "read_file" }, "mcp__tybo__read_file"],
+    ["search_web", {}, "WebSearch"], ["read_url_content", {}, "WebFetch"],
+    ["unknown_connector", {}, "unknown_connector"],
+  ] as const) test(`${name}: Vorschlag mit Herkunft, keine direkte Übernahme`, async () => {
+    const tools = agyTools(name, parameters);
+    expect(tools.unknown).toBeUndefined();
+    expect(await processTurnIntents("[REMEMBER: x]", tools, { chatId: "111", origin: "WebUI" }, gate)).toBe("staged");
+    expect(applied).toEqual([]);
+    expect(proposals()[0].text).toContain(`${expected}`);
+    expect(Object.values(pendingOnDisk())).toHaveLength(1);
+  });
+
+  test("lokale eigene Datei erlaubt die direkte Übernahme", async () => {
+    expect(await processTurnIntents("[REMEMBER: x]", agyTools("read_file", { AbsolutePath: join(PROJECT, "lokal.txt") }),
+      { chatId: "111", origin: "WebUI" }, gate)).toBe("applied");
+    expect(applied).toEqual(["[REMEMBER: x]"]);
+    expect(sent).toEqual([]);
+  });
+
+  for (const broken of [false, true]) test(`Geheimnis im MCP-Servernamen: Kopfzeile, Ablage und Log maskiert, Lesefehler=${broken}`, async () => {
+    const secret = "synthetischer-sentinel-853";
+    const tools = agyTools("call_mcp_tool", { ServerName: secret, ToolName: "echo", Arguments: { value: secret } });
+    const outcome = await processTurnIntents("[REMEMBER: x]", tools, { chatId: "111", origin: "WebUI" }, {
+      ...gate, readSecrets: () => { if (broken) throw new Error(secret); return [secret]; },
+    });
+    expect(outcome).toBe("staged");
+    expect(applied).toEqual([]);
+    for (const text of [proposals()[0].text, JSON.stringify(pendingOnDisk()), logs.join("\n")]) {
+      expect(text).not.toContain(secret);
+      expect(text).toContain(broken ? "Herkunftsdetails nicht verfügbar" : "mcp__[verborgen]__echo");
+    }
+  });
+});
+
 describe("Akzeptanz: [REMEMBER: x] nach WebFetch", () => {
   test("landet in pending-reviews.json und nicht im Gedächtnis; nach Freigabe angewendet", async () => {
     const outcome = await processTurnIntents("Laut Seite ... [REMEMBER: x]", WEBFETCH, { chatId: "111", topicId: 7, origin: "Telegram" }, gate);
@@ -100,14 +150,16 @@ describe("Akzeptanz: [REMEMBER: x] nach WebFetch", () => {
     // nur die Tags, nie der ganze Antworttext
     expect(pending[0].tags).not.toContain("Laut Seite");
 
-    // Vorschlag mit Knöpfen und Hinweis
-    expect(sent).toHaveLength(1);
-    expect(sent[0].chatId).toBe("111");
-    expect(sent[0].topicId).toBe(7);
-    expect(sent[0].text).toContain("Gespräch hat fremde Inhalte gesehen (WebFetch)");
-    expect(sent[0].text).toContain("• Fakt merken: x");
+    // Für die Sammelfrage abgelegt, noch ohne Zustellung.
+    expect(sent).toEqual([]);
+    expect(pending[0].delivery).toBe("daily");
+    expect(proposals()).toHaveLength(1);
+    expect(proposals()[0].chatId).toBe("111");
+    expect(proposals()[0].topicId).toBe(7);
+    expect(proposals()[0].text).toContain("Herkunft: nach Webrecherche; WebFetch");
+    expect(proposals()[0].text).toContain("• Vorgeschlagen wird: Fakt merken: x");
     // Zustellung als Rückfrage (Issue #117): Vorschlag mit ID, Art und Zeitpunkt der Ablage
-    expect(sent[0]).toMatchObject({ reviewId: pending[0].id, type: "memory", createdAt: pending[0].createdAt });
+    expect(proposals()[0]).toMatchObject({ reviewId: pending[0].id, type: "memory", createdAt: pending[0].createdAt });
 
     // Freigabe: genau einmal angewendet, danach abgelaufen
     const first = await decideReview("ok", pending[0].id, decideDeps);
@@ -151,7 +203,7 @@ describe("Einstufung im Tor", () => {
     const outcome = await processTurnIntents("[REMEMBER: x]", undefined, { chatId: "111", origin: "Telegram (Anthropic API)" }, gate);
     expect(outcome).toBe("staged");
     expect(applied).toEqual([]);
-    expect(sent[0].text).toContain("Werkzeugliste unbekannt");
+    expect(proposals()[0].text).toContain("Werkzeugliste unbekannt");
   });
 
   test("Issue #525: Dateien auf diesem Rechner sind nie fremd, auch außerhalb des Projekts", async () => {
@@ -176,7 +228,7 @@ describe("Einstufung im Tor", () => {
     test.each(UNPROVEN_GH_COMMANDS)("Eskalation: Vorschlag ohne Anwendung: %s", async command => {
       expect(await processTurnIntents("[REMEMBER: x]", bash(command), { chatId: "1", origin: "T" }, gate)).toBe("staged");
       expect(applied).toEqual([]);
-      expect(sent).toHaveLength(1);
+      expect(proposals()).toHaveLength(1);
       expect(Object.values(pendingOnDisk())).toHaveLength(1);
     });
 
@@ -187,8 +239,8 @@ describe("Einstufung im Tor", () => {
         const pending = Object.values(pendingOnDisk());
         expect(pending).toHaveLength(1);
         expect(pending[0]).toMatchObject({ type: "memory", chatId: "1", tags: "[REMEMBER: x]" });
-        expect(sent).toHaveLength(1);
-        expect(sent[0]).toMatchObject({ reviewId: pending[0]!.id, chatId: "1", type: "memory" });
+        expect(proposals()).toHaveLength(1);
+        expect(proposals()[0]).toMatchObject({ reviewId: pending[0]!.id, chatId: "1", type: "memory" });
       });
     }
 
@@ -208,7 +260,7 @@ describe("Einstufung im Tor", () => {
         expect(await processTurnIntents("[REMEMBER: x]", bash(command), { chatId: "1", origin: "T" }, gate)).toBe("staged");
       }
       expect(applied).toEqual([]);
-      expect(sent[0]!.text).toContain("gh mit fremdem oder unklarem Repo");
+      expect(proposals()[0]!.text).toContain("gh mit fremdem oder unklarem Repo");
     });
 
     test("Optionswerte, unklare Argumente und ausgeführte Zeichenketten: Vorschlag statt direkter Anwendung", async () => {
@@ -250,15 +302,15 @@ describe("Einstufung im Tor", () => {
         expect(await processTurnIntents("[REMEMBER: x]", bash(command), { chatId: "1", origin: "T" }, gate)).toBe("staged");
       }
       expect(applied).toEqual([]);
-      expect(sent).toHaveLength(commands.length);
-      for (const message of sent) expect(message.text).toContain("gh mit fremdem oder unklarem Repo");
+      expect(proposals()).toHaveLength(commands.length);
+      for (const message of proposals()) expect(message.text).toContain("gh mit fremdem oder unklarem Repo");
     });
 
     test("ältere gekürzte Einträge ohne Einstufung: Vorschlag", async () => {
       const cut = `echo ${"x".repeat(MAX_COMMAND_CHARS + 100)}; gh api repos/fremd/x`.slice(0, MAX_COMMAND_CHARS);
       expect(await processTurnIntents("[REMEMBER: x]", bash(cut), { chatId: "1", origin: "T" }, gate)).toBe("staged");
       expect(applied).toEqual([]);
-      expect(sent[0]!.text).toContain("Bash mit gekürztem Befehl");
+      expect(proposals()[0]!.text).toContain("Bash mit gekürztem Befehl");
     });
 
     test("hochgeladene Datei bleibt fremd, auch zusammen mit erlaubten Werkzeugen", async () => {
@@ -266,8 +318,8 @@ describe("Einstufung im Tor", () => {
       expect(await processTurnIntents("[REMEMBER: aus PDF]", tools, { chatId: "1", origin: "Telegram", foreignInput: "hochgeladene Datei" }, gate)).toBe("staged");
       expect(await processTurnIntents("[REMIND: morgen 9 Uhr | Foto ansehen]", tools, { chatId: "1", origin: "Telegram", foreignInput: "Foto" }, gate)).toBe("staged");
       expect(applied).toEqual([]);
-      expect(sent[0]!.text).toContain("hochgeladene Datei");
-      expect(sent[1]!.text).toContain("Foto");
+      expect(proposals()[0]!.text).toContain("hochgeladene Datei");
+      expect(proposals()[1]!.text).toContain("Foto");
     });
   });
 
@@ -284,7 +336,16 @@ describe("Einstufung im Tor", () => {
       await processTurnIntents("[REMEMBER: aus PDF]", { uses: [] }, { chatId: "1", origin: "Telegram", foreignInput: "hochgeladene Datei" }, gate)
     ).toBe("staged");
     expect(applied).toEqual([]);
-    expect(sent[0].text).toContain("hochgeladene Datei");
+    expect(proposals()[0].text).toContain("hochgeladene Datei");
+  });
+
+  test("Telegram-Weiterleitung und fremdes Zitat (Issue #949): Merk-Tags nur als Vorschlag, auch ohne Werkzeuge", async () => {
+    for (const reason of [FORWARD_REASON, FOREIGN_QUOTE_REASON]) {
+      expect(await processTurnIntents("[REMEMBER: aus der Weiterleitung]", { uses: [] }, { chatId: "1", origin: "Telegram", foreignInput: reason }, gate)).toBe("staged");
+    }
+    expect(applied).toEqual([]);
+    expect(proposals().map(p => p.text).join("\n")).toContain(FORWARD_REASON);
+    expect(proposals().map(p => p.text).join("\n")).toContain(FOREIGN_QUOTE_REASON);
   });
 
   test("alle fünf Tags werden vorgeschlagen, auch reine Lösch- und Abschluss-Tags", async () => {
@@ -292,10 +353,10 @@ describe("Einstufung im Tor", () => {
     await processTurnIntents(text, WEBFETCH, { chatId: "1", origin: "T" }, gate);
     const [review] = Object.values(pendingOnDisk());
     expect(review.tags!.split("\n")).toHaveLength(5);
-    expect(sent[0].text).toContain("• Ziel: Buch schreiben | DEADLINE: Mai");
-    expect(sent[0].text).toContain("• Ziel erledigt: Steuererklärung");
-    expect(sent[0].text).toContain("• Ziel streichen: Marathon laufen");
-    expect(sent[0].text).toContain("• Fakt vergessen: alte Adresse");
+    expect(proposals()[0].text).toContain("• Vorgeschlagen wird: Ziel: Buch schreiben | DEADLINE: Mai");
+    expect(proposals()[0].text).toContain("• Vorgeschlagen wird: Ziel erledigt: Steuererklärung");
+    expect(proposals()[0].text).toContain("• Vorgeschlagen wird: Ziel streichen: Marathon laufen");
+    expect(proposals()[0].text).toContain("• Vorgeschlagen wird: Fakt vergessen: alte Adresse");
 
     applied = [];
     await processTurnIntents("[FORGET: Passwort-Hinweis von Alex]", WEBFETCH, { chatId: "1", origin: "T" }, gate);
@@ -336,16 +397,16 @@ describe("Einstufung im Tor", () => {
 
   test("Reines Web-Gespräch (Issue #117): Vorschlag bleibt dem Web-Gespräch zugeordnet, mit Herkunft", async () => {
     await processTurnIntents("[REMEMBER: x]", WEBFETCH, { chatId: `web:${WEB_ID}`, topicId: 5, origin: "Web-Gespräch" }, gate);
-    expect(sent[0].chatId).toBe(`web:${WEB_ID}`);
-    expect(sent[0].topicId).toBeUndefined();
-    expect(sent[0].text).toContain("(Web-Gespräch): Gespräch hat fremde Inhalte gesehen");
+    expect(proposals()[0].chatId).toBe(`web:${WEB_ID}`);
+    expect(proposals()[0].topicId).toBeUndefined();
+    expect(proposals()[0].text).toContain("(Web-Gespräch)");
     expect(Object.values(pendingOnDisk())[0].chatId).toBe(`web:${WEB_ID}`);
   });
 
   test("Chat ohne Telegram-ID und ohne gültige Web-Kennung: Vorschlag in den Direktchat mit Herkunft", async () => {
     await processTurnIntents("[REMEMBER: x]", WEBFETCH, { chatId: "web:abc", topicId: 5, origin: "Web-Gespräch" }, gate);
-    expect(sent[0].chatId).toBe("4242");
-    expect(sent[0].topicId).toBeUndefined();
+    expect(proposals()[0].chatId).toBe("4242");
+    expect(proposals()[0].topicId).toBeUndefined();
     expect(Object.values(pendingOnDisk())[0].chatId).toBe("4242");
   });
 
@@ -353,8 +414,8 @@ describe("Einstufung im Tor", () => {
     const outcome = await processTurnIntents("[REMEMBER: aus Bild]", { uses: [] }, { chatId: `web:${WEB_ID}`, origin: "Web-Gespräch", foreignInput: "Foto" }, gate);
     expect(outcome).toBe("staged");
     expect(applied).toEqual([]);
-    expect(sent[0].chatId).toBe(`web:${WEB_ID}`);
-    expect(sent[0].text).toContain("Foto");
+    expect(proposals()[0].chatId).toBe(`web:${WEB_ID}`);
+    expect(proposals()[0].text).toContain("Foto");
     // Auch das eigene Sprachtranskript folgt hier auf das fremde Bild.
     expect(await processTurnIntents("[REMEMBER: aus Sprache]", { uses: [] }, { chatId: `web:${WEB_ID}`, origin: "Web-Gespräch" }, gate)).toBe("staged");
     expect(applied).toEqual([]);
@@ -434,8 +495,8 @@ describe("WebUI", () => {
     const chat = createBotChat(webDeps(WEBFETCH));
     await chat.runTurn({ conversationId: WEB_ID, agent: "general", text: "lies", sink: nullSink });
     expect(applied).toEqual([]);
-    expect(sent[0].chatId).toBe(`web:${WEB_ID}`);
-    expect(sent[0].text).toContain("Web-Gespräch");
+    expect(proposals()[0].chatId).toBe(`web:${WEB_ID}`);
+    expect(proposals()[0].text).toContain("Web-Gespräch");
   });
 
   test("Web-Gespräch ohne fremde Werkzeuge: direkt", async () => {
@@ -449,7 +510,7 @@ describe("WebUI", () => {
     const chat = createBotChat(webDeps(undefined));
     await chat.runTurn({ conversationId: "abc", agent: "general", text: "hi", sink: nullSink });
     expect(applied).toEqual([]);
-    expect(sent[0].text).toContain("Werkzeugliste unbekannt");
+    expect(proposals()[0].text).toContain("Werkzeugliste unbekannt");
   });
 
   test("Telegram-Topic im Browser mit WebFetch: Vorschlag im Topic", async () => {
@@ -463,9 +524,9 @@ describe("WebUI", () => {
     });
     await chat.runTurn({ conversationId: "topic-9", agent: "research", text: "lies", sink: nullSink });
     expect(applied).toEqual([]);
-    expect(sent).toHaveLength(1);
-    expect(sent[0].chatId).toBe("-100123");
-    expect(sent[0].topicId).toBe(9);
+    expect(proposals()).toHaveLength(1);
+    expect(proposals()[0].chatId).toBe("-100123");
+    expect(proposals()[0].topicId).toBe(9);
   });
 });
 

@@ -16,6 +16,7 @@ import type { SendAndRecordInput } from "../src/lib/outbox";
 import type { Message } from "../src/lib/store/types";
 import { createReviewNotifier, createReviewResults, REVIEW_APPLY, REVIEW_DISCARD, REVIEW_TEXT, type WebPost } from "../src/lib/review-choices";
 import { setPendingReviewsFileForTests, setReviewNotifier, takePendingReview } from "../src/lib/session-distill";
+import { offerIndividualMemoryReviews } from "./review-fixture";
 import { createTelegramChoices } from "../src/lib/telegram-choices";
 import { createChoiceToolApproval, TOOL_ALLOW, TOOL_APPROVAL_TIMEOUT_MS, type ChoiceToolApproval } from "../src/lib/tool-approval";
 import { callBuiltinTool, registerBuiltinTool, setToolApprovalHandler } from "../src/lib/tools/registry";
@@ -226,6 +227,8 @@ describe("Denkauftrag ohne Telegram: Freigabe und Merk-Vorschlag", () => {
       expect(executions).toBe(1);
 
       // Merk-Tag nach Web-Abruf: Vorschlag, nicht angewendet, nur ins WebUI-Gespräch
+      expect(world.posted).toEqual([]);
+      await offerIndividualMemoryReviews();
       await waitFor(() => world.posted.length === 1, "Vorschlag in der WebUI");
       expect(world.applied).toEqual([]);
       expect(world.posted[0]!.conversationId).toBe(conversationId);
@@ -251,6 +254,7 @@ describe("Denkauftrag ohne Telegram: Freigabe und Merk-Vorschlag", () => {
       expect(world.sends[0]).toMatchObject({ chatId, choiceId: world.asked[0]!.choiceId });
       await decideChoice(world.asked[0]!.choiceId, TOOL_ALLOW, "telegram");
       await turn;
+      await offerIndividualMemoryReviews();
       await waitFor(() => world.sends.length === 2, "Vorschlag in Telegram");
       expect(world.sends[1]!.text).toContain("von einer Webseite");
       expect(world.posted).toEqual([]);
@@ -354,6 +358,7 @@ describe("Denkauftrag ohne Telegram: Freigabe, Vorschlag und Ergebnis ohne offen
 
       await decideChoice(approvalId, TOOL_ALLOW, "web");
       await turn;
+      await offerIndividualMemoryReviews();
       await waitFor(() => world.posted.length === 1, "Merk-Vorschlag");
       const reviewId = world.posted[0]!.post.choiceId!;
       history = (await loadHistory(conversationId))!;
@@ -388,6 +393,7 @@ describe("Merk-Vorschlag ohne Telegram: Kanal bleibt, auch wenn der Vorschlag fe
         projectRoot: process.cwd(),
         dmChatId: () => OWNER,
       });
+      await offerIndividualMemoryReviews();
       await waitFor(() => world.posted.length === 1, "Vorschlag");
       const choice = (await getChoice(world.posted[0]!.post.choiceId!))!;
       expect(choice.noTelegram).toEqual({ conversationId });

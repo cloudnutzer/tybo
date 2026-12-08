@@ -164,11 +164,11 @@ test("Art job in der Web-Schnittstelle, nur eigenes Gespräch, konkurrierender K
     expect(starts()).toBe(1);
     expect((await getChoice(choice.id))?.handlerError).toBeUndefined();
     expect((await port.view(choice.id, "topic-443")).state).toBe("done");
-    expect(deps.sent.at(-1)?.text).toContain("Lauf 2 startet");
+    expect(deps.sent.at(-1)?.text).toContain("Lauf 2 wartet auf Platz, Position 1");
   } finally { stop(); }
 });
 
-test("CLI-Fortsetzen lässt offene Frage ablaufen, ein verspäteter Handler sagt läuft schon", async () => {
+test("CLI-Fortsetzen lässt offene Frage ablaufen, ein verspäteter Handler sagt wartet auf Platz", async () => {
   await deps.offerResume!(await prepare());
   const choice = await question();
   const starts = waitingWatcher();
@@ -176,10 +176,10 @@ test("CLI-Fortsetzen lässt offene Frage ablaufen, ein verspäteter Handler sagt
   expect((await getChoice(choice.id))?.state).toBe("expired");
   await jobChoiceHandler(deps)({ ...choice, state: "done", result: { key: "resume", label: "Fortsetzen", via: "telegram", at: Date.now() } });
   expect(starts()).toBe(1);
-  expect(deps.sent.at(-1)?.text).toContain("läuft schon");
+  expect(deps.sent.at(-1)?.text).toContain("wartet auf Platz");
 });
 
-test("echter Klick auf einen per CLI abgelaufenen Knopf meldet läuft schon, in Web und Telegram", async () => {
+test("echter Klick auf einen per CLI abgelaufenen Knopf meldet wartet auf Platz, in Web und Telegram", async () => {
   await deps.offerResume!(await prepare());
   const choice = await question();
   await attachChoiceTelegram(choice.id, [{ chatId: "-100200", messageId: 42 }]);
@@ -187,14 +187,14 @@ test("echter Klick auf einen per CLI abgelaufenen Knopf meldet läuft schon, in 
   expect((await resumeJob(id, deps)).ok).toBe(true);
   const staleText = (c: { kind?: string; ref?: string }) => jobChoiceStaleText(root, c);
   const port = createChoicePort({ register, staleText, userId: "4711", groupId: () => "-100200", log: () => {} });
-  expect(await port.decide("topic-443", choice.id, "resume", "web")).toMatchObject({ status: "expired", message: `Job ${id} läuft schon.` });
+  expect(await port.decide("topic-443", choice.id, "resume", "web")).toMatchObject({ status: "expired", message: `Job ${id} wartet auf Platz.` });
   const answers: string[] = [];
   const telegram = createTelegramChoices({ owner: "4711", staleText, api: { editMessageReplyMarkup: async () => true } as any });
   await telegram.middleware({
     from: { id: 4711 }, callbackQuery: { data: `ch|${choice.id}|resume`, message: { chat: { id: -100200 }, message_id: 42 } },
     answerCallbackQuery: async ({ text }: { text: string }) => { answers.push(text); },
   } as any, async () => {});
-  expect(answers).toEqual([`Job ${id} läuft schon.`]);
+  expect(answers).toEqual([`Job ${id} wartet auf Platz.`]);
   expect(starts()).toBe(1);
   await prepare({ run: 2 });
   expect(await jobChoiceStaleText(root, choice)).toBeUndefined();

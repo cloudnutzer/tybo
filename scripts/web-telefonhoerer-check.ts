@@ -926,7 +926,7 @@ try {
     await shootAll("telefonhoerer-freigabe");
     await js(`document.querySelector("#call-approval-choices .choice-button.primary").click()`);
     check("Knopf entscheidet per POST, die Zeile verschwindet", (await waitFor(`document.getElementById("call-approval").hidden`, 5000)) && ctl.decided.join() === "ok", ctl.decided.join());
-    check("über den WebSocket ging für die Freigabe nichts hinaus", (await sent()).every(m => ["start", "pcm", "utterance_pause", "utterance_end", "played", "mute", "interrupt", "hangup"].includes(m.type)));
+    check("über den WebSocket ging für die Freigabe nichts hinaus", (await sent()).every(m => ["start", "pcm", "utterance_pause", "utterance_end", "played", "mute", "interrupt", "hangup", "diag"].includes(m.type)));
     await hangUp("Suche und Freigabe");
 
     // --- Verlauf nach einem Gespräch (Issue #260) -----------------------------------------

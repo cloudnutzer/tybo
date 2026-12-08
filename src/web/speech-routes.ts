@@ -5,7 +5,7 @@ import { detectMedia } from "./media-check";
 import { isConversationId, type ConversationStore } from "./store";
 import { parseTelegramConversationId, type TelegramConversation, type TelegramSource } from "./telegram";
 import { TEXT as TOPIC_TEXT } from "./topics";
-import { BodyTooLarge, discardBody, errorName, json, readLimitedBytes, type RouteRequest } from "./route-http";
+import { BodyTooLarge, discardBody, errorName, json, messageSource, readLimitedBytes, type RouteRequest } from "./route-http";
 import {
   isNothingUnderstood, MAX_SPEECH_BYTES, MAX_SPEECH_SECONDS, SPEECH_STT_TIMEOUT_MS, SPEECH_TEXT,
   type SpeechPort, type SpeechRecognition, type SpeechReservation,
@@ -143,7 +143,7 @@ export function createSpeechRoutes({ deps, store, hub, telegramHub, speechPendin
       let result;
       let started = false;
       try {
-        result = await target.send(conversation, transcript, undefined, auth.source, [], { speech: true, onDone: release, reservation });
+        result = await target.send(conversation, transcript, undefined, messageSource(auth), [], { speech: true, onDone: release, reservation });
         started = result.status === "started";
       } catch (e) {
         // Inzwischen gelöscht: die Nachricht wurde nicht gespeichert

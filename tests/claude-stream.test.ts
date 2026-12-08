@@ -19,6 +19,30 @@ import {
 
 type Event = Record<string, unknown>;
 
+describe("Kontext einzelner Claude-Anfragen (Issue #934)", () => {
+  // Synthetische Fixture mit nichtnulligen Werten, kein Mitschnitt eines echten Modelllaufs.
+  const fixture = readFileSync(new URL("./fixtures/claude-context.jsonl", import.meta.url), "utf8").trim().split("\n");
+  test("erste und letzte Hauptanfrage statt Turnsumme oder Subagent", () => {
+    expect(readStream(lines(fixture)).outcome).toMatchObject({ firstRequestContextTokens: 201200, lastRequestContextTokens: 205500 });
+    expect(readStream(lines(fixture.slice(0, -1))).outcome.lastRequestContextTokens).toBe(205500);
+  });
+  test("Verdichtung darf den letzten Wert verkleinern; doppelte Blöcke addieren nichts", () => {
+    const compacted = { type: "assistant", message: { id: "compact", usage: { input_tokens: 40000 }, content: [] } };
+    expect(readStream(lines([...fixture, compacted, compacted])).outcome).toMatchObject({
+      firstRequestContextTokens: 201200, lastRequestContextTokens: 40000,
+    });
+  });
+  test("ohne Messung unbekannt, Null gültig, ungültige Werte ersetzen keine Messung", () => {
+    expect(readStream(lines([result("ok", { usage: { input_tokens: 999999 } })])).outcome.lastRequestContextTokens).toBeUndefined();
+    for (const usage of [undefined, {}, { input_tokens: -1 }, { input_tokens: "5" }, { input_tokens: Infinity },
+      { input_tokens: 2, cache_read_input_tokens: -1 }, { input_tokens: 2, cache_creation_input_tokens: null },
+      { input_tokens: Number.MAX_VALUE, cache_creation_input_tokens: Number.MAX_VALUE }]) {
+      expect(readStream(lines([...fixture, { type: "assistant", message: { usage, content: [] } }])).outcome.lastRequestContextTokens).toBe(205500);
+    }
+    expect(readStream(lines([{ type: "assistant", message: { usage: { input_tokens: 0 }, content: [] } }])).outcome.lastRequestContextTokens).toBe(0);
+  });
+});
+
 /** Zeilen mit Zeitpunkt; ohne Angabe eine Sekunde Abstand */
 function lines(events: (Event | string)[], times?: number[]) {
   return events.map((e, i) => ({ line: typeof e === "string" ? e : JSON.stringify(e), at: times?.[i] ?? i * 1000 }));

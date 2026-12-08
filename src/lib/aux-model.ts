@@ -153,7 +153,7 @@ export async function callAux(
           : target.model.includes("opus")
             ? { effort: "high" }
             : { effort: "" }),
-        ...(opts?.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
+        ...(opts?.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : { lean: true }),
         timeoutMs,
         cwd: process.cwd(),
         ...(opts?.quiet ? { quiet: true } : {}),

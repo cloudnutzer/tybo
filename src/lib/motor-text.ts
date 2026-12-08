@@ -1,5 +1,6 @@
 /** Reine Motoranzeige: nur übergebene Daten, Zeitzone und Uhrzeit; keine Dienste. */
 import { BRAND } from "../brand";
+import { AGY_SELECTION_BLOCKED } from "./engines/agy-release";
 import type { EnginePreview, EnginePreviewStage } from "./engine-choice";
 import type { StageStatus } from "./engine-stage-view";
 import { windowCounts } from "./engine-switch";
@@ -7,8 +8,9 @@ import { formatShortSwitchTime, formatSwitchTime, switchWindowLabel } from "./en
 import type { UsageReading } from "./engines/usage";
 
 export const MOTOR_TEXT = {
+  agyLocked: AGY_SELECTION_BLOCKED,
   unavailable: "Die Motor-Wahl ist hier nicht verfügbar.",
-  usage: "Wechseln: /motor claude · /motor codex · /motor opencode · /motor api · /motor standard · Werkzeuge: /motor werkzeuge\nNeu messen: /motor pruefen · Automatik: /motor auto an, /motor auto aus",
+  usage: "Wechseln: /motor claude · /motor codex · /motor opencode · /motor api · /motor agy · /motor standard · Werkzeuge: /motor werkzeuge\nNeu messen: /motor pruefen · Automatik: /motor auto an, /motor auto aus",
   busy: "In diesem Gespräch läuft gerade eine Antwort. Erst /stop, dann /motor.",
   fileInvalid: "config/settings.json ist ungültig, der Motor wurde nicht geändert. Bitte die Datei reparieren oder löschen.",
   notSaved: "Der Motor konnte nicht gespeichert werden.",
@@ -64,7 +66,7 @@ function measuredAge(reading: UsageReading, now: number): string {
 /** Sperrfenster, sonst höchster bekannter Stand der für die Stufe zählenden Fenster. */
 function stageReading(stage: EnginePreviewStage, now: number): Extract<UsageReading, { state: "known" }> | undefined {
   const known = stage.windows.filter((reading): reading is Extract<UsageReading, { state: "known" }> => reading.state === "known"
-    && (!reading.resetsAt || Date.parse(reading.resetsAt) > now) && windowCounts(stage, stage.model, reading.id));
+    && (!reading.resetsAt || Date.parse(reading.resetsAt) > now) && windowCounts(stage, stage.model, reading.id, reading.agy, reading.models));
   if (stage.state === "blocked" && stage.window) return known.find(reading => reading.id === stage.window);
   return known.sort((a, b) => b.percent - a.percent || Date.parse(b.measuredAt) - Date.parse(a.measuredAt))[0];
 }
@@ -85,7 +87,9 @@ function stageLine(stage: EnginePreviewStage, timeZone: string, now: number): st
 }
 
 export function motorNotReadyNote(preview: EnginePreview, engine: string): string {
-  const status = preview.available.find(entry => entry.engine === engine);
+  const stage = preview.stages.find(entry => entry.engine === engine && entry.state === "not_ready");
+  const status = preview.available.find(entry => entry.engine === engine)
+    ?? (stage ? { label: stage.label, ready: false, message: stage.message } : undefined);
   if (!status || status.ready) return "";
   const why = status.message ? ` (${status.message})` : "";
   if (engine === "claude") return `\n${status.label} ist gerade nicht bereit${why}. ${MOTOR_TEXT.claudeNotReady}`;

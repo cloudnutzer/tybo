@@ -51,7 +51,7 @@ import { queueMemoryNotice } from "./notices";
  */
 import type { ChoiceConversation } from "../choices";
 import { addKnowledge } from "../knowledge-base";
-import { getStore, type Backend } from "../store";
+import { getStore, storeOr, type Backend } from "../store";
 import { memoryFilePath } from "../store/file/memory";
 import { readLocalMemory } from "../store/local-import-state";
 import { readOpenGoals } from "../store/supabase/memory";
@@ -61,7 +61,8 @@ import type { MemoryStore } from "../store/ports";
 import { prepareReminder, reminderChat, reminderFailureText, type ReminderFailure } from "../schedule/remind";
 import { getScheduleStore } from "../schedule/store";
 import { parseDeadline } from "../when";
-import { memoryContext, memorySelection, type MemorySelection } from "./context";
+import { readPromptMemory } from "../store/prompt-memory-cache";
+import { memoryContext, memorySelection, type MemorySelection, type MemoryContextDeps } from "./context";
 import { factsList, goalsList } from "./format";
 import { isVague, parseMemoryIntents, type MemoryIntent } from "./intents";
 import { containsSecret, secretRefusedText } from "./secrets";
@@ -255,15 +256,22 @@ export const listFacts = (): Promise<string> => memory().facts().then(factsList)
  * nach Relevanz ausgewählt. Datei: wie vor #316 vollständig, ohne Kürzung
  * und ohne Embedding-Anfrage.
  */
-export function getMemoryContext(userMessage?: string): Promise<string> {
-  if (getStore().backend === "file") return memoryContext(memory(), undefined, { budget: Infinity });
-  return memoryContext(memory(), userMessage);
+export async function getMemoryContext(userMessage?: string, deps: MemoryContextDeps = {}): Promise<string> {
+  return (await getMemorySelection(userMessage, deps)).context;
 }
 
-/** Wie getMemoryContext, nennt dazu die gezeigten Fakten (Issue #523) */
-export function getMemorySelection(userMessage?: string): Promise<MemorySelection> {
-  if (getStore().backend === "file") return memorySelection(memory(), undefined, { budget: Infinity });
-  return memorySelection(memory(), userMessage);
+/** Sprachkontext ohne Prompt-Speicher: Datei vollständig, Supabase mit Standardbudget; nicht bereiter Store bleibt leer. */
+export function getFreshMemoryContext(): Promise<string> {
+  return storeOr("", store => memoryContext(store.memory, undefined, store.backend === "file" ? { budget: Infinity } : {}));
+}
+
+/** Wie getMemoryContext, nennt dazu die gezeigten Fakten (Issue #523). */
+export function getMemorySelection(userMessage?: string, deps: MemoryContextDeps = {}): Promise<MemorySelection> {
+  const store = getStore();
+  const options = { ...deps, readEntries: () => readPromptMemory(store.memory) };
+  return store.backend === "file"
+    ? memorySelection(store.memory, undefined, { ...options, budget: Infinity })
+    : memorySelection(store.memory, userMessage, options);
 }
 
 // ---------------------------------------------------------------------------

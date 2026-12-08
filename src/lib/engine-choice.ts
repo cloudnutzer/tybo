@@ -32,6 +32,8 @@ import {
   OPENCODE_MODEL_PATTERN,
   SELECTABLE_ENGINES,
   type SelectableEngine,
+  type ConfiguredEngine,
+  type Settings,
 } from "./settings";
 import { resolveAgentModel, resolveAgentEffort, settingsKey, type AgentResolveDeps } from "../agents/base";
 import { getAgentConfigOrGeneral } from "../agents";
@@ -42,9 +44,16 @@ import { readUsage, type UsageReading } from "./engines/usage";
 import { engineStageViews, type StageView } from "./engine-stage-view";
 import { syncEngineAuto } from "./engine-auto-sync";
 import { checkEnginesNow, type EngineCheckNowResult } from "./engine-check-now";
+import { agyAuthCacheKey, resolveAgyAuth, currentAgyUsageBinding } from "./engines/agy-auth";
+import { agyReadiness } from "./engines/agy";
+import { agyModelCatalog, requireAgyModel, AgyModelError } from "./engines/agy-models";
+import { AGY_RELEASE, AGY_SELECTION_BLOCKED, agyReleaseProblem, agyRightsProblem, type AgyRelease } from "./engines/agy-release";
 import { createToolParitySnapshot, type ToolParitySnapshot } from "./engines/tool-parity";
+import { cleanEngineMessage } from "../web/engines";
 
 export { SELECTABLE_ENGINES, type SelectableEngine };
+/** Nur Bestandsanzeigen; agy wird dadurch nicht auswählbar. */
+export const TOOL_STATUS_ENGINES = [...SELECTABLE_ENGINES, "agy"] as const;
 
 /** Anzeigename eines Motors in Meldungen und unter der Antwort */
 export const ENGINE_LABELS: Record<EngineId, string> = {
@@ -52,6 +61,7 @@ export const ENGINE_LABELS: Record<EngineId, string> = {
   codex: "Codex",
   opencode: "OpenCode",
   api: "Anthropic API",
+  agy: "Google Antigravity",
 };
 
 export function engineLabel(id: EngineId): string {
@@ -63,6 +73,7 @@ export type EngineSource = "topic" | "agent" | "settings" | "env" | "code" | "au
 
 export interface EngineChoiceDeps extends AgentResolveDeps {
   env: () => Record<string, string | undefined>;
+  agyRelease: AgyRelease;
   checkEngine: (id: EngineId) => Promise<EngineStatus>;
   log: (line: string) => void;
   now: () => number;
@@ -77,6 +88,7 @@ const defaultDeps: EngineChoiceDeps = {
   getSettings,
   getAgentConfig: getAgentConfigOrGeneral,
   env: () => process.env,
+  agyRelease: AGY_RELEASE,
   checkEngine,
   log: (line) => console.warn(line),
   now: Date.now,
@@ -108,7 +120,7 @@ function envEngine(d: EngineChoiceDeps, quiet = false): SelectableEngine | undef
 }
 
 /** Standard-Motor ohne Ausnahme: Einstellungsdatei, .env, Claude Code */
-export function defaultEngineSetting(deps?: Partial<EngineChoiceDeps>, quiet = false): { engine: SelectableEngine; source: Exclude<EngineSource, "topic" | "agent" | "auto"> } {
+export function defaultEngineSetting(deps?: Partial<EngineChoiceDeps>, quiet = false): { engine: ConfiguredEngine; source: Exclude<EngineSource, "topic" | "agent" | "auto"> } {
   const d = resolveDeps(deps);
   const fromSettings = d.getSettings().engine?.default;
   if (fromSettings) return { engine: fromSettings, source: "settings" };
@@ -117,16 +129,21 @@ export function defaultEngineSetting(deps?: Partial<EngineChoiceDeps>, quiet = f
   return { engine: "claude", source: "code" };
 }
 
+function bindAgyStages(order: Stage[], d: EngineChoiceDeps): Stage[] {
+  const agy = currentAgyUsageBinding(d.env());
+  return order.map(stage => stage.engine === "agy" ? { ...stage, agy } : stage);
+}
+
 /** Allgemeine Reihenfolge ohne Gesprächswunsch; api bleibt ausschließlich an erster Stelle. */
 export function generalOrder(deps?: Partial<EngineChoiceDeps>): Stage[] {
   const d = resolveDeps(deps);
   const settings = d.getSettings();
   const standard = { engine: defaultEngineSetting({ ...d, getSettings: () => settings }).engine };
-  return turnOrder(undefined, standard, engineBackups(settings));
+  return bindAgyStages(turnOrder(undefined, standard, engineBackups(settings)), d);
 }
 
 /** Eingestellter Motor eines Gesprächs, ohne Verfügbarkeitsprüfung */
-export function configuredEngine(sessionKey: string, agentName: string, deps?: Partial<EngineChoiceDeps>, quiet = false): { engine: SelectableEngine; source: Exclude<EngineSource, "auto"> } {
+export function configuredEngine(sessionKey: string, agentName: string, deps?: Partial<EngineChoiceDeps>, quiet = false): { engine: ConfiguredEngine; source: Exclude<EngineSource, "auto"> } {
   const d = resolveDeps(deps);
   const fromTopic = d.getSettings().engine?.topics?.[sessionKey];
   if (fromTopic) return { engine: fromTopic, source: "topic" };
@@ -134,14 +151,14 @@ export function configuredEngine(sessionKey: string, agentName: string, deps?: P
 }
 
 /** Motor ohne Gesprächswahl: Agent (wie Modell und Effort aufgelöst), sonst Standard. */
-export function agentEngineSetting(agentName: string, deps?: Partial<EngineChoiceDeps>, quiet = false): { engine: SelectableEngine; source: Exclude<EngineSource, "topic" | "auto"> } {
+export function agentEngineSetting(agentName: string, deps?: Partial<EngineChoiceDeps>, quiet = false): { engine: ConfiguredEngine; source: Exclude<EngineSource, "topic" | "auto"> } {
   const d = resolveDeps(deps);
   const engine = d.getSettings().agents?.[settingsKey(agentName)]?.engine;
   return engine ? { engine, source: "agent" } : defaultEngineSetting(d, quiet);
 }
 
 /** Ausnahme des Gesprächs (/motor), sonst undefined */
-export function topicEngine(sessionKey: string, deps?: Partial<EngineChoiceDeps>): SelectableEngine | undefined {
+export function topicEngine(sessionKey: string, deps?: Partial<EngineChoiceDeps>): ConfiguredEngine | undefined {
   return resolveDeps(deps).getSettings().engine?.topics?.[sessionKey];
 }
 
@@ -215,7 +232,7 @@ export function stageLabel(stage: Stage): string {
 
 interface ResolvedCommon {
   /** Eingestellter Wunschmotor, unabhängig von der tatsächlich gewählten Stufe. */
-  requested: SelectableEngine;
+  requested: ConfiguredEngine;
   source: EngineSource;
   /** Vollständige Reihenfolge, einmal zu Beginn des Turns bestimmt. */
   order: readonly Stage[];
@@ -248,20 +265,44 @@ export interface NoFreeStage extends ResolvedCommon {
 export type ResolvedEngine = ResolvedStage | NoFreeStage;
 
 /** Ein unklarer Login darf eine bestehende Claude-Session nicht verwerfen. */
-export function engineIsReady(engine: EngineId, status: EngineStatus): boolean {
+export function engineIsReady(engine: EngineId, status: EngineStatus, release?: AgyRelease): boolean {
+  if (engine === "agy") return !!status.agy && agyReadiness(status.installed && status.loggedIn, status.agy, release).ready;
   return status.installed && (status.loggedIn || (engine === "claude" && status.loginUnknown === true));
 }
 
-/** Versuche tragen aufgelöste Modelle; Codex und OpenCode haben nur eine Stufe je Motor. */
+/** Auswahlprüfung verwendet ausschließlich den beim Turn erfassten Zugang. */
+async function inspectChoiceEngine(engine: EngineId, d: EngineChoiceDeps): Promise<EngineStatus> {
+  const unavailable = (message?: string): EngineStatus => ({ engine, checked: true, installed: false, loggedIn: false, ...(message ? { message } : {}) });
+  if (engine === "agy") {
+    const problem = agyReleaseProblem(resolveAgyAuth(d.env()), d.agyRelease) ?? agyRightsProblem(d.getSettings().engine?.agy?.sandbox);
+    if (problem) return unavailable(problem);
+  }
+  let status: EngineStatus;
+  try { status = await d.checkEngine(engine); }
+  catch { return unavailable(); }
+  if (engine !== "agy") return status;
+  if (!status.agy || status.agy.cacheKey !== agyAuthCacheKey(d.env())) {
+    return unavailable("agy: Zugangsstatus gehört nicht zur aktuellen Anmeldung. Bitte erneut prüfen.");
+  }
+  const ready = agyReadiness(status.installed && status.loggedIn, status.agy, d.agyRelease);
+  if (ready.ready) {
+    try { requireAgyModel(engineModelAndEffort("agy", "general", d), agyModelCatalog(d.env())); }
+    catch (error) { return { ...status, loggedIn: false, message: error instanceof AgyModelError ? error.message : "agy: Modellkatalog nicht prüfbar." }; }
+  }
+  return { ...status, loggedIn: ready.ready, ...(ready.message ? { message: ready.message } : {}) };
+}
+
+/** Versuche tragen aufgelöste Modelle; Codex, OpenCode und agy haben nur eine Stufe je Motor. */
 export function triedStageIds(order: readonly Stage[], modelOf: (stage: Stage) => string | undefined, tried: readonly Stage[]): Set<StageId> {
   return new Set(order.filter(stage => tried.some(attempt => attempt.engine === stage.engine
-    && (stage.engine === "codex" || stage.engine === "opencode" || sessionModel(modelOf(stage)) === sessionModel(attempt.model))))
+    && (stage.engine === "codex" || stage.engine === "opencode" || stage.engine === "agy" || sessionModel(modelOf(stage)) === sessionModel(attempt.model))))
     .map(stageId));
 }
 
 export type EnginePreviewStage = StageView & {
   label: string;
   windows: readonly UsageReading[];
+  agy?: Stage["agy"];
 }
 
 export interface EnginePreview {
@@ -289,25 +330,31 @@ export interface EnginePreviewSnapshot {
 }
 
 /** Nur lesen: Einstellungen, Uhr und Sperren einmal festhalten, jeden Motor einmal prüfen. */
-export async function prepareEnginePreview(deps?: Partial<EngineChoiceDeps>): Promise<EnginePreviewSnapshot> {
+export async function prepareEnginePreview(deps?: Partial<EngineChoiceDeps>, additionalEngines: readonly EngineId[] = []): Promise<EnginePreviewSnapshot> {
   const resolved = resolveDeps(deps);
   const settings = resolved.getSettings();
   const now = resolved.now();
-  const d = { ...resolved, getSettings: () => settings, now: () => now };
+  const env = Object.freeze({ ...resolved.env() });
+  const d = { ...resolved, getSettings: () => settings, now: () => now, env: () => env };
   const hasBackups = engineBackups(settings).length > 0;
   const auto = engineAuto(settings);
-  const usage = hasBackups ? await d.readUsage(now) : { claude: [], codex: [], opencode: [], api: [] };
+  const agy = currentAgyUsageBinding(d.env());
+  const usage = hasBackups ? await d.readUsage(now) : { claude: [], codex: [], opencode: [], api: [], agy: [] };
   const state = hasBackups
-    ? applyMeasurement(syncAuto(expireBlocks(structuredClone(d.readSwitchState()), now), auto, usage, now), usage, now, auto)
+    ? applyMeasurement(syncAuto(expireBlocks(structuredClone(d.readSwitchState()), now), auto, usage, now, agy), usage, now, auto, agy)
     : null;
-  const available = await Promise.all(SELECTABLE_ENGINES.map(async engine => {
+  const engines: EngineId[] = [...new Set([...SELECTABLE_ENGINES, ...additionalEngines])];
+  if (!engines.includes("agy") && (generalOrder(d).some(stage => stage.engine === "agy")
+    || Object.values(settings.engine?.topics ?? {}).includes("agy")
+    || Object.values(settings.agents ?? {}).some(agent => agent.engine === "agy"))) engines.push("agy");
+  const available = await Promise.all(engines.map(async engine => {
     let status: EngineStatus;
-    try { status = await d.checkEngine(engine); }
+    try { status = await inspectChoiceEngine(engine, d); }
     catch { status = { engine, checked: true, installed: false, loggedIn: false }; }
-    const ready = engineIsReady(engine, status);
+    const ready = engineIsReady(engine, status, d.agyRelease);
     return { engine, label: engineLabel(engine), ready, ...(!ready && status.message ? { message: status.message } : {}) };
   }));
-  const ready = Object.fromEntries(available.map(status => [status.engine, status])) as unknown as SwitchReady;
+  const ready = { agy: { ready: false }, ...Object.fromEntries(available.map(status => [status.engine, status])) } as SwitchReady;
   return { deps: d, now, usage, state, ready, available };
 }
 
@@ -317,7 +364,8 @@ export function previewEngineChoice(wish: Stage, agentName: string, snapshot: En
   const base = { id: stageId(wish), engine: wish.engine, ...(model ? { model } : {}) };
   const status = snapshot.ready[wish.engine];
   if (!status.ready) return { ...base, state: "not_ready", ...(status.message ? { message: status.message } : {}) };
-  const block = snapshot.state && stageBlock(wish, model, snapshot.state, snapshot.now);
+  const boundWish = wish.engine === "agy" ? { ...wish, agy: currentAgyUsageBinding(snapshot.deps.env()) } : wish;
+  const block = snapshot.state && stageBlock(boundWish, model, snapshot.state, snapshot.now);
   if (block) return { ...base, state: "blocked", cause: block.cause, blockedUntil: block.until, resetKnown: block.resetKnown,
     ...(block.window ? { window: block.window } : {}) };
   return { ...base, state: answering?.id === base.id && answering.model === model ? "answering" : "free" };
@@ -327,22 +375,23 @@ export function previewEngineChoice(wish: Stage, agentName: string, snapshot: En
 export async function previewEngine(sessionKey: string, agentName: string, deps?: Partial<EngineChoiceDeps>, snapshot?: EnginePreviewSnapshot): Promise<EnginePreview> {
   const resolved = snapshot?.deps ?? resolveDeps(deps);
   const settings = resolved.getSettings();
-  const d = { ...resolved, getSettings: () => settings };
+  const env = Object.freeze({ ...resolved.env() });
+  const d = { ...resolved, getSettings: () => settings, env: () => env };
   const configured = configuredEngine(sessionKey, agentName, d, true);
   const standard = defaultEngineSetting(d, true);
   const backups = engineBackups(settings);
   const auto = engineAuto(settings);
-  const order = turnOrder({ engine: configured.engine }, { engine: standard.engine }, backups);
+  const order = bindAgyStages(turnOrder({ engine: configured.engine }, { engine: standard.engine }, backups), d);
   const modelOf = (stage: Stage) => stage.model ?? engineModelAndEffort(stage.engine, agentName, d).model;
   const inspect = async (engine: EngineId): Promise<EngineStatus> => {
-    try { return await d.checkEngine(engine); }
+    try { return await inspectChoiceEngine(engine, d); }
     catch { return { engine, checked: true, installed: false, loggedIn: false }; }
   };
   const base = { configured, standard, hasBackups: backups.length > 0, auto };
   if (!backups.length) {
     // Keine Mess-/Zustandsdatei, keine Claude-Prüfung, wie im alten Turn-Pfad.
     const status = configured.engine === "claude" ? undefined : await inspect(configured.engine);
-    const unavailable = status && !(status.installed && status.loggedIn);
+    const unavailable = status && !engineIsReady(configured.engine, status, d.agyRelease);
     const engine = unavailable ? "claude" : configured.engine;
     const stages = order.map((stage): EnginePreviewStage => ({
       id: stageId(stage), engine: stage.engine, label: engineLabel(stage.engine), model: modelOf(stage), windows: [],
@@ -359,7 +408,8 @@ export async function previewEngine(sessionKey: string, agentName: string, deps?
   }
   const { now, usage, state, available, ready } = snapshot ?? await prepareEnginePreview(d);
   const view = engineStageViews(order, modelOf, state!, ready, now);
-  const stages = view.stages.map(stage => ({ ...stage, label: engineLabel(stage.engine), windows: usage[stage.engine] }));
+  const stages = view.stages.map((stage, index) => ({ ...stage, label: engineLabel(stage.engine), windows: usage[stage.engine],
+    ...(order[index].agy ? { agy: order[index].agy } : {}) }));
   const { picked } = view;
   const answering = picked.kind === "stage" ? stages[picked.index] : null;
   return { ...base, stages, answering, available,
@@ -377,25 +427,27 @@ export async function previewEngine(sessionKey: string, agentName: string, deps?
 export async function resolveEngine(sessionKey: string, deps: Partial<EngineChoiceDeps> | undefined, turn: { agentName: string; tried?: readonly Stage[] }): Promise<ResolvedEngine> {
   const resolved = resolveDeps(deps);
   const settings = resolved.getSettings();
-  const d = { ...resolved, getSettings: () => settings };
+  const env = Object.freeze({ ...resolved.env() });
+  const d = { ...resolved, getSettings: () => settings, env: () => env };
   const { engine: requested, source } = configuredEngine(sessionKey, turn.agentName, d);
   const backups = engineBackups(settings);
-  const order = turnOrder({ engine: requested }, { engine: defaultEngineSetting(d).engine }, backups);
+  const order = bindAgyStages(turnOrder({ engine: requested }, { engine: defaultEngineSetting(d).engine }, backups), d);
   if (backups.length) {
     const now = d.now();
     const auto = engineAuto(settings);
+    const agy = currentAgyUsageBinding(d.env());
     const usage = await d.readUsage(now);
     const { state } = await d.updateSwitchState(state =>
-      applyMeasurement(syncAuto(expireBlocks(state, now), auto, usage, now), usage, now, auto));
+      applyMeasurement(syncAuto(expireBlocks(state, now), auto, usage, now, agy), usage, now, auto, agy));
     const ready: Record<EngineId, SwitchReady[EngineId]> = {
-      claude: { ready: false }, codex: { ready: false }, opencode: { ready: false }, api: { ready: false },
+      claude: { ready: false }, codex: { ready: false }, opencode: { ready: false }, api: { ready: false }, agy: { ready: false },
     };
     const statuses: Partial<Record<EngineId, EngineStatus>> = {};
     await Promise.all([...new Set<EngineId>([...order.map(stage => stage.engine), ...generalOrder(d).map(stage => stage.engine), "claude"])].map(async engine => {
       try {
-        const status = await d.checkEngine(engine);
+        const status = await inspectChoiceEngine(engine, d);
         statuses[engine] = status;
-        ready[engine] = { ready: engineIsReady(engine, status),
+        ready[engine] = { ready: engineIsReady(engine, status, d.agyRelease),
           ...(status.message ? { message: status.message } : {}) };
       } catch { /* Eine werfende Prüfung gilt als nicht bereit. */ }
       if (ready[engine].ready) markCheckReady(sessionKey, engine);
@@ -416,28 +468,29 @@ export async function resolveEngine(sessionKey: string, deps: Partial<EngineChoi
     const reason = picked.skipped.map(skipped => `${stageLabel(skipped.stage)}: ${skipped.reason === "blocked"
       ? `${skipped.block.cause}${skipped.block.window || skipped.block.family || skipped.block.model
         ? ` (${skipped.block.window ?? skipped.block.family ?? skipped.block.model})` : ""}`
-      : skipped.reason === "tried" ? "bereits versucht" : "nicht bereit"}`).join("; ");
+      : skipped.reason === "tried" ? "bereits versucht" : skipped.message ?? "nicht bereit"}`).join("; ");
     return { ...common, kind: "stage", engine: stage.engine, stage, stageId: stageId(stage),
       ...engineModelAndEffort(stage.engine, turn.agentName, d, stage, d.log),
       source: picked.index > 0 ? "auto" : source, ...(reason ? { reason } : {}) };
   }
   // Ohne Ersatzstufen: keine Zustands-/Messdatei und keine Claude-Prüfung.
   const legacy = (engine: EngineId): ResolvedStage => ({ kind: "stage", engine, requested, source,
-    stage: { engine }, stageId: engine, order, skipped: [] });
+    stage: order.find(stage => stage.engine === engine) ?? { engine }, stageId: engine, order, skipped: [] });
   if (requested === "claude") return legacy("claude");
   let status: EngineStatus;
   try {
-    status = await d.checkEngine(requested);
+    status = await inspectChoiceEngine(requested, d);
   } catch {
     status = { engine: requested, checked: true, installed: false, loggedIn: false };
   }
-  if (status.installed && status.loggedIn) {
+  if (engineIsReady(requested, status, d.agyRelease)) {
     markCheckReady(sessionKey, requested);
     return legacy(requested);
   }
   d.log(`[Motor] ${engineLabel(requested)} für ${sessionKey} nicht bereit (${status.message ?? "nicht installiert oder nicht angemeldet"}), antworte mit Claude Code`);
-  const notice = shouldNotifyUnavailable(sessionKey, requested) ? unavailableNotice(requested, status.message) : undefined;
-  return { ...legacy("claude"), ...(notice ? { notice } : {}) };
+  const blocked = (requested as EngineId) === "agy" && status.agy?.access.state === "blocked";
+  const notice = !blocked && shouldNotifyUnavailable(sessionKey, requested) ? unavailableNotice(requested, status.message) : undefined;
+  return { ...legacy("claude"), ...(blocked ? { skipped: [{ stage: { engine: requested }, index: 0, reason: "not_ready" as const }] } : {}), ...(notice ? { notice } : {}) };
 }
 
 /**
@@ -472,6 +525,11 @@ export function engineModelAndEffort(
   if (engine === "opencode") {
     const opencode = getS().engine?.opencode;
     return { ...(opencode?.model ? { model: opencode.model } : {}), ...(opencode?.variant ? { effort: opencode.variant } : {}) };
+  }
+  // Ein Schlüsselstart ohne ausdrückliches, bepreistes Modell ist gesperrt (0032).
+  if (engine === "agy") {
+    const agy = getS().engine?.agy;
+    return { model: agy?.model ?? "gemini-4-neon", effort: agy?.effort ?? "medium" };
   }
   return {};
 }
@@ -544,8 +602,26 @@ export function sessionModel(model: string | undefined): string {
   return model ?? "";
 }
 
+/**
+ * /motor agy: wählbar, sobald die Anmeldeart gültig und freigegeben ist und die
+ * Rechte auf Voller Zugriff stehen. Ob agy angemeldet ist, zeigt erst der Lauf;
+ * bis dahin antwortet die nächste Stufe, ohne Ersatzstufen Claude Code.
+ */
+export function agyTopicProblem(env: Record<string, string | undefined> = process.env, release: AgyRelease = AGY_RELEASE,
+  settings: Settings = getSettings()): string | undefined {
+  const auth = resolveAgyAuth(env);
+  if (!auth.mode) return auth.problem ?? AGY_SELECTION_BLOCKED;
+  if (!release[auth.mode]) return AGY_SELECTION_BLOCKED;
+  return agyRightsProblem(settings.engine?.agy?.sandbox);
+}
+
 /** Ausnahme für ein Gespräch setzen (engine) oder entfernen (null), in der Schreibkette der Einstellungen */
-export async function setTopicEngine(sessionKey: string, engine: SelectableEngine | null): Promise<void> {
+export async function setTopicEngine(sessionKey: string, engine: ConfiguredEngine | null,
+  agyProblem: () => string | undefined = () => agyTopicProblem()): Promise<void> {
+  if (engine === "agy") {
+    const problem = agyProblem();
+    if (problem) throw new Error(problem);
+  } else if (engine !== null && !isSelectableEngine(engine)) throw new Error("Motor ist nicht zur Auswahl freigegeben.");
   await updateSettings((current) => {
     const section = { ...(current.engine ?? {}) };
     const topics = { ...(section.topics ?? {}) };
@@ -584,12 +660,14 @@ export function createEngineCommandServices(deps?: Partial<EngineChoiceDeps> & {
     if (!result.hasBackups) result.available = await available(checkOnce);
     return result;
   };
-  const available = (check: EngineChoiceDeps["checkEngine"]) => Promise.all(SELECTABLE_ENGINES.map(async engine => {
+  const available = (check: EngineChoiceDeps["checkEngine"], engines: readonly EngineId[] = SELECTABLE_ENGINES) => Promise.all(engines.map(async engine => {
     let status: EngineStatus;
     try { status = await check(engine); }
     catch { status = { engine, checked: true, installed: false, loggedIn: false }; }
-    const ready = status.installed && status.loggedIn;
-    return { engine, label: engineLabel(engine), ready, ...(!ready && status.message ? { message: status.message } : {}) };
+    const ready = engineIsReady(engine, status, d.agyRelease);
+    const label = engineLabel(engine);
+    const message = engine === "agy" ? cleanEngineMessage({ ...status, label }) : status.message;
+    return { engine, label, ready, ...(!ready && message ? { message } : {}) };
   }));
   return {
     preview,
@@ -598,14 +676,15 @@ export function createEngineCommandServices(deps?: Partial<EngineChoiceDeps> & {
         engine: { ...current.engine, auto: { ...current.engine?.auto, enabled } },
       }));
       const runtime = { readSettings: d.getSettings, readState: d.readSwitchState, updateState: d.updateSwitchState,
-        readUsage: d.readUsage, now: d.now };
+        readUsage: d.readUsage, now: d.now, agyBinding: () => currentAgyUsageBinding(d.env()) };
       await syncEngineAuto(runtime);
       const settings = d.getSettings();
       const auto = engineAuto(settings);
+      const agy = currentAgyUsageBinding(d.env());
       if (enabled) {
         const now = d.now();
         const usage = await d.readUsage(now);
-        await d.updateSwitchState(state => applyMeasurement(state, usage, now, auto));
+        await d.updateSwitchState(state => applyMeasurement(state, usage, now, auto, agy));
       }
       return { enabled: settings.engine?.auto?.enabled === true, auto, hasBackups: engineBackups(settings).length > 0 };
     },
@@ -622,10 +701,12 @@ export function createEngineCommandServices(deps?: Partial<EngineChoiceDeps> & {
     standard: () => defaultEngineSetting(d),
     inherited: agent => agentEngineSetting(agent, d),
     available: () => available(d.checkEngine),
+    toolAvailability: () => available(d.checkEngine, TOOL_STATUS_ENGINES),
     async setTopic(sessionKey, engine) {
-      if (engine !== null && !isSelectableEngine(engine)) throw new Error("Unbekannter Motor");
-      await setTopicEngine(sessionKey, engine);
+      if (engine !== null && engine !== "agy" && !isSelectableEngine(engine)) throw new Error("Unbekannter Motor");
+      await setTopicEngine(sessionKey, engine, () => agyTopicProblem(d.env(), d.agyRelease, d.getSettings()));
     },
+    agyProblem: () => agyTopicProblem(d.env(), d.agyRelease, d.getSettings()),
   };
 }
 

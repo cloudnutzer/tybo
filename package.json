@@ -1,6 +1,6 @@
 {
   "name": "tybo",
-  "version": "2.20.0",
+  "version": "2.21.0",
   "description": "Always-on AI assistant on Telegram and in the browser, powered by Claude Code, with agents, persistent memory and background jobs",
   "homepage": "https://tybo.ai",
   "repository": {
@@ -20,6 +20,7 @@
     "restart:request": "bun run scripts/request-restart.ts",
     "notify": "bun run scripts/notify.ts",
     "nachschlagen": "bun run scripts/nachschlagen.ts",
+    "offen": "bun --no-env-file scripts/offen.ts",
     "job": "bun --no-env-file scripts/job.ts",
     "limits": "bun --no-env-file scripts/engine-usage.ts",
     "checkin": "bun run src/routines/checkin.ts",
@@ -35,6 +36,7 @@
     "uninstall": "bun --no-env-file scripts/tybo.ts deinstallieren",
     "test:tools": "bun run setup/probe-tools.ts",
     "web:dev": "bun run scripts/web-dev.ts",
+    "web:review": "bun --no-env-file scripts/web-review.ts",
     "typecheck": "tsc --noEmit --pretty false",
     "typecheck:tests": "bun --no-env-file scripts/check-quality.ts --tests",
     "typecheck:browser": "bun --no-env-file scripts/check-quality.ts --browser",
@@ -52,15 +54,11 @@
     "grammy": "^1.46.0",
     "htmlparser2": "^12.0.0",
     "marked": "^18.0.14",
-    "pdfkit": "^0.17.2",
-    "pptxgenjs": "^4.0.1",
     "telegram": "^2.26.22",
     "zod": "^3.25.76"
   },
   "devDependencies": {
     "@types/bun": "1.4.2",
-    "css-select": "^7.0.0",
-    "css-tree": "^3.2.1",
     "domutils": "^4.0.2",
     "eslint": "10.15.0",
     "typescript": "^5.9.3",
@@ -76,11 +74,7 @@
     "fast-uri": "3.1.7",
     "form-data": "4.0.6",
     "hono": "4.13.7",
-    "image-size": "1.2.1",
     "ip-address": "10.7.0",
     "qs": "6.16.0"
-  },
-  "patchedDependencies": {
-    "image-size@1.2.1": "patches/image-size@1.2.1.patch"
   }
 }

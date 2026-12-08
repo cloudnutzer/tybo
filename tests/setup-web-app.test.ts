@@ -172,6 +172,37 @@ function leaks(allowedInputs: Node[] = []): string[] {
   return found;
 }
 
+test("agy: neue Solladresse zeigt nach Bestätigung derselben Bindung erneut das unbestätigte Risikofeld", async () => {
+  const ctx = await makeCtx({ env: "GEMINI_API_KEY=synthetischer-key-859\n", overrides: { uid: 4242 } });
+  const app = await openApp({ ctx }); await app.openStep("modelle");
+  app.input("AGY_AUTH")!.value = "account";
+  await app.input("AGY_AUTH")!.dispatch("change"); await settle();
+  const links = all(app.field("AGY_ACCOUNT_CONSENT")).filter(n => n.tagName === "A");
+  expect(links.map(n => [n.textContent, n.href, n.rel])).toEqual([
+    ["FAQ", "https://antigravity.google/docs/faq/", "noopener noreferrer"],
+    ["Bedingungen", "https://antigravity.google/terms", "noopener noreferrer"],
+  ]);
+  app.input("AGY_ACCOUNT_EMAIL")!.value = "pilot@example.invalid";
+  await app.input("AGY_ACCOUNT_EMAIL")!.dispatch("change"); await settle();
+  app.input("AGY_ACCOUNT_CONSENT")!.checked = true;
+  await app.click("apply");
+  expect(app.field("AGY_ACCOUNT_CONSENT")!.hidden).toBe(true);
+  const before = await readFile(ctx.envPath, "utf8");
+  app.input("AGY_ACCOUNT_EMAIL")!.value = "other@example.invalid";
+  await app.input("AGY_ACCOUNT_EMAIL")!.dispatch("input");
+  await app.input("AGY_ACCOUNT_EMAIL")!.dispatch("change"); await settle();
+  expect(app.field("AGY_ACCOUNT_CONSENT")!.hidden).toBe(false);
+  expect(app.input("AGY_ACCOUNT_CONSENT")!.checked).toBe(false);
+  expect(app.sent.filter(s => s.path.endsWith("/view")).at(-1)!.body.values).toMatchObject({ AGY_ACCOUNT_EMAIL: "other@example.invalid" });
+  await app.click("apply");
+  expect(app.text()).toContain("Bitte bestätigen, dass du den Kontomodus nur für deinen eigenen tybo nutzt");
+  expect(await readFile(ctx.envPath, "utf8")).toBe(before);
+  app.input("AGY_ACCOUNT_CONSENT")!.checked = true;
+  await app.click("apply");
+  expect(app.field("AGY_ACCOUNT_CONSENT")!.hidden).toBe(true);
+  expect(await readFile(ctx.envPath, "utf8")).toContain("AGY_ACCOUNT_EMAIL=other@example.invalid");
+});
+
 describe("Aufbau", () => {
   test("links alle Schritte mit Status, rechts der erste offene Pflichtschritt", async () => {
     const app = await openApp({ env: "" });

@@ -3,10 +3,11 @@ import { AGENT_NAME_PATTERN } from "./agents";
 import { HISTORY_DELETE_TEXT } from "./delete-history";
 import { parseBeforeCursor, parseTelegramConversationId, type TelegramConversation, type TelegramSource } from "./telegram";
 import { normalizeTopicTitle, TEXT as TOPIC_TEXT, TOPIC_TITLE_MAX_CHARS, type TopicManager } from "./topics";
-import { errorName, json, methodNotAllowed, parseObject, type RouteRequest } from "./route-http";
+import { errorName, json, messageSource, methodNotAllowed, parseObject, type RouteRequest } from "./route-http";
 import type { ConversationHub, ConversationRequest, DecorateMessages } from "./conversation-route-types";
 import type { ConversationMessageRoutes } from "./conversation-message-routes";
 import type { ConversationActionRoutes } from "./conversation-action-routes";
+import type { ConversationFileRoutes } from "./conversation-file-routes";
 
 /** Sammelstrom: letzte Aktivität aller Telegram-Gespräche für die Seitenleiste (Issue #20) */
 export const TELEGRAM_ACTIVITY_PATH = "/api/telegram/events";
@@ -19,14 +20,20 @@ interface TopicPorts {
   telegram?: Pick<TelegramSource, "getConversation" | "history">;
   topics?: Pick<TopicManager, "rights" | "setClosed" | "rename" | "setAgent" | "exactName" | "checkDeleteRights" | "delete">;
   storeBackend?: "file" | "supabase";
+  removeInboxConversation?: (id: string) => Promise<void>;
+  suspendInboxConversation?: (id: string) => Promise<() => void>;
+  reopenInboxConversation?: (id: string) => void;
 }
 
-export function createTopicRoutes({ deps, telegramHub, agentNames, messages, actions, decorateAll, log }: {
+export function createTopicRoutes({ deps, inbox = deps, telegramHistory = (id, before) => deps.telegram!.history(id, before), telegramHub, agentNames, messages, actions, files, decorateAll, log }: {
   deps: TopicPorts;
+  inbox?: Pick<TopicPorts, "removeInboxConversation" | "suspendInboxConversation" | "reopenInboxConversation">;
+  telegramHistory?: TelegramSource["history"];
   telegramHub: ConversationHub;
   agentNames: Pick<ReadonlySet<string>, "has">;
   messages: Pick<ConversationMessageRoutes, "postMessage">;
   actions: Pick<ConversationActionRoutes, "events" | "resetConversationSession" | "goalRoute">;
+  files?: ConversationFileRoutes;
   decorateAll: DecorateMessages;
   log: (message: string) => void;
 }) {
@@ -55,6 +62,7 @@ export function createTopicRoutes({ deps, telegramHub, agentNames, messages, act
    * Stoppen und Live-Ereignisse über den eigenen Hub (Issue #19).
    */
   async function handle({ req, id, action, method, body, auth, keepOpen }: ConversationRequest): Promise<Response> {
+    if (action === "files") return files ? files.handle(req, id, method) : json({ error: "Dateiverzeichnis nicht eingerichtet" }, 503);
     const ref = parseTelegramConversationId(id)!;
     const manages = (!action && (method === "PATCH" || method === "DELETE")) || action === "close" || action === "reopen";
     if (manages) {
@@ -87,14 +95,23 @@ export function createTopicRoutes({ deps, telegramHub, agentNames, messages, act
     }
     if (action === "close" || action === "reopen") {
       if (method !== "POST") return methodNotAllowed("POST");
-      const result = await deps.topics!.setClosed(conversation, topicId, action === "close");
-      return json(result.body, result.status);
+      const resumeInbox = action === "close" ? await inbox.suspendInboxConversation?.(id) : undefined;
+      try {
+        const result = await deps.topics!.setClosed(conversation, topicId, action === "close");
+        if (result.status === 200) {
+          if (action === "close") await inbox.removeInboxConversation?.(id);
+          else inbox.reopenInboxConversation?.(id);
+        }
+        return json(result.body, result.status);
+      } finally {
+        resumeInbox?.();
+      }
     }
     if (action === "messages") {
       if (method === "POST") {
         // Vorsichtig: der Bot könnte als Admin noch posten, die WebUI tut es nicht
         if (conversation.closed) return json({ error: TOPIC_TEXT.closed, closed: true }, 409);
-        return messages.postMessage({ target: telegramHub, conversation, body, source: auth.source });
+        return messages.postMessage({ target: telegramHub, conversation, body, source: messageSource(auth) });
       }
       if (method !== "GET") return methodNotAllowed("GET, POST");
       const rawBefore = new URL(req.url).searchParams.get("before");
@@ -104,7 +121,7 @@ export function createTopicRoutes({ deps, telegramHub, agentNames, messages, act
         if (!before) return json({ error: "Parameter before ist kein gültiger Zeitpunkt" }, 400);
       }
       try {
-        const history = await deps.telegram!.history(id, before);
+        const history = await telegramHistory(id, before);
         if (!history) return json({ error: "Gespräch nicht gefunden" }, 404);
         return json({ messages: await decorateAll(id, history.messages), hasMore: history.hasMore, ...telegramHub.status(id) });
       } catch (e) {
@@ -183,11 +200,22 @@ export function createTopicRoutes({ deps, telegramHub, agentNames, messages, act
       const current = await deps.telegram!.getConversation(id, { activity: false });
       return !!current && (await deps.topics!.exactName(topicId, current.title)) === confirm;
     };
-    const result = await telegramHub.exclusive(id, () => deps.topics!.delete(topicId, confirmed, parsed.deleteHistory === true));
+    const result = await telegramHub.exclusive(id, async () => {
+      const resumeInbox = await inbox.suspendInboxConversation?.(id);
+      try {
+        const deleted = await deps.topics!.delete(topicId, confirmed, parsed.deleteHistory === true);
+        if (deleted.body.deleted === true) await inbox.removeInboxConversation?.(id);
+        return deleted;
+      } finally {
+        resumeInbox?.();
+      }
+    });
     if (result.status === "busy") return json({ error: TOPIC_TEXT.busy }, 409);
     if (result.status === "closing") return json({ error: "Die WebUI wird gerade beendet" }, 503);
     // Auch bei unvollständigem Aufräumen: das Topic ist gelöscht, offene Browser erfahren es
-    if (result.value.body.deleted === true) telegramHub.closeConversation(id);
+    if (result.value.body.deleted === true) {
+      telegramHub.closeConversation(id);
+    }
     return json(result.value.body, result.value.status);
   }
 

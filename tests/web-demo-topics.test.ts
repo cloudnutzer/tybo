@@ -5,7 +5,7 @@
  */
 
 import { expect, test } from "bun:test";
-import { createDemoTopics, startDemoServer } from "../src/web/demo";
+import { createDemoTelegram, createDemoTopics, startDemoServer } from "../src/web/demo";
 import { createFakeChat } from "../src/web/fake-chat";
 
 const PASSWORD = "test-passwort-lang";
@@ -30,6 +30,21 @@ test("Beispieldaten: das ältere Topic „Archiv\" ist geschlossen, die übrigen
   // Ohne Beispieldaten nichts geschlossen
   const plain = await createDemoTopics({ seed: false }).telegram.listConversations();
   expect(plain.topics.some(t => t.closed)).toBe(false);
+});
+
+test("Demo-Verlauf behält bei gleicher Zeit die Einfügereihenfolge, auch über Seitengrenzen", async () => {
+  const telegram = createDemoTelegram(Date.now(), { seed: false });
+  const at = "2026-11-29T12:00:00.123456Z";
+  const ids = Array.from({ length: 65 }, (_, i) => `nachricht-${String(65 - i).padStart(2, "0")}`);
+  for (const [index, id] of ids.entries()) telegram.recordUserMessage("topic-1", id, `Nachricht ${index + 1}`, at, []);
+  const latest = (await telegram.history("topic-1"))!;
+  expect(latest.messages.map(m => m.id)).toEqual(ids.slice(-50));
+  expect(latest.hasMore).toBe(true);
+  const first = latest.messages[0];
+  const older = (await telegram.history("topic-1", `${first.createdAt}|${first.id}`))!;
+  expect(older.messages.map(m => m.id)).toEqual(ids.slice(0, 15));
+  expect(older.hasMore).toBe(false);
+  expect((await telegram.history("topic-1", at))!.messages).toEqual([]);
 });
 
 test("Rechte einstellbar: ohne „Nachrichten löschen\" lehnt DELETE mit 403 ab", async () => {

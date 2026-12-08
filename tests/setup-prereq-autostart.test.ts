@@ -827,6 +827,27 @@ describe("Schritt pruefung", () => {
     expect(checkStep.apply).toBeUndefined();
   });
 
+  test.each([true, false])("Issue #813: Gesamtprüfung mit Topic-Gruppe, Telegram eingerichtet: %s", async telegram => {
+    const ctx = await fullCtx();
+    const env = FULL_ENV.split("\n").filter(line => telegram ? !line.startsWith("TELEGRAM_GROUP_ID=") : !line.startsWith("TELEGRAM_")).join("\n");
+    const topics = JSON.stringify({ [FAKE.groupId]: { "1": "general" } });
+    await writeFile(ctx.envPath, env);
+    await writeFile(join(ctx.root, "config", "topics.json"), topics);
+    const result = await checkStep.test!({}, ctx);
+    expect(result.ok).toBe(true);
+    const calls = ctx.providers.calls.filter(c => c.method.startsWith("telegram"));
+    if (telegram) {
+      expect(calls.filter(c => c.method === "telegramCheckGroup")).toEqual([{ method: "telegramCheckGroup", args: [FAKE.token, FAKE.groupId] }]);
+      expect(result.items?.find(i => i.label === "Forum-Gruppe")?.ok).toBe(true);
+    } else {
+      expect(calls).toEqual([]);
+      expect(result.items?.find(i => i.label === "Forum-Gruppe")).toEqual({ label: "Forum-Gruppe", ok: true, detail: "Übersprungen: ohne Telegram gibt es keine Forum-Gruppe." });
+    }
+    expect(await readFile(ctx.envPath, "utf8")).toBe(env);
+    expect(await readFile(join(ctx.root, "config", "topics.json"), "utf8")).toBe(topics);
+    expect(await backupsOf(ctx)).toEqual([]);
+  });
+
   test("Fehler eines Anbieters wird benannt", async () => {
     const ctx = await fullCtx();
     ctx.providers.results.telegramGetMe = { ok: false, message: "Telegram lehnt das Token ab." };

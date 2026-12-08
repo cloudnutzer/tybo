@@ -7,7 +7,8 @@
  * Einstieg für Claude: tests/engine-contract-claude.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { abortEngineCalls, activeEngineCallCount, type Engine, type EngineId, type EngineRequest } from "../src/lib/engines";
+import { abortEngineCalls, activeEngineCallCount, type Engine, type EngineId, type EngineRequest, type EngineResult } from "../src/lib/engines";
+import { classifyTurnTools } from "../src/lib/turn-tools";
 
 export interface EngineContractHarness {
   id: EngineId;
@@ -18,10 +19,22 @@ export interface EngineContractHarness {
   teardown(): void;
   /** Der nächste Lauf antwortet mit Text und Session, optional nach einem Werkzeugaufruf */
   reply(o: { text: string; sessionId: string; tool?: string }): void;
+  /** Optional: Antwort ohne vollständige Werkzeugdaten; das ist keine bekannte leere Liste. */
+  replyWithoutToolData?(o: { text: string; sessionId: string }): void;
   /** Der nächste Lauf endet mit einem Fehler des Motors */
   fail(o: { sessionId: string }): void;
   /** Der nächste Lauf hängt, bis er beendet wird; mit sessionId meldet er vorher seine Session */
   hang(o?: { sessionId?: string }): void;
+  /** Optional: gültige Kennung für Motoren mit strengerem Sessionformat */
+  resumeSessionId?: string;
+  /** Motoren mit verpflichtendem explizitem Modell wählen es auch im Vertragstest. */
+  model?: string;
+  /** Isolierter Arbeitsordner für Adapter mit lokalen Werkzeugquellen. */
+  cwd?(): string;
+  /** Versionsproben zählen nicht als Start des angeforderten Modell-Turns. */
+  modelStarted?(): boolean;
+  /** Zusätzliche Bindung aus dem ersten Ergebnis für die Folgeanfrage */
+  resumeOptions?(first: EngineResult): Pick<EngineRequest, "resumeSessionBinding">;
   /** Die Session, die der letzte Lauf beim Motor fortsetzen sollte */
   lastResumeSessionId(): string | undefined;
   /** Wie oft ein Prozess(baum) beendet wurde */
@@ -44,9 +57,10 @@ export function runEngineContract(h: EngineContractHarness): void {
 
     const request = (streaming: boolean, extra: Partial<EngineRequest> = {}): EngineRequest => ({
       prompt: "Hallo",
+      ...(h.model ? { model: h.model } : {}),
       streaming,
       timeoutMs: LONG_MS,
-      cwd: process.cwd(),
+      cwd: h.cwd?.() ?? process.cwd(),
       ...extra,
     });
 
@@ -68,13 +82,14 @@ export function runEngineContract(h: EngineContractHarness): void {
         });
 
         test("Folgeanfrage mit resumeSessionId setzt die Session fort", async () => {
-          h.reply({ text: "erste", sessionId: "sess-2" });
+          const sessionId = h.resumeSessionId ?? "sess-2";
+          h.reply({ text: "erste", sessionId });
           const first = await h.engine().run(request(streaming));
           expect(h.lastResumeSessionId()).toBeUndefined();
-          h.reply({ text: "zweite", sessionId: "sess-2" });
-          const second = await h.engine().run(request(streaming, { resumeSessionId: first.sessionId }));
-          expect(h.lastResumeSessionId()).toBe("sess-2");
-          expect(second).toMatchObject({ text: "zweite", sessionId: "sess-2", isError: false });
+          h.reply({ text: "zweite", sessionId });
+          const second = await h.engine().run(request(streaming, { ...h.resumeOptions?.(first), resumeSessionId: first.sessionId }));
+          expect(h.lastResumeSessionId()).toBe(sessionId);
+          expect(second).toMatchObject({ text: "zweite", sessionId, isError: false });
         });
 
         test("Werkzeuge des Laufs stehen im Ergebnis", async () => {
@@ -82,6 +97,23 @@ export function runEngineContract(h: EngineContractHarness): void {
           const r = await h.engine().run(request(streaming));
           expect(r.isError).toBe(false);
           expect(r.tools?.uses.map((u) => u.name)).toContain("WebSearch");
+        });
+
+        test("bekannte leere Werkzeugliste bleibt ausdrücklich bekannt", async () => {
+          h.reply({ text: "Ohne Werkzeug", sessionId: "sess-empty" });
+          const r = await h.engine().run(request(streaming));
+          expect(r.isError).toBe(false);
+          expect(r.tools?.uses).toEqual([]);
+          expect(r.tools?.unknown).not.toBe(true);
+          expect(classifyTurnTools(r.tools, process.cwd(), { githubOwners: [] }).status).toBe("own");
+        });
+
+        if (h.replyWithoutToolData) test("fehlende Werkzeugdaten bleiben unbekannt", async () => {
+          h.replyWithoutToolData!({ text: "Ohne Werkzeugdaten", sessionId: "sess-unknown" });
+          const r = await h.engine().run(request(streaming));
+          expect(r.isError).toBe(false);
+          expect(r.tools === undefined || r.tools.unknown === true).toBe(true);
+          expect(classifyTurnTools(r.tools, process.cwd(), { githubOwners: [] }).status).toBe("unknown");
         });
 
         test("Fehler des Motors: isError, weder Abbruch noch Zeitlimit", async () => {
@@ -95,7 +127,7 @@ export function runEngineContract(h: EngineContractHarness): void {
         test("Abbruch über abortEngineCalls: aborted, Prozess beendet, Zählung zurück auf 0", async () => {
           h.hang();
           const running = h.engine().run(request(streaming, { abortKey: `contract:${h.id}` }));
-          await until(() => activeEngineCallCount() === 1);
+          await until(() => activeEngineCallCount() === 1 && (h.modelStarted?.() ?? true));
           expect(abortEngineCalls(`contract:${h.id}`)).toBe(1);
           const r = await running;
           expect(r).toMatchObject({ engine: h.id, aborted: true, isError: true });

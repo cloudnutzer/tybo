@@ -36,7 +36,7 @@ import type { JobQuestion } from "./question-file";
 /** 20260925-143012-a1b2c3: Startzeit (UTC) und Zufall */
 export const JOB_ID_PATTERN = /^\d{8}-\d{6}-[0-9a-f]{6}$/;
 
-export type JobPhase = "starting" | "running" | "waiting" | "ended";
+export type JobPhase = "queued" | "starting" | "running" | "waiting" | "ended";
 
 export type JobOutcome =
   /** Exit 0 und report.md vorhanden */
@@ -129,6 +129,11 @@ export interface JobStatus {
   startedAt?: string;
   endedAt?: string;
   phase: JobPhase;
+  /** Ausnahme von Job-Grenze und normaler Reihenfolge, nie vom Simulator-Platz. */
+  immediate?: boolean;
+  slot?: "simulator";
+  /** Erst nach der ersten Platzprüfung gesetzt; der Starter kann sofort zurückkehren. */
+  queueReason?: "jobs" | "simulator";
   outcome?: JobOutcome;
   exitCode?: number | null;
   signal?: string | null;
@@ -139,6 +144,8 @@ export interface JobStatus {
   engine?: JobEngine;
   /** Feste Claude-Session; fehlt bei alten Jobs und bei Codex. Nie nach außen ausgeben. */
   sessionId?: string;
+  /** Fremde oder nicht vollständig bekannte Werkzeugherkunft, über alle Läufe per ODER. */
+  foreignContent?: boolean;
   /** Bei Codex ohne Angabe gilt dessen Konfiguration */
   model?: string;
   effort?: string;
@@ -217,7 +224,7 @@ function parseStatus(raw: string, id: string): JobStatus | null {
   try {
     const status = JSON.parse(raw);
     if (status?.version !== 1 || status.id !== id || typeof status.title !== "string") return null;
-    if (!["starting", "running", "waiting", "ended"].includes(status.phase)) return null;
+    if (!["queued", "starting", "running", "waiting", "ended"].includes(status.phase)) return null;
     if (status.phase === "waiting" && (!status.waiting || !Number.isSafeInteger(status.waiting.number) ||
       status.waiting.number < 1 || !Number.isFinite(Date.parse(status.waiting.deadlineAt)))) return null;
     return status as JobStatus;
@@ -266,6 +273,8 @@ export interface ClaimExtra {
   /** Ein verspäteter Abschluss eines alten Laufs darf keinen neuen beenden. */
   expectedRun?: number;
   expectedPhase?: JobPhase;
+  /** Beim Aufräumen darf ein inzwischen registrierter Wächter nicht verloren gehen. */
+  expectedWatcher?: ProcRef | null;
   expectedQuestion?: number;
   exitCode?: number | null;
   signal?: string | null;
@@ -292,8 +301,10 @@ export async function claimOutcome(
   const result = await updateStatus(root, id, async status => {
     if (status.phase === "ended" || (extra.expectedRun !== undefined && (status.run ?? 1) !== extra.expectedRun)) return null;
     if (extra.expectedPhase !== undefined && status.phase !== extra.expectedPhase) return null;
+    if (extra.expectedWatcher !== undefined && (status.watcher?.pid !== extra.expectedWatcher?.pid || status.watcher?.identity !== extra.expectedWatcher?.identity)) return null;
     if (extra.expectedQuestion !== undefined && status.waiting?.number !== extra.expectedQuestion) return null;
     accountWork(status, now());
+    if (status.phase === "queued") status.activeMs ??= 0;
     if (status.phase === "waiting") await archiveQuestion(root, status);
     status.phase = "ended";
     status.outcome = outcome;
@@ -318,11 +329,12 @@ export function resumeBlockReason(status: JobStatus): string | null {
     return "Dieser ältere Job hat keine gespeicherte gültige Claude-Session.";
   }
   if (status.phase === "waiting") return `Job ${status.id} wartet auf dich. Bitte die Frage per Knopf oder Telegram-Reply beantworten.`;
+  if (status.phase === "queued") return `Job ${status.id} wartet auf Platz.`;
   if (status.phase !== "ended") return `Job ${status.id} läuft schon oder startet gerade.`;
   if (status.outcome !== "aborted" && status.outcome !== "timeout" && status.outcome !== "unanswered") {
     return "Nur abgebrochene Jobs, Jobs mit überschrittener Zeit oder unbeantworteter Frage lassen sich fortsetzen; gestoppte oder sonst beendete Jobs nicht.";
   }
-  if (!status.claude || !status.startedAt) return "Claude wurde für diesen Job noch nicht gestartet.";
+  if (!status.claude || !status.startedAt) return "Claude wurde für diesen Job noch nicht gestartet. Bitte einen neuen Job starten.";
   if (status.outcome !== "unanswered" && (status.termination?.state !== "done" || !["gone", "foreign"].includes(status.termination.result ?? ""))) {
     return "Die alte Prozessgruppe ist noch nicht sicher beendet. Fortsetzen ist deshalb gesperrt.";
   }
@@ -383,8 +395,8 @@ export async function archiveRunFiles(root: string, status: JobStatus): Promise<
 }
 
 export function nextRun(status: JobStatus, now: Date): void {
-  for (const field of ["watcher", "claude", "termination", "notice", "outcome", "startedAt", "endedAt", "exitCode", "signal", "detail", "leftovers", "waiting", "answer", "returnDelivery"] as const) delete status[field];
-  status.phase = "starting";
+  for (const field of ["watcher", "claude", "termination", "notice", "outcome", "startedAt", "endedAt", "exitCode", "signal", "detail", "leftovers", "waiting", "answer", "returnDelivery", "queueReason"] as const) delete status[field];
+  status.phase = "queued";
   status.run = (status.run ?? 1) + 1;
   status.runCreatedAt = now.toISOString();
 }

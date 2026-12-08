@@ -16,11 +16,14 @@
  */
 
 import { BRAND } from "../brand";
+import { DEFAULT_SESSION_MAX_CONTEXT_TOKENS, sessionContextExceeded } from "./session-context";
 import { AGENT_TOKEN_MAP } from "../agents/token-names";
-import type { EngineAvailability } from "./engines";
+import { cleanAgyStatus, cleanEngineMessage, type EngineAvailability } from "./engines";
 import type { ApiResult } from "./settings";
-import { MCP_GAP_REASONS, SKILL_GAP_REASONS, TOOL_GAP_IDS, TOOL_GAP_TEXT, TOOL_HINT_REASONS,
-  TOOL_NOTES, TOOL_ORIGINS, TOOL_STATES, type EngineToolsResponse, type ToolGap, type ToolReason,
+import type { ClaudePermissions } from "./claude-permission-types";
+import { cleanClaudePermissions } from "./claude-permission-status";
+import { MCP_GAP_REASONS, SKILL_GAP_REASONS, SKILL_STATUSES, SKILL_STATUS_REASONS, TOOL_GAP_IDS, toolGapText, TOOL_HINT_REASONS,
+  TOOL_NOTES, TOOL_ORIGINS, TOOL_STATES, TOOL_SOURCE_TEXT, TOOL_SOURCE_REASONS, type ToolSourceIssue, type EngineToolsResponse, type ToolGap, type ToolReason, type ToolInventory, type ProjectRulesInventory,
 } from "./tool-parity-types";
 
 /** Nur /api/status erweitert die Verfügbarkeit; /api/engines behält seinen Vertrag. */
@@ -91,6 +94,8 @@ export interface StoredSession {
   engineSessionId?: string;
   model: string;
   lastActivity: number;
+  lastRequestContextTokens?: number;
+  contextLimitDeferred?: boolean;
 }
 
 export interface ResumableOptions {
@@ -98,6 +103,7 @@ export interface ResumableOptions {
   sessionMode: boolean;
   /** SESSION_IDLE_HOURS in Millisekunden */
   idleMs: number;
+  maxContextTokens?: number;
   /** Aktuelles Modell des Agenten für diesen Motor, wie chat-turn.ts es für getResumableSession nutzt */
   modelFor(agentName: string, engine: string): string;
   /** Motor, mit dem der nächste Turn des Agenten in diesem Gespräch liefe (Issues #122, #125) */
@@ -122,6 +128,7 @@ export function countResumableSessions(sessions: readonly StoredSession[], optio
     if (s.engine !== engine) continue;
     if (options.now - s.lastActivity > options.idleMs) continue;
     if (s.model !== options.modelFor(s.agentName, engine)) continue;
+    if (sessionContextExceeded(s, options.maxContextTokens ?? DEFAULT_SESSION_MAX_CONTEXT_TOKENS)) continue;
     n++;
   }
   return n;
@@ -186,6 +193,8 @@ export interface StatusPort {
    * oder vor dem ersten Ergebnis. Fehlt die Methode, meldet die API null.
    */
   telegramIntake?(): Promise<TelegramIntakeStatus | null>;
+  /** Rein lesende Auswertung der Claude-Dateirechte, ohne Motorstart. */
+  claudePermissions?(): Promise<ClaudePermissions>;
   now?(): number;
 }
 
@@ -217,8 +226,9 @@ export function statusEngine(a: StatusEngineAvailability): StatusEngineAvailabil
     installed: a.installed === true,
     loggedIn: a.loggedIn === true ? true : a.loggedIn === false ? false : null,
     ...(typeof a.version === "string" && /^[0-9A-Za-z.+-]{1,40}$/.test(a.version) ? { version: a.version } : {}),
-    ...(typeof a.message === "string" && a.message ? { message: a.message.slice(0, 300) } : {}),
-    tools: statusTools(a.tools),
+    ...(typeof a.message === "string" && a.message ? { message: a.engine === "agy" ? cleanEngineMessage(a) : a.message.slice(0, 300) } : {}),
+    ...(a.engine === "agy" ? { ready: a.ready === true, installationUnknown: a.installationUnknown === true, ...(a.agy ? { agy: cleanAgyStatus(a.agy) } : {}) } : {}),
+    tools: statusTools(a.tools, a.engine),
   };
 }
 
@@ -226,32 +236,52 @@ const object = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 const member = <T extends string>(value: unknown, values: readonly T[]): value is T =>
   typeof value === "string" && values.includes(value as T);
-const toolName = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9._-]{1,64}(?![\s\S])/.test(value);
-const list = <T>(value: unknown, parse: (entry: Record<string, unknown>) => T | undefined): T[] =>
+const toolName = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9._-]{1,64}(?::[A-Za-z0-9._-]{1,64})?(?![\s\S])/.test(value);
+const list = <T>(value: unknown, parse: (entry: Record<string, unknown>) => T | undefined, limit = 100): T[] =>
   (Array.isArray(value) ? value : []).flatMap(entry => {
     const raw = object(entry);
     const clean = raw && parse(raw);
     return clean ? [clean] : [];
-  }).slice(0, 100);
+  }).slice(0, limit);
 
 /** Nur Namen und feste Mengen; fremde Texte und Zusatzfelder verlassen den Server nicht. */
-function statusTools(value: unknown): EngineToolsResponse | null {
+function statusTools(value: unknown, engine?: string): EngineToolsResponse | null {
+  // Den lokal gelesenen agy-Bestand nicht still abschneiden: sonst unterscheiden
+  // sich Anzahlen und Gründe von Chat und Prüfbericht. Die Feldprüfung bleibt gleich.
+  const itemLimit = engine === "agy" ? Infinity : 100;
   const raw = object(value), inventory = object(raw?.inventory), gaps = object(raw?.gaps);
   if (!inventory || !gaps || !member(inventory.notes, TOOL_NOTES) || !member(inventory.state, TOOL_STATES)
     || typeof gaps.notes !== "boolean") return null;
   const inventoryList = (value: unknown) => list(value, entry => toolName(entry.name) && member(entry.origin, TOOL_ORIGINS)
-    ? { name: entry.name, origin: entry.origin } : undefined);
+    ? { name: entry.name, origin: entry.origin,
+      ...(member(entry.status, SKILL_STATUSES) ? { status: entry.status } : {}),
+      ...(member(entry.reason, SKILL_STATUS_REASONS) ? { reason: entry.reason } : {}) } : undefined, itemLimit);
   const gapList = <R extends ToolReason>(value: unknown, reasons: readonly R[]): (ToolGap<R> & { text: string })[] =>
-    list(value, entry => toolName(entry.name) && member(entry.reason, reasons) && entry.text === TOOL_GAP_TEXT[entry.reason]
-      ? { name: entry.name, reason: entry.reason, text: TOOL_GAP_TEXT[entry.reason] } : undefined);
+    list(value, entry => toolName(entry.name) && member(entry.reason, reasons) && entry.text === toolGapText(entry.reason, engine)
+      ? { name: entry.name, reason: entry.reason, text: toolGapText(entry.reason, engine) } : undefined, itemLimit);
+  const extra: Partial<ToolInventory> = {};
+  if (Array.isArray(inventory.sourceIssues)) extra.sourceIssues = list<ToolSourceIssue>(inventory.sourceIssues, e =>
+    member(e.source, Object.keys(TOOL_SOURCE_TEXT) as ToolSourceIssue["source"][]) && member(e.reason, TOOL_SOURCE_REASONS)
+      ? { source: e.source, reason: e.reason } : undefined);
+  const rules = object(inventory.rules), notes = object(inventory.claudeNotes);
+  if (rules && member(rules.claude, ["passed", "off", "none", "unreadable"] as const)) extra.rules = {
+    sources: list<ProjectRulesInventory["sources"][number]>(rules.sources, s => member(s.file, ["AGENTS.md", "GEMINI.md", "CLAUDE.md"] as const)
+      && member(s.scope, ["project", "global"] as const) && member(s.origin, ["engine", "tybo"] as const)
+      ? { file: s.file, scope: s.scope, origin: s.origin, ...(typeof s.depth === "number" && Number.isSafeInteger(s.depth) && s.depth >= 0 ? { depth: s.depth } : {}) } : undefined),
+    claude: rules.claude, conflict: rules.conflict === true, truncated: rules.truncated === true,
+  };
+  if (notes && member(notes.status, ["passed", "off", "missing", "empty", "unreadable"] as const)) extra.claudeNotes = { status: notes.status, truncated: notes.truncated === true };
+  if (inventory.skillVersion === "unproven") extra.skillVersion = "unproven";
+  if (Array.isArray(inventory.skillLimits)) extra.skillLimits = list(inventory.skillLimits, e => member(e.id, ["plugins", "connectors", "hooks"] as const)
+    && member(e.reason, ["separate_approval", "not_transferred"] as const) ? { id: e.id, reason: e.reason } : undefined);
   return {
-    inventory: { mcp: inventoryList(inventory.mcp), skills: inventoryList(inventory.skills), notes: inventory.notes, state: inventory.state },
+    inventory: { mcp: inventoryList(inventory.mcp), skills: inventoryList(inventory.skills), notes: inventory.notes, state: inventory.state, ...extra },
     gaps: {
       mcp: gapList(gaps.mcp, MCP_GAP_REASONS), hints: gapList(gaps.hints, TOOL_HINT_REASONS), skills: gapList(gaps.skills, SKILL_GAP_REASONS),
       notes: gaps.notes,
       plugins: typeof gaps.plugins === "number" && Number.isSafeInteger(gaps.plugins) && gaps.plugins >= 0 ? gaps.plugins : null,
-      fixed: list(gaps.fixed, entry => member(entry.id, TOOL_GAP_IDS) && entry.text === TOOL_GAP_TEXT[entry.id]
-        ? { id: entry.id, text: TOOL_GAP_TEXT[entry.id] } : undefined),
+      fixed: list(gaps.fixed, entry => member(entry.id, TOOL_GAP_IDS) && entry.text === toolGapText(entry.id, engine)
+        ? { id: entry.id, text: toolGapText(entry.id, engine) } : undefined),
     },
   };
 }
@@ -277,7 +307,7 @@ export function createStatusApi(port: StatusPort, log: (message: string) => void
 
   return {
     async get() {
-      const [commit, supervisor, sessions, restartRequested, semanticSearch, engines, telegramIntake] = await Promise.all([
+      const [commit, supervisor, sessions, restartRequested, semanticSearch, engines, telegramIntake, claudePermissions] = await Promise.all([
         safe("Git-Hash", () => port.commit()),
         safe("Supervisor", () => port.supervisor()),
         safe("Sessions", () => port.sessions()),
@@ -285,6 +315,7 @@ export function createStatusApi(port: StatusPort, log: (message: string) => void
         safe("Semantische Suche", async () => (port.semanticSearch ? await port.semanticSearch() : null)),
         safe("Motoren", async () => (port.engines ? await port.engines() : null)),
         safe("Telegram-Eingang", async () => (port.telegramIntake ? await port.telegramIntake() : null)),
+        safe("Claude-Dateirechte", async () => port.claudePermissions ? await port.claudePermissions() : null),
       ]);
       const startedAt = port.startedAt();
       const current = now();
@@ -306,6 +337,7 @@ export function createStatusApi(port: StatusPort, log: (message: string) => void
           // Nur die bekannten Felder, nie rohe Ausgaben der Prüfbefehle
           engines: Array.isArray(engines) ? engines.map(statusEngine) : null,
           telegramIntake: statusIntake(telegramIntake),
+          claudePermissions: cleanClaudePermissions(claudePermissions),
           keys: port.keys().map(k => ({ name: k.name, group: k.group, set: k.set === true })),
         },
       };

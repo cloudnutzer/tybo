@@ -63,6 +63,7 @@ describe("Modell-Listen", () => {
       openrouter: { models: [{ id: "vendor/a", name: "Modell A" }, { id: "vendor/b", name: "vendor/b" }] },
       ollama: { models: ["qwen3:8b", "llama9:latest"] },
       opencode: { models: [], error: OPENCODE_MODELS_TEXT.unavailable },
+      agy: { auth: null, models: [] },
     });
     expect(CLAUDE_MODELS).toEqual(["claude-fable-5-2", "claude-opus-5-5", "claude-fable-5-1", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5-5"]);
   });

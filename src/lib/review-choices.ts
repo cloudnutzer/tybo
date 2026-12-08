@@ -53,6 +53,7 @@ import type { SendAndRecordInput, SendAndRecordResult } from "./outbox";
 import { REVIEW_MAX_AGE_MS, type ReviewNotifier, type ReviewProposal } from "./session-distill";
 import { sessionEpochSnapshot, type BotSession } from "./session-manager";
 import { alreadyText, choiceStatusLine } from "./telegram-choices";
+import { decideReviewBatch, REVIEW_BATCH_PREFIX } from "./review-batches";
 
 export const REVIEW_APPLY = "ok";
 export const REVIEW_DISCARD = "no";
@@ -62,6 +63,12 @@ export const REVIEW_ROUTINE = "routine";
 export const REVIEW_MEMORY_OPTIONS: ChoiceOption[] = [
   { key: REVIEW_APPLY, label: "Übernehmen" },
   { key: REVIEW_DISCARD, label: "Verwerfen" },
+];
+
+export const REVIEW_BATCH_OPTIONS: ChoiceOption[] = [
+  { key: REVIEW_APPLY, label: "Alle übernehmen" },
+  { key: REVIEW_DISCARD, label: "Alle verwerfen" },
+  { key: "each", label: "Einzeln ansehen" },
 ];
 
 /** Knöpfe eines Routine-Angebots */
@@ -128,6 +135,7 @@ function errorName(e: unknown): string {
 // ---------------------------------------------------------------------------
 
 export interface ReviewNotifierDeps {
+  listChoices?(): Promise<Choice[]>;
   /** Standard createChoice aus dem Register */
   createChoice?(input: CreateChoiceInput): Promise<Choice>;
   /** Frage in Telegram zeigen (createTelegramChoices().sendChoice); Web-Gespräche als Kopie im Direktchat */
@@ -148,11 +156,14 @@ export function createReviewNotifier(deps: ReviewNotifierDeps): ReviewNotifier {
   return async (proposal: ReviewProposal) => {
     const conversation = reviewConversation(proposal.chatId, proposal.topicId);
     if (!conversation) throw new Error("Gespräch des Vorschlags unbekannt");
+    // Nach einem Absturz zwischen Anlegen und Versand keine zweite Frage.
+    // Die vorhandene Rückfrage bleibt im gemeinsamen Register erreichbar.
+    if (proposal.batch && (await (deps.listChoices ?? listChoices)()).some(c => c.kind === "review" && c.ref === proposal.reviewId)) return;
     const choice = await create({
       kind: "review",
       conversation,
       text: proposal.text,
-      options: proposal.type === "routine" ? REVIEW_ROUTINE_OPTIONS : REVIEW_MEMORY_OPTIONS,
+      options: proposal.batch ? REVIEW_BATCH_OPTIONS : proposal.type === "routine" ? REVIEW_ROUTINE_OPTIONS : REVIEW_MEMORY_OPTIONS,
       expiresAt: proposal.createdAt + REVIEW_MAX_AGE_MS,
       ref: proposal.reviewId,
       // An der Frage selbst: das Ergebnis bleibt auch ohne den abgelegten Vorschlag nur in der WebUI
@@ -402,6 +413,12 @@ export function createReviewResults(deps: ReviewResultsDeps): ReviewResults {
 
   const handler: ChoiceHandler = async choice => {
     if (!choice.ref || !choice.result) throw new Error("Rückfrage ohne Vorschlag oder Ergebnis");
+    if (choice.ref.startsWith(REVIEW_BATCH_PREFIX)) {
+      const text = await decideReviewBatch(choice.result.key, choice.ref, deps.decideReview);
+      if (choice.noTelegram) await web(choice.noTelegram.conversationId, { text, kind: "notice", source: REVIEW_SOURCE }, "Sammelentscheidung");
+      else await notice(choice.conversation, text, "Sammelentscheidung");
+      return;
+    }
     // Epochen vor decideReview (Issue #189): ein /new während der Auswahl
     // der Session soll die Routine ebenso stoppen
     const epochs = snapshot();

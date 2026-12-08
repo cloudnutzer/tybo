@@ -13,7 +13,7 @@ import { JOBS_API_TEXT } from "./jobs";
 import { KEYS_TEXT } from "./keys";
 import { OPENROUTER_KEY_TEXT } from "./openrouter-key";
 import { REMINDERS_API_TEXT } from "./reminders";
-import { json, methodNotAllowed } from "./route-http";
+import { json, messageSource, methodNotAllowed } from "./route-http";
 import { ROUTINES_API_TEXT } from "./routines";
 import { SETTINGS_TEXT } from "./settings";
 import { SPEECH_TTS_PATH } from "./speech";
@@ -25,12 +25,14 @@ import { VOICES_PATH } from "./voice-clone";
 import { createVoiceRoutes } from "./voice-routes";
 
 import type { RouteRequest } from "./route-http";
+import { ASK_PATH, type createAskRoute } from "./ask";
 import type { ServerApis } from "./server-apis";
 import { ATTACHMENT_PATH, KEY_PATH, PRESENCE_PATH } from "./server-http";
 import type { createPushRoutes } from "./server-push";
 import type { WebServerDeps } from "./server-types";
 
 export interface ApiRoutesContext {
+  askRoute: ReturnType<typeof createAskRoute>["handle"];
   apis: ServerApis;
   deps: Pick<WebServerDeps, "openrouterKey">;
   topicRoutes: Pick<ReturnType<typeof createTopicRoutes>, "activity">;
@@ -45,6 +47,7 @@ export interface ApiRoutesContext {
 }
 
 export async function conversationRoutes({ req, path, method, body, auth, keepOpen, context }: RouteRequest & { path: string; context: ApiRoutesContext }): Promise<Response | null> {
+  if (path === ASK_PATH) return context.askRoute({ req, method, body, auth, keepOpen });
   const { apis, deps, topicRoutes, voiceRoutes, callProbeRoutes, ttsRoutes, pushRoutes, presenceRoute,
     messageRoutes, fileRoutes, chatRoutes } = context;
   const { settingsApi, enginesApi, statusApi, pipelinesApi, jobsApi, routinesApi, threadsApi,
@@ -215,7 +218,7 @@ export async function conversationRoutes({ req, path, method, body, auth, keepOp
   }
   if (path === "/api/push" || path.startsWith("/api/push/")) return pushRoutes(req, path, method, body, auth);
   if (path === PRESENCE_PATH) return presenceRoute(method, body, auth);
-  if (path === "/api/commands") return messageRoutes.commands({ method, source: auth.source });
+  if (path === "/api/commands") return messageRoutes.commands({ method, source: messageSource(auth) });
   if (path === "/api/models") {
     if (method !== "GET") return methodNotAllowed("GET");
     return json(await models.list());

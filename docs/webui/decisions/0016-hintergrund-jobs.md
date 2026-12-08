@@ -60,3 +60,32 @@ die Unterbrechung einmal gemeldet und protokolliert. Das verhindert doppelte
 Werkzeuge und Folge-Jobs, ohne ein unmögliches „genau einmal“ mitten im Turn
 zu versprechen. Höchstens drei `--zurueck`-Jobs dürfen über den vererbten
 Kettenzähler aufeinander folgen; der vierte wird mit Exit 2 abgelehnt.
+
+## Nachtrag 29.11.2026: Nachweisbare Herkunft von Job-Berichten (Issue #877)
+
+Entschieden von: Maintainer.
+
+Die pauschale Einstufung jedes Berichts als fremd wird durch ein konservatives
+Merkmal im Job-Status ersetzt. Claude liefert seine Werkzeuge mit
+`claude -p --output-format stream-json --verbose` (auch mit `--resume`),
+Codex mit `codex exec --json`. Nur ein vollständig beobachteter, erfolgreicher Lauf
+mit ausschließlich bekannten eigenen Werkzeugen liefert `foreignContent: false`.
+Alle Fortsetzungen werden per ODER zusammengeführt: Ein fremder oder
+unbekannter Lauf bleibt für den ganzen Job fremd. Während eines laufenden
+Jobs steht das Merkmal vorsorglich auf fremd, auch bei einem Prozessabbruch.
+
+Die Rohereignisse werden nur im Speicher für die Herkunft ausgewertet.
+`job.log` enthält weiterhin maskierten, lesbaren Motor-Text: Assistententext
+und `result` von Claude (der letzte Assistententext nur einmal), abgeschlossene
+`agent_message`-Nachrichten von Codex und dessen Fehlermeldungen aus `error`
+(`message`) sowie `turn.failed` (`error.message`) als `Fehler: <Meldung>`,
+dazu stderr. Werkzeugergebnisse wie `tool_result` werden nicht übernommen.
+Die Log-Auszüge bei fehlendem Bericht,
+Fehler, Zeitüberschreitung und Abbruch sowie `job log` bleiben dadurch in
+Telegram, WebUI und Terminal lesbar.
+
+Alte Jobs ohne Merkmal, unbekannte Ereignisse, unvollständige Ausgaben und
+nicht unterstützte Motoren bleiben fremd. Die Berichtseingabe gibt das Merkmal
+an das Intent-Gate weiter. Auch bei einem nachweislich eigenen Job bleibt ein
+bereits fremd markiertes Gespräch fremd, bis `/new` oder der Leerlauf es beendet.
+Maskierung, Begrenzung und die Kennzeichnung als `<job-bericht>` bleiben bestehen.

@@ -23,6 +23,7 @@ import {
   plainPreview,
   REPLY_THROTTLE_MS,
   type PushNotifierDeps,
+  type NotificationDevice,
   type TriggerMessage,
 } from "../src/web/push-triggers";
 import { PRESENCE_TTL_MS } from "../src/web/presence";
@@ -40,6 +41,7 @@ const SECRET_NOTICE = "Pipeline fertig: Vertrag-Mia.pdf geprüft, 3 Fehler";
 
 function device(n: number, settings: Partial<PushDevice["settings"]> = {}): PushDevice {
   return {
+    kind: "webpush",
     id: `00000000-0000-4000-8000-00000000000${n}`,
     name: `Gerät ${n}`,
     endpoint: `https://fcm.googleapis.com/fcm/send/${n}`,
@@ -49,7 +51,7 @@ function device(n: number, settings: Partial<PushDevice["settings"]> = {}): Push
   };
 }
 
-function rig(devices: PushDevice[], options: { visible?: string[]; fail?: boolean } = {}) {
+function rig(devices: NotificationDevice[], options: { visible?: string[]; fail?: boolean } = {}) {
   const clock = { t: 1_000_000 };
   const sent: { device: string; message: TriggerMessage; urgency?: string }[] = [];
   const logs: string[] = [];
@@ -549,4 +551,85 @@ describe("Einstellungen am Abo", () => {
     const file = JSON.parse(await readFile(join(dir, "web", "push-subscriptions.json"), "utf8"));
     expect(file[0].settings).toEqual({ replies: true, choices: true, notices: false, preview: false });
   });
+});
+
+describe("Web Push und APNs gemeinsam", () => {
+  function app(n: number, settings: Partial<PushDevice["settings"]> = {}): import("../src/web/apns-store").ApnsDevice {
+    const { endpoint: _endpoint, keys: _keys, ...metadata } = device(n, settings);
+    return { ...metadata, kind: "apns", name: `App ${n}`, token: "ab".repeat(32), environment: "sandbox", appVersion: "1.0" };
+  }
+
+  test("gleiche Auslöser und Präsenz; Antworten je Gerät und Gespräch 30 Sekunden gesperrt", async () => {
+    const targets: NotificationDevice[] = [device(1), app(1)];
+    const visible = ["dm"];
+    const { notifier, sent, clock } = rig(targets, { visible });
+    for (const conversationId of ["dm", "hidden"]) {
+      await notifier.reply({ conversationId, text: SECRET_REPLY, origin: "telegram" });
+    }
+    await notifier.reply({ conversationId: "dm", text: SECRET_REPLY, origin: "web" });
+    await notifier.choice({ conversationId: "dm", choiceId: "one", kind: "ask" });
+    await notifier.notice({ conversationId: "dm", text: SECRET_NOTICE, source: "pipeline" });
+    expect(sent).toHaveLength(0);
+    visible.splice(0);
+    await notifier.reply({ conversationId: "dm", text: SECRET_REPLY, origin: "web" });
+    expect(sent.map(s => s.device)).toEqual(["Gerät 1", "App 1"]);
+    await notifier.reply({ conversationId: "dm", text: SECRET_REPLY, origin: "terminal" });
+    expect(sent).toHaveLength(2);
+    targets.push(app(2));
+    await notifier.reply({ conversationId: "dm", text: SECRET_REPLY, origin: "terminal" });
+    expect(sent.map(s => s.device)).toEqual(["Gerät 1", "App 1", "App 2"]);
+    await notifier.reply({ conversationId: "other", text: SECRET_REPLY, origin: "terminal" });
+    expect(sent).toHaveLength(6);
+    clock.t += REPLY_THROTTLE_MS;
+    await notifier.reply({ conversationId: "dm", text: SECRET_REPLY, origin: "terminal" });
+    expect(sent).toHaveLength(9);
+    await notifier.choice({ conversationId: "dm", choiceId: "one", kind: "tool" });
+    await notifier.notice({ conversationId: "dm", text: SECRET_NOTICE, source: "pipeline" });
+    expect(sent.slice(9).map(s => s.message.category)).toEqual(["choice", "choice", "choice", "notice", "notice", "notice"]);
+    expect(sent.every(s => s.message.tag === `c-${s.message.conversationId}`)).toBe(true);
+    expect(sent.slice(9, 12).every(s => s.urgency === "high")).toBe(true);
+    expect(JSON.stringify(sent)).not.toContain("4711");
+    expect(JSON.stringify(sent)).not.toContain("Vertrag-Mia");
+  });
+
+  test("Kategorien gelten je Versandweg; stille Meldungen und Fäden bleiben wie bisher", async () => {
+    const targets = [device(1, { replies: false, choices: false, notices: false }), app(2, { replies: false, choices: false, notices: false }), app(3)];
+    const { notifier, sent } = rig(targets);
+    await notifier.reply({ conversationId: "dm", text: SECRET_REPLY, origin: "web" });
+    await notifier.choice({ conversationId: "dm", choiceId: "one", kind: "ask" });
+    await notifier.notice({ conversationId: "dm", text: SECRET_NOTICE, source: "pipeline" });
+    expect(sent.map(s => s.device)).toEqual(["App 3", "App 3", "App 3"]);
+    for (const kind of ["thread", "reminder", "proactive"] as const) await notifier.choice({ conversationId: "dm", choiceId: "two", kind });
+    for (const source of ["befehl", "freigabe", "review", "topic", "telefonhoerer", "rueckfrage"]) {
+      await notifier.notice({ conversationId: "dm", text: SECRET_NOTICE, source });
+    }
+    await notifier.notice({ conversationId: "dm", text: SECRET_NOTICE, source: "pipeline", choiceId: "two" });
+    expect(sent).toHaveLength(3);
+    for (const source of ["faeden", "erinnerung"]) await notifier.notice({ conversationId: "dm", text: SECRET_NOTICE, source, choiceId: "two" });
+    expect(sent.slice(3).every(s => s.message.category === "notice" && !s.message.choiceId)).toBe(true);
+    expect(sent).toHaveLength(5);
+  });
+});
+
+test("APNs-Vorschau schützt Antwort, Meldung, Dateiname und Knopftext; Web Push bekommt keine neuen Knopffelder", async () => {
+  const web = device(1, { preview: true });
+  const { endpoint: _endpoint, keys: _keys, ...meta } = device(2);
+  const app: import("../src/web/apns-store").ApnsDevice = { ...meta, kind: "apns", token: "ab".repeat(32), environment: "sandbox", appVersion: "1.0" };
+  const { notifier, sent } = rig([web, app]);
+  await notifier.reply({ conversationId: "dm", text: "PRIVATEANTWORT", origin: "web" });
+  await notifier.notice({ conversationId: "dm", text: "PRIVATMELDUNG", source: "pipeline" });
+  await notifier.notice({ conversationId: "dm", text: "PRIVATMELDUNG", file: { name: "PRIVATDATEI.pdf" } });
+  const options = [{ key: "yes", label: "PRIVATKNOPF" }, { key: "no", label: "Noch ein Knopf" }];
+  await notifier.choice({ conversationId: "dm", choiceId: "one", kind: "ask", options });
+  const hidden = JSON.stringify(sent.filter(s => s.device === app.name));
+  expect(hidden).not.toContain("PRIVAT");
+  expect(hidden).not.toContain("buttons");
+  const webChoice = sent.find(s => s.device === web.name && s.message.category === "choice")!.message;
+  expect(webChoice.buttons).toBeUndefined();
+  expect(webChoice.requiresUnlock).toBeUndefined();
+  app.settings.preview = true;
+  await notifier.choice({ conversationId: "dm", choiceId: "two", kind: "secret", options });
+  expect(sent.at(-1)!.message).toMatchObject({ buttons: options, requiresUnlock: true });
+  await notifier.choice({ conversationId: "dm", choiceId: "three", kind: "ask", options: Array.from({ length: 5 }, (_, i) => ({ key: `k${i}`, label: `Wahl ${i}` })) });
+  expect(sent.at(-1)!.message.buttons).toBeUndefined();
 });

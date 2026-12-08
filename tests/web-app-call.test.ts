@@ -477,6 +477,25 @@ describe("Knopf „Telefonhörer“: Sichtbarkeit und Sperren", () => {
     expect(app.fakes.mic.calls).toEqual([]);
   });
 
+  test("Aufnahmelink legt weder Sprechmodus noch Telefonhörer auf (Issue #886)", async () => {
+    for (const mode of ["talk", "call"]) {
+      const app = mode === "talk" ? await listening({ recorder: true }) : await calling({ recorder: true });
+      const original = app.elements["chat-title"].textContent;
+      const calls = app.fakes.mic.calls.length;
+      app.window.location.hash = `#/gespraech/${WEB}/aufnahme`;
+      for (const fn of app.windowListeners.hashchange ?? []) fn({});
+      await settle();
+      expect(app.elements["chat-title"].textContent).toBe(original);
+      expect(app.elements["attach-note"].hidden).toBe(false);
+      expect(app.elements["attach-note"].textContent).toContain(mode === "talk" ? "Sprechmodus" : "Telefonhörer");
+      expect(app.fakes.mic.calls).toHaveLength(calls);
+      expect(app.recorders).toHaveLength(0);
+      expect(app.tracksStopped()).toBe(false);
+      expect(mode === "talk" ? app.state() : app.callState()).toBe("Hört zu");
+      expect(app.window.location.hash).toBe("");
+    }
+  });
+
   test("Ausschluss: während Aufnahme oder Sprechmodus gesperrt; während des Gesprächs sind Aufnahme und Sprechmodus gesperrt", async () => {
     const app = await started({ recorder: true });
     app.elements["record"].dispatch("click");

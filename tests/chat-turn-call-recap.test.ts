@@ -66,7 +66,7 @@ async function putSettings(content: Settings): Promise<void> {
 }
 
 function setup() {
-  const engines: Record<EngineId, Engine> = { claude: fakeEngine("claude"), codex: fakeEngine("codex"), opencode: fakeEngine("opencode") };
+  const engines: Record<EngineId, Engine> = { claude: fakeEngine("claude"), codex: fakeEngine("codex"), opencode: fakeEngine("opencode"), api: fakeEngine("api"), agy: fakeEngine("agy") };
   const deps: Partial<ChatTurnDeps> = {
     getEngine: id => engines[id],
     resolveEngine: (key, d: Partial<EngineChoiceDeps> | undefined, turn) =>
@@ -314,7 +314,8 @@ async function callOnce(conversationId: string, deps: BotCallDeps): Promise<void
   const s = fakeSocket();
   const session = new CallSession({
     socket: s.socket,
-    port: createBotCall(deps),
+    // Ablauf nach dem Abheben: ohne Begrüßung (die prüft tests/web-call-session.test.ts)
+    port: createBotCall({ ...deps, greeting: false }),
     checkConversation: async () => ({ ok: true, agent: "research" }),
     clock: fakeClock(),
     log: () => {},

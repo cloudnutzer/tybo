@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createChoice, getChoice, onChoiceDecided, setChoicesFileForTests } from "../src/lib/choices";
 import { claudeProjectDir } from "../src/lib/engines/claude-notes";
 import { projectSecrets } from "../src/lib/jobs/mask";
-import { statusLabel } from "../src/lib/jobs/control";
+import { formatJobList, statusLabel } from "../src/lib/jobs/control";
 import { jobChoiceHandler } from "../src/lib/jobs/choices";
 import { jobFile, readStatus, writeStatus, type JobStatus } from "../src/lib/jobs/store";
 import { createBotJobs } from "../src/web/bot-jobs";
@@ -289,4 +289,30 @@ test("web:dev ohne Demo nutzt die Frage im vorhandenen General-Topic", async () 
   expect((await jobs.list(async () => ""))[0].question).toMatchObject({ conversationId: "topic-1", choice: { options: [{ key: "a1" }, { key: "a2" }] } });
   expect((await choices.decide("topic-1", DEMO_JOB_CHOICE, "a1", "web")).status).toBe("decided");
   expect((await jobs.list(async () => "")).find(j => j.id === DEMO_JOB_IDS.waiting)).toMatchObject({ phase: "running", run: 2 });
+});
+
+
+test("API und /jobs zeigen dieselbe Platzreihenfolge und getrennte Zähler; Stoppen rückt Positionen nach", async () => {
+  await prepare();
+  const queued = { phase: "queued" as const, activeMs: 0, claude: undefined, startedAt: undefined, sessionId: undefined };
+  const first = await prepare({ ...queued, id: "20261118-130000-000001", title: "Erster", createdAt: "2026-11-18T13:00:00Z" });
+  const second = await prepare({ ...queued, id: "20261118-130000-000002", title: "Zweiter", createdAt: first.createdAt });
+  const urgent = await prepare({ ...queued, id: "20261118-140000-000003", title: "Dringend", createdAt: "2026-11-18T14:00:00Z", slot: "simulator", immediate: true });
+  const api = createJobsApi(port());
+  const body = (await api.get()).body as any;
+  expect(body).toMatchObject({ running: 1, queued: 3, waiting: 0 });
+  expect(body.jobs.map((j: any) => [j.id, j.queuePosition])).toEqual([[urgent.id, 1], [first.id, 2], [second.id, 3], [id, null]]);
+  expect(body.jobs[0]).toMatchObject({ status: "wartet auf Platz", slot: "simulator", immediate: true, duration: "unter 1 Min", actions: ["stop", "log"] });
+  expect(body.jobs[1]).toMatchObject({ slot: null, immediate: false });
+  const list = await formatJobList(deps);
+  expect(list).toContain("1 laufen, 3 warten auf Platz, 0 warten auf dich");
+  expect(list).toContain("wartet auf Platz, Position 1 · Dringend (--sofort) · Simulator-Platz");
+  expect(list.indexOf(urgent.id)).toBeLessThan(list.indexOf(first.id));
+  expect(list.indexOf(first.id)).toBeLessThan(list.indexOf(second.id));
+  expect(await port().act(urgent.id, "stop", request(), 1)).toBe("done");
+  expect(deps.procs.signals).toHaveLength(0);
+  const after = (await api.get()).body as any;
+  expect(after).toMatchObject({ running: 1, queued: 2, waiting: 0 });
+  expect(after.jobs[0]).toMatchObject({ id: first.id, queuePosition: 1 });
+  expect(after.jobs.find((j: any) => j.id === urgent.id)).toMatchObject({ phase: "ended", queuePosition: null, actions: ["log"] });
 });

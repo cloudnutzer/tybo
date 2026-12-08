@@ -1,7 +1,7 @@
 /** Stille Sessions im Bot beenden (Issue #824), ohne eigenen Dienst. */
 import type { ChoiceConversation } from "./choices";
 import { isExecutionActive } from "./execution-context";
-import { distillBlock, distillSession, hasReviewNotifier, parseStorageKey, shouldDistill } from "./session-distill";
+import { distillBlock, distillBlockMessage, distillSession, hasReviewNotifier, parseStorageKey, shouldDistill } from "./session-distill";
 import { isIdleDistillCandidate, listStoredSessions, takeIdleSession, type BotSession } from "./session-manager";
 import { resolveSessionMode } from "./session-mode";
 import { localParts, reminderTimeZone } from "./threads/schedule";
@@ -49,7 +49,11 @@ export interface IdleDistillDeps {
 
 export function createIdleSessionDistiller(deps: IdleDistillDeps) {
   const log = deps.log ?? console.log;
-  const blocked = deps.blocked ?? (session => !!distillBlock(session, { now: deps.now }));
+  const blocked = deps.blocked ?? (session => {
+    const block = distillBlock(session, { now: deps.now });
+    if (block) log(distillBlockMessage(session, block));
+    return !!block;
+  });
   const distill = deps.distill ?? (session => distillSession(session, undefined, { requireNotifier: true }));
   let running: Promise<number> | null = null;
   let lastRun: number | undefined;

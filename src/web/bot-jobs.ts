@@ -7,6 +7,7 @@ import { routineConversation } from "../lib/routine-choices";
 import { selectJobs, statusLabel, stopJob } from "../lib/jobs/control";
 import { maskSecrets } from "../lib/jobs/mask";
 import { jobDuration, logTail, safeValues } from "../lib/jobs/notice";
+import { queuePosition } from "../lib/jobs/queue-order";
 import { resumeJob } from "../lib/jobs/resume";
 import type { JobDeps } from "../lib/jobs/runner";
 import { jobFile, readAllStatuses, readStatus, resumeBlockReason, type JobStatus } from "../lib/jobs/store";
@@ -36,7 +37,7 @@ export function createBotJobs({ deps, userId, groupId, home = homedir() }: BotJo
   async function exists(s: JobStatus, kind: "log" | "report") {
     return lstat(jobFile(deps.root, s.id, kind)).then(f => f.isFile(), () => false);
   }
-  async function toItem(s: JobStatus, choices: Choice[], title: (id: string) => Promise<string>): Promise<JobItem> {
+  async function toItem(s: JobStatus, position: number | null, choices: Choice[], title: (id: string) => Promise<string>): Promise<JobItem> {
     const chat = s.target.chatId ?? (s.target.topicId !== undefined ? groupId() : userId);
     const origin = chat ? routineConversation(chat, s.target.topicId) : null;
     const id = origin ? webId(origin) : null;
@@ -58,6 +59,7 @@ export function createBotJobs({ deps, userId, groupId, home = homedir() }: BotJo
     if (await exists(s, "log")) actions.push("log");
     if (await exists(s, "report")) actions.push("report");
     return { id: s.id, title: safeTitle, phase: s.phase, status: statusLabel(s), duration: jobDuration(s, deps.now()), run: s.run ?? 1,
+      queuePosition: position, slot: s.slot ?? null, immediate: !!s.immediate,
       conversation: { id, name: safeName }, question, actions };
   }
   return {
@@ -65,7 +67,7 @@ export function createBotJobs({ deps, userId, groupId, home = homedir() }: BotJo
     async list(title) {
       const { active, ended } = selectJobs(await readAllStatuses(deps.root));
       const choices = await listChoices();
-      return Promise.all([...active, ...ended].map(s => toItem(s, choices, title)));
+      return Promise.all([...active, ...ended].map(s => toItem(s, s.phase === "queued" ? queuePosition(s, active) : null, choices, title)));
     },
     async content(id, kind, expectedRun) {
       const s = await readStatus(deps.root, id);

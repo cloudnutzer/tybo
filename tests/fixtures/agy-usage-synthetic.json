@@ -1,0 +1,14 @@
+{
+  "schema": "tybo-agy-usage-draft-v1",
+  "groups": [
+    { "name": "Neon", "enabled": true, "models": ["gemini-4-neon"], "windows": [
+      { "minutes": 300, "remaining_fraction": 0.04, "resets_at": "2099-01-01T05:00:00Z" },
+      { "minutes": 10080, "remaining_fraction": 0.6, "resets_at": "2099-01-07T00:00:00Z" }
+    ] },
+    { "name": "Weitere", "enabled": true, "models": ["synthetisches-modell"], "windows": [
+      { "minutes": 300, "remaining_fraction": 0.7, "resets_at": "2099-01-01T05:00:00Z" },
+      { "minutes": 10080, "remaining_fraction": 0.5, "resets_at": "2099-01-07T00:00:00Z" }
+    ] }
+  ],
+  "total": [ { "minutes": 10080, "remaining_fraction": 0.8, "resets_at": "2099-01-07T00:00:00Z" } ]
+}

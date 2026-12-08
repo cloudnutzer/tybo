@@ -43,7 +43,7 @@ test.each(["resume", ""])("WebFetch ohne Tags, Folgeturn, Motorwechsel und /new 
   await resetSession(KEY, "general");
   await resetSession(KEY, undefined, { preserveHandover: true });
   expect(await processTurnIntents("[REMEMBER: B]", own, target, gate)).toBe("staged");
-  expect(staged[1]).toContain("Gespräch hat fremde Inhalte gesehen");
+  expect(staged[1]).toContain("Gespräch hat zuvor fremde Inhalte gesehen");
   expect(staged[1]).toContain("/new");
   expect(await processTurnIntents("[REMEMBER: anderes Topic]", own, { ...target, topicId: 8 }, gate)).toBe("applied");
   await resetSession(KEY);

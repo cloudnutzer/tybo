@@ -64,6 +64,12 @@ Motorwahl ein Hinweis auf `sudo`: Ohne Passwort erlaubte sudo-Befehle stehen
 auch Codex zur Verfügung. Für einen Dienst ein eigenes Konto ohne `sudo`
 verwenden; der Bericht prüft die sudo-Rechte nicht.
 
+Zusätzlich bewerten `tybo pruefen` und die WebUI unter Einstellungen,
+Status die **Claude-Dateirechte**: pauschal erlaubte Schreib-Konnektoren,
+Verbote ohne passendes bekanntes Werkzeug und Freigaben gegen die
+Betriebsregeln. Die Prüfung liest nur, Änderungen erfolgen von Hand.
+Regeln, Listenstand und Grenzen: [Claude-Dateirechte](erweiterungen.md#claude-dateirechte).
+
 **Hintergrund-Jobs haben eigene Werkzeugrechte.** Die Chat-Einstellung
 `engine.codex.sandbox` gilt dort nicht. `--full-access` bedeutet bei Claude
 `bypassPermissions` und bei Codex volle Rechte ohne Sandbox und ohne
@@ -535,6 +541,12 @@ Einrichtung.“). Sie ist nur ein Test, noch keine Antwort von Claude.
 Eine Telegram-Gruppe mit Themen, ein Thema pro Agent oder Gespräch. Ohne sie
 gibt es nur den Direktchat, und das reicht zum Start.
 
+Eine gültige `TELEGRAM_GROUP_ID` in der `.env` hat Vorrang. Sonst zählt wie
+beim Bot die erste gültige Gruppen-ID aus `config/topics.json` als
+eingerichtet. Die Übersicht und `tybo pruefen` nennen die Herkunft.
+Bei einer vorhandenen Gruppe kannst du das Eingabefeld leer lassen; eine
+Gruppe aus `config/topics.json` wird dabei nicht in die `.env` übertragen.
+
 - **Gruppen-ID der Forum-Gruppe:** So kommst du an die Gruppe und ihre ID:
   1. In Telegram eine Gruppe anlegen und in den Gruppeneinstellungen
      „Themen“ einschalten.
@@ -936,9 +948,16 @@ einen anderen Rechner (oder eine eigene Docker-VM) nehmen.
 
 1. tybo installieren. In die `.env` `SUPABASE_URL=http://127.0.0.1:54421`
    eintragen (oder die alte `.env` zurückkopieren).
-2. Supabase leer starten: `tybo datenbank start`. Nicht vorher
-   `tybo setup datenbank`: der Assistent legt den Bilder-Ordner an, und
-   `storage.sql` würde dann an einem doppelten Eintrag scheitern.
+2. Eine wirklich leere Supabase in der getrennten Docker-VM bereitstellen,
+   direkt mit der zur Sicherung passenden Supabase-CLI und ohne
+   Anwendungsmigrationen. **Nicht `tybo datenbank start` oder `tybo setup
+   datenbank` verwenden:** Beide spielen inzwischen Schema und Migrationen
+   ein; der Assistent legt außerdem den Bilder-Ordner an. Vor dem Import
+   müssen die Anwendungstabellen fehlen und `storage.buckets` sowie
+   `storage.objects` leer sein. Bei vorhandenen Daten anhalten und ein
+   neues, leeres Ziel bereitstellen, keine bestehenden Tabellen löschen.
+   Die Loopback-Bindung wie oben sicherstellen. Das Bereitstellen und Prüfen
+   des leeren Ziels braucht Datenbankkenntnisse.
 3. Im Ordner der Sicherung die drei SQL-Teile in dieser Reihenfolge einspielen.
    `ON_ERROR_STOP=1` hält beim ersten Fehler an, statt halb weiterzumachen:
    ```bash
@@ -1749,12 +1768,38 @@ springen ein, wenn der Hauptmotor und seine Ersatzmotoren ausfallen.
   mit `ollama pull <modell>` laden.
 - **Nur lokal zurückfallen:** Ja überspringt Kimi K3, Claude-CLI und das
   OpenRouter-Modell; nur Ollama bleibt.
+- **agy: Anmeldeart (optional):** „apiKey (Gemini-Schlüssel)“ verwendet den
+  `GEMINI_API_KEY` aus dem Schritt Suche oder Sprache und rechnet nach
+  Verbrauch ab. Ohne Auswahl wird `apiKey` nur bei vorhandenem Schlüssel
+  abgeleitet. „account (Google-Konto mit Abo)“ nutzt das Abo des Google-Kontos
+  (Google AI Pro oder Ultra) und muss ausdrücklich gewählt werden; der
+  Schlüssel bleibt für Suche und Sprache und erreicht agy nicht. Vorher im
+  Terminal `agy` starten und im Browser anmelden.
+- **agy: lokale Solladresse:** erscheint bei `account` und speichert
+  `AGY_ACCOUNT_EMAIL`. Die Adresse wählt kein Konto. `tybo pruefen`
+  vergleicht sie mit dem Konto, mit dem agy angemeldet ist, und zeigt beide
+  nur maskiert.
+- **Kontomodus nur für deinen eigenen tybo nutzen, Abo nicht teilen?:** bei
+  `account` einmal zu bestätigen, mit Links auf
+  [FAQ](https://antigravity.google/docs/faq/) und
+  [Bedingungen](https://antigravity.google/terms). Die Einrichtung merkt die
+  Bestätigung je Kontobindung und Hinweisfassung; bei gleicher Bindung und
+  Fassung fragt sie nicht erneut. Die Bestätigung wählt agy nicht als Motor.
+- **agy: Programmpfad (optional):** Pfad zur bereits installierten CLI, falls
+  agy im Dienst-Suchpfad fehlt; gespeichert als `TYBO_AGY_PATH` in der `.env`.
+  Geprüfte Stände sind 1.5.18, 1.5.20, 1.5.21, 1.5.24 und 1.5.25 unter macOS. Die Einrichtung
+  installiert oder aktualisiert agy nicht und führt keine Anmeldung aus.
 - **Fortlaufende Gespräche je Topic?:** Vorschlag Ja. Speichert
   `SESSION_MODE=resume` in der `.env`; Nein speichert `SESSION_MODE=off`.
   Gilt für Claude Code, Codex, OpenCode und API, auch im Direktchat und in
-  Web-Gesprächen. Folgenachrichten schicken nur einen schlanken Prompt,
+  Web-Gesprächen, seit 1.12.2026 auch für agy.
+  Folgenachrichten schicken nur einen schlanken Prompt,
   `/new` beginnt eine neue Session. Die Änderung gilt nach einem Neustart
   des Bots; der Schritt startet ihn nicht neu.
+
+agy ist seit 1.12.2026 mit beiden Anmeldearten als Motor freigegeben. Die
+Einrichtung wählt agy nicht als Motor und startet keinen Modelltest.
+`AGY_AUTH` und `AGY_ACCOUNT_EMAIL` werden in der `.env` gespeichert.
 
 Modell, Effort, Fallback-Modelle und `fallback.k3` landen in `config/settings.json` (dieselbe
 Datei wie die Einstellungen der WebUI), OpenRouter-Schlüssel und Session-Modus in der
@@ -1784,12 +1829,214 @@ gewählt, prüft der Test, ob er installiert und angemeldet ist. Ändern geht
 auch später in der WebUI unter Einstellungen, Reiter Modelle, Abschnitt Motor, oder je
 Gespräch mit `/motor claude`, `/motor codex`, `/motor opencode` oder
 `/motor api`. Das wählt einen Motor, kein Modell; `/motor standard` hebt die
-Gesprächswahl auf. Ersatzstufen richtet man anschließend im selben Abschnitt
+Gesprächswahl auf. Seit 1.12.2026 geht auch `/motor agy`, siehe
+[agy: Anmeldung und Grenzen](#agy-anmeldung-und-grenzen). Ersatzstufen
+richtet man anschließend im selben Abschnitt
 „Motor“ ein. `/motor auto an` und `/motor auto aus` steuern den Wechsel an
 der Schwelle, `/motor pruefen` misst und bewertet Sperren neu,
 `/motor werkzeuge` zeigt Bestand und Lücken. Nach den Motorstufen bleiben
 Ersatzmodelle mit eingeschränktem Werkzeugumfang. Mehr:
 [Ersatzstufen und Automatik](erweiterungen.md#ersatzstufen-und-automatik).
+
+#### agy: Anmeldung und Grenzen
+
+Stand 1.12.2026: agy, das Kommandozeilenprogramm (Command Line Interface,
+CLI) von Google Antigravity, ist mit beiden Anmeldearten als Motor
+freigegeben, `apiKey` und `account`. Der Standardmotor bleibt Claude Code.
+agy antwortet nur, wo man ihn selbst wählt: `/motor agy` für ein Gespräch,
+in der WebUI als Standard, für einen Agenten oder als Ersatzstufe. Der
+[Abnahmebericht](webui/agy-abnahme.md) trennt Tests, echte Proben und die
+Punkte, die erst nach der eigenen Anmeldung prüfbar sind.
+
+**Kontoweg in drei Schritten.**
+
+1. Im Terminal `AGY_CLI_DISABLE_AUTO_UPDATE=1 agy` starten und im Browser
+   mit dem Google-Konto anmelden, das Google AI Pro oder Ultra hat. Die
+   Variable verhindert, dass agy sich dabei selbst auf einen von tybo noch
+   nicht geprüften Stand aktualisiert. tybo meldet sich nie selbst an.
+2. `AGY_AUTH=account` setzen, im Schritt `tybo setup modelle` (Feld
+   „agy: Anmeldeart“) oder direkt in der `.env`. Optional `AGY_ACCOUNT_EMAIL`
+   mit der Adresse des Kontos. Danach den Bot neu starten
+   (`bun run restart:request "agy-Konto"` bzw. in der WebUI „Neustart
+   anfordern“).
+3. `/motor agy` im gewünschten Gespräch senden oder agy in der WebUI unter
+   Einstellungen, Reiter Modelle, Abschnitt Motor als Standard wählen.
+
+Woran man sieht, dass es läuft: `tybo pruefen` zeigt „agy Anmeldung“ grün,
+mit maskierter Adresse wie `a…@gmail.com`. Die erste Antwort von agy bringt
+einmal je Konto den Konto-Hinweis mit. Ist agy nicht angemeldet, kommt die
+Zeile „agy nicht angemeldet: im Terminal `agy` starten und im Browser
+anmelden.“, und Claude Code beantwortet die Nachricht.
+
+**Anmeldeart.** `AGY_AUTH` in der `.env` kennt genau `apiKey`
+und `account`, mit dieser Groß-/Kleinschreibung. Leerraum am Rand wird
+entfernt. Ohne Wert ist nur `apiKey` mit vorhandenem `GEMINI_API_KEY`
+zulässig. Fehlt der Schlüssel, ist er leer oder ein Platzhalter, bleibt der
+Start gesperrt. Ein unbekannter Wert sperrt ebenfalls. `account` wird nie
+abgeleitet, auch nicht aus einer bereits vorhandenen Google-Anmeldung.
+Es gibt keinen automatischen Wechsel zwischen Schlüssel und Konto, auch
+nicht bei Ablehnung, Kontingentende oder Budgetfehlern. Die Anmeldeart wird
+nicht je Agent oder Ersatzstufe geändert.
+
+**Lokale Bereitschaft und Schlüsselgültigkeit.** „Gesetzt“ bedeutet nur,
+dass ein verwendbarer Schlüssel lokal vorhanden ist. Die Statusprüfung
+startet keinen kostenpflichtigen Modelllauf. Erst eine erfolgreiche
+Modellantwort vermerkt „beim letzten erfolgreichen Modelllauf vom Anbieter
+bestätigt“. Eine spätere Ablehnung sperrt weitere Starts; eine verspätete
+parallele Erfolgsantwort hebt diese Sperre nicht auf. Änderungen von Schlüssel,
+Anmeldeart oder Bindung verwerfen den alten Status. Zur Bereitschaft gehören
+außerdem Adapter, Version, Vollzugriff und bei `apiKey` das lesend geprüfte
+Budget. Die verbindliche Reservierung erfolgt weiterhin vor jedem Modellstart.
+
+Der Schlüsselweg erzwingt je Lauf `modelProvider: "gemini"` und den
+gefilterten Schlüssel. Nur beides zusammen wählt laut
+[Installation](https://antigravity.google/docs/install/#using-a-gemini-api-key)
+den direkten Gemini-Weg. Der Kontoweg setzt `modelProvider: ""` und
+`useG1Credits: false` ([Settings](https://antigravity.google/docs/settings/));
+`GEMINI_API_KEY` wird auch bei allgemeinen Umgebungsfreigaben entfernt.
+Widersprüchliche gespeicherte Einstellungen sperren den Kontostart, weil
+ihr sicheres Überschreiben nicht belegt ist. tybo ändert keine globale
+agy-Konfiguration, meldet niemanden an und wechselt kein Google-Konto.
+
+`AGY_ACCOUNT_EMAIL` wählt insbesondere kein Modellkonto: agy selbst nutzt
+Namen mit `AGY_ACCOUNT*` für Werkzeugkonten, etwa GitHub. tybo entfernt alle
+Namen mit diesem Präfix aus der Umgebung des Subprozesses. Die Solladresse
+bleibt bei tybo und ist keine native agy-Option zur Kontowahl.
+
+**Kontoarten und Bedingungen.** `apiKey` rechnet über die
+Programmierschnittstelle (Application Programming Interface, API) von Gemini
+nach Verbrauch ab. `account` nutzt das Abo eines persönlichen Google-Kontos
+und wird ausschließlich ausdrücklich gewählt. Nach Ziffer 6 der
+[Antigravity-Bedingungen](https://antigravity.google/terms) und der
+[FAQ](https://antigravity.google/docs/faq/), beide am 1.12.2026 gelesen, ist
+das unveränderte `agy -p` im Headless-Modus aus einem anderen Programm
+erlaubt, auch als Werkzeug oder Subagent. So startet tybo agy: ein Prozess je
+Turn, mit eigenem Werkzeugkreislauf von agy. Verboten bleiben laut Google
+Anmelde-Tokens (OAuth) direkt in fremder Software, das Verändern oder
+Umgehen der agy-Laufzeit, agy als reines Modell-Proxy für eine fremde
+Agenten-Schleife oder als Inferenz-Backend sowie das Teilen, Bündeln oder
+Weiterverkaufen eines Abos. tybo liest keine Tokens und nutzt agy nie für
+Nebenaufgaben wie Destillat-Modell, Zusammenfassungen oder den Richter von
+`/goal`. Den Kontomodus nur für den eigenen tybo nutzen und das Abo nicht mit
+anderen Personen teilen. Bei einem Verstoß kann Google den Antigravity-Zugang
+sperren, mit Einspruchsweg; das übrige Google-Konto ist laut FAQ nicht
+betroffen.
+
+Überholt (1.12.2026): Bis zum 30.11.2026 nannte die FAQ die Einbettung unter
+Verbraucher-Abos nicht unterstützt, und die Bedingungen nannten den Zugriff
+durch fremde Software einen Vertragsbruch. Darauf beruhten die frühere
+Risikowarnung und die Sperre des Kontowegs.
+
+| Zugang | Vertrag und Zahlung laut Google | Grenze in tybo |
+|---|---|---|
+| Persönliches Google-Konto mit Google AI Pro oder Ultra | Bezahltes persönliches Abo unter den Antigravity-Bedingungen; Pro und Ultra gelten für persönliche Konten ([Workspace-Abgrenzung](https://antigravity.google/docs/workspace/)). | Kontoweg, seit 1.12.2026 freigegeben. |
+| Google Workspace mit Gemini-Funktionen | Enthält kein Antigravity-Abo, keine höheren Antigravity-Limits und keine AI Credits ([Workspace](https://antigravity.google/docs/workspace/)). | Keine Ableitung eines persönlichen Abos aus einer geschäftlichen Adresse. |
+| Gemini Enterprise | Eigener Google-Cloud-Vertrag; je Variante Lizenzplätze mit Kontingenten und Mehrverbrauch oder verbrauchsabhängige Abrechnung ([Enterprise](https://antigravity.google/docs/enterprise/)). | Nicht Teil dieser Integration; eine geschäftliche Anmeldung beweist keine reine Abo-Abrechnung. |
+
+Die Einleitung der [Antigravity-Bedingungen](https://antigravity.google/terms)
+verweist für die dort genannten Unternehmenszugänge auf den Vertrag des
+Administrators. Quellen zuletzt abgeglichen am 1.12.2026.
+
+**Anmeldung, Identität und Speicherung.** agy hält die Anmeldung im
+System-Schlüsselbund ([Installationsdoku](https://antigravity.google/docs/install/)).
+tybo liest oder erneuert keine Anmelde-Tokens. `tybo pruefen` ruft im
+Kontomodus `agy models` auf, einen Befehl ohne Modell-Turn, mit einer eigenen
+Protokolldatei, die danach gelöscht wird. Daraus folgen drei Befunde:
+„agy Anmeldung“ (angemeldet, nicht angemeldet oder unklar), „agy
+Kontoidentität“ mit maskierter Adresse und, falls gesetzt, dem Abgleich mit
+`AGY_ACCOUNT_EMAIL`, sowie „agy Modell im Konto“. Ohne Anmeldung endet
+`agy models` sofort und öffnet keinen Browser. Ob agy die Adresse nach einer
+Anmeldung im Protokoll nennt, ist noch nicht belegt; ist sie nicht erkennbar,
+meldet der Bericht das als Warnung, nicht als Fehler. Eine erkannte,
+abweichende Adresse ist ein Fehler.
+
+Im Betrieb prüft tybo die Anmeldung nicht vor jedem Turn. Fehlt sie, endet
+`agy -p` nach weniger als einer Sekunde mit „authentication required“; tybo
+meldet „agy nicht angemeldet“ und lässt die nächste Stufe antworten, ohne
+Ersatzstufen Claude Code.
+
+**Konto-Hinweis.** Bei `account` erscheint der Hinweis zu den Bedingungen
+einmal je Kontobindung und Hinweisfassung nach der ersten Antwort von agy,
+auch über Neustarts hinweg, außerdem als „agy Konto-Hinweis“ einmal je
+`tybo pruefen`-Bericht und bei der Bestätigung im Setup. Der Hinweis bei
+einer Kontosperre enthält nur den Sperrgrund und Quellenlinks.
+
+**Abo-Kontingente.** Für den persönlichen Kontoweg gilt das bezahlte Abo.
+tybo erstellt daraus keine Tokenrechnung: Tokens sind Messwerte, `costUsd`
+bleibt leer, die Kennzeichnung lautet `subscription`. Dollarbudgets gelten
+nicht für diesen Kontolauf. Bezahlte Ersatzmotoren und andere Dienste
+behalten ihre eigene Abrechnung.
+
+Den Stand zeigt agy selbst mit `/usage` (Alias `/quota`), mit Wochen- und
+Fünfstundenfenstern je Modellgruppe
+([Usage](https://antigravity.google/docs/cli/commands/usage/)). tybo hat dafür
+eine Messung ohne Modell-Turn mit Kennungen `scoped:<gruppe>:<minuten>`;
+ob sie mit einem echten Konto Werte liefert, ist noch nicht belegt. Eine leere
+oder veraltete Messung bedeutet unbekannt, nicht 0 Prozent Verbrauch oder ein
+verfügbares Konto. Ist das Kontingent erschöpft, antwortet die nächste Stufe,
+ohne Ersatzstufen Claude Code.
+
+Zusatzguthaben (AI Credits) ist getrennt vom Abo-Kontingent
+([Credits](https://antigravity.google/docs/cli/credits/)). tybo setzt für
+jeden Kontolauf `useG1Credits: false`; es kauft kein Guthaben nach.
+0 Credits bei noch verfügbarem Abo-Kontingent bedeuten kein erschöpftes Abo.
+
+**Modelle und Dollarbudgets.** Der Katalog enthält
+`gemini-4-neon`, `gemini-4-hydrogen`, `gemini-4-carbon` und `gemini-4-argon`.
+Bei `apiKey` hat nur Neon eine Preisfreigabe; die übrigen sind dort nicht
+startbar. Bei `account` gelten dieselben Namen ohne Preisgrenze; ob das Abo
+das gewählte Modell enthält, zeigt „agy Modell im Konto“ in `tybo pruefen`.
+Basisname und Effort (Denktiefe) sind getrennte
+Felder, beispielsweise `gemini-4-neon` und `medium`, keine angehängte
+Effort-Endung. Neon und Hydrogen kennen `low`, `medium`, `high`, `xhigh`,
+Carbon und Argon nur `low`, `medium`, `high`. Fehlende Verfügbarkeit oder
+unzulässiger Effort werden abgelehnt, nicht durch ein anderes Modell ersetzt.
+
+Beispiel für `config/settings.json`, in vorhandene Einstellungen einfügen,
+ohne sie zu ersetzen. Es wählt agy nicht als Motor:
+
+```json
+{
+  "engine": {
+    "agy": {
+      "model": "gemini-4-neon",
+      "effort": "medium",
+      "sandbox": "full",
+      "budget": { "dailyUsd": 5, "runUsd": 0.50 }
+    }
+  }
+}
+```
+
+Das sind die tybo-Vorgaben: `engine.agy.model`, `engine.agy.effort`,
+`engine.agy.budget.dailyUsd` (5 US-Dollar je Tag) und
+`engine.agy.budget.runUsd` (0,50 US-Dollar je Lauf). Nur „Voller Zugriff“
+(`full`) ist vorgesehen; eingeschränkte Rechte sind nicht freigegeben.
+Die Feldbezeichnung `sandbox` ist keine Zusage einer Sandbox.
+Budgets und Rechte sind keine Browser-Felder: Die WebUI erlaubt für agy
+nur Modell und Effort, keine Änderung von Budget, Rechten,
+MCP oder Notizfreigabe. MCP heißt Model Context Protocol, die Anbindung
+fremder Werkzeuge. Die vorhandene Werkzeuganzeige samt Lücken ist unter
+[Werkzeuge und Betriebsgrenzen](erweiterungen.md#agy-werkzeuge-und-betriebsgrenzen)
+erklärt. Hintergrund-Jobs mit agy gehören nicht zu diesem Meilenstein.
+
+Nur bei `apiKey` reserviert tybo vor dem Prozessstart das ganze Laufbudget
+gleichzeitig gegen das agy-Tagesbudget und `DAILY_API_BUDGET`. Das globale
+Budget gilt je UTC-Tag (Coordinated Universal Time, koordinierte Weltzeit),
+gemeinsam mit anderen Aufrufen, die diese Ablage nutzen. Empfehlung für den
+agy-Betrieb: `DAILY_API_BUDGET=8` US-Dollar statt des unveränderten Standards
+5. Die Ablage ist `data/api-budget.sqlite`, abweichend über `BUDGET_DB_PATH`;
+alle beteiligten Prozesse müssen dieselbe Datei verwenden.
+
+Reicht eines der Tagesbudgets nicht für die ganze Reservierung, startet
+kein Prozess. Ungültige Budgetwerte oder eine unlesbare Ablage sperren
+ebenfalls. Gestartete Fehlversuche werden gebucht; bei unbekannten Kosten
+bleibt mindestens die Reservierung erhalten, auch nach Abbruch oder Absturz.
+Bekannte höhere Kosten zählen vollständig. Ein vor dem Prozessstart
+abgewiesener Versuch gibt seine Reservierung zurück. `account` nutzt diese
+Dollarbudgets nicht. [Kosten und Zusatzkosten](erweiterungen.md#agy-kosten-nach-freigabe)
+und [Session-Bindung und Stop](topic-sessions.md#agy-session-bindung-und-stop)
+erklären den Betrieb.
 
 ### 8. Sprache (optional)
 

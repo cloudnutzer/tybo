@@ -36,7 +36,7 @@
  * gespiegelt, Antworten landen als Meldung im eigenen Verlauf.
  */
 
-import { BOARD_TEXT, createTelegramBoardOutput, requestBoardStop, runBoardMeeting, type BoardDeps, type BoardEnd, type BoardOutput } from "../lib/board-meeting";
+import { BOARD_TEXT, createTelegramBoardOutput, requestBoardStop, runBoardMeeting, type BoardCallResult, type BoardDeps, type BoardEnd, type BoardOutput } from "../lib/board-meeting";
 import { ABORT_REPLY, type TurnInfo, type TurnOptions } from "../lib/chat-turn";
 import type { CommandRegistry } from "../lib/commands/registry";
 import { detectAudioType } from "../lib/audio-type";
@@ -153,6 +153,17 @@ interface CommandTarget {
   outbox?: { topicId?: number };
   /** Spiegeln und Antworten nach Telegram; nicht im Web-Direktchat ohne Telegram (Issue #227) */
   telegram: boolean;
+}
+
+/** Metadaten des Board-Laufs einschließlich seiner damaligen Abrechnung. */
+function boardCallResult(response: string, turnInfo?: TurnInfo): BoardCallResult {
+  return {
+    text: response,
+    ...(turnInfo?.model ? { model: turnInfo.model } : {}),
+    ...(turnInfo?.engine ? { engine: turnInfo.engine } : {}),
+    ...(turnInfo?.accounting ? { accounting: turnInfo.accounting } : {}),
+    ...(turnInfo ? { durationMs: turnInfo.durationMs } : {}),
+  };
 }
 
 export function createBotCommands(deps: BotCommandDeps): CommandPort {
@@ -382,7 +393,7 @@ export function createBotCommands(deps: BotCommandDeps): CommandPort {
         },
         async contribution(c) {
           // Live in Browser und Terminal mit der ID aus dem Verlauf (Feed meldet channel "web" nur als Aktivität)
-          await req.answer(c.text, pickReplyInfo({ agent: c.agent, model: c.model, engine: c.engine, durationMs: c.durationMs }), c.msgId);
+          await req.answer(c.text, pickReplyInfo({ agent: c.agent, model: c.model, engine: c.engine, accounting: c.accounting?.billing, durationMs: c.durationMs }), c.msgId);
           if (telegram) await logged("Board-Beitrag", () => telegram.contribution(c));
         },
         async failed(agent) {
@@ -416,12 +427,7 @@ export function createBotCommands(deps: BotCommandDeps): CommandPort {
         const response = await withApprovals(turn);
         // Nur ein harter Abbruch (zweites /stop, Beenden) zählt; der Stopp-Knopf wartet den Beitrag ab
         if (response === ABORT_REPLY || scope?.signal.aborted) return { text: "", aborted: true };
-        return {
-          text: response,
-          ...(turnInfo?.model ? { model: turnInfo.model } : {}),
-          ...(turnInfo?.engine ? { engine: turnInfo.engine } : {}),
-          ...(turnInfo ? { durationMs: turnInfo.durationMs } : {}),
-        };
+        return boardCallResult(response, turnInfo);
       };
       gracefulStop = () => requestBoardStop(sessionKey);
       try {

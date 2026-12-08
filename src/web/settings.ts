@@ -82,6 +82,9 @@ export interface SettingsData {
     backups?: { engine: string; model?: string; effort?: string }[];
     auto?: { enabled?: boolean; threshold?: number; returnBelow?: number };
     topics?: Record<string, string>;
+    /** Gespeicherter interner Stand; öffentliche Änderungen erst nach Abnahme. */
+    agy?: { model?: string; effort?: string; sandbox?: "full"; budget?: { dailyUsd?: number; runUsd?: number };
+      mcp?: { enabled?: boolean; skip?: string[] }; claudeNotes?: boolean };
     codex?: { model?: string; effort?: string; sandbox?: string };
     opencode?: { model?: string; variant?: string; permission?: string };
   };
@@ -169,6 +172,8 @@ export class SettingsFileInvalid extends Error {
 /** Auswahl für den Abschnitt Motor der Einstellungsseite */
 export interface EngineOptions {
   engines: readonly { id: string; label: string }[];
+  /** Freigabe kommt vom Betrieb, niemals aus dem PATCH oder der Einstellungsdatei. */
+  agy?: { auth: "apiKey" | "account" | null; released: boolean };
   codexEffortLevels: readonly string[];
   codexSandboxLevels: readonly string[];
   codexDefaultSandbox: string;
@@ -212,6 +217,8 @@ export interface SettingsPort {
   effective(settings: SettingsData): EffectiveSettings;
   /** Motor (Issues #126/#129): wählbare Motoren, Stufen und Rechte von Codex und OpenCode */
   engineOptions?: EngineOptions;
+  /** Prüft Modell und Rechte gegen den Katalog genau dieser Anmeldeart. */
+  validateAgy?(settings: SettingsData): string | undefined;
   /** Hören und Sprechen (Issue #248): Anbieter mit aktueller Verfügbarkeit, deshalb eine Funktion */
   speechOptions?(): SpeechOptions;
 }
@@ -224,6 +231,7 @@ export interface ApiResult {
 export const SETTINGS_TEXT = {
   notConfigured: "Einstellungen sind nicht eingerichtet",
   invalidRequest: "Ungültige Anfrage",
+  agyLocked: "agy ist bis zur Abnahme je Anmeldeart nicht zur Auswahl freigegeben.",
   fileInvalid: "config/settings.json ist ungültig. Bitte die Datei reparieren oder löschen, dann erneut speichern.",
   notSaved: "Einstellungen konnten nicht gespeichert werden",
   unknownAgent: "Unbekannter Agent",
@@ -267,7 +275,8 @@ function isRemoval(raw: unknown): boolean {
 export function applySettingsPatch(
   current: SettingsData,
   patch: unknown,
-  agentNames: readonly string[]
+  agentNames: readonly string[],
+  options?: EngineOptions
 ): { ok: true; value: SettingsData; changed: string[] } | { ok: false; error: string } {
   if (!isPlainObject(patch)) return { ok: false, error: SETTINGS_TEXT.invalidRequest };
   const next: Record<string, any> = structuredClone(current ?? {});
@@ -276,6 +285,9 @@ export function applySettingsPatch(
   /** Ein Blatt setzen oder entfernen */
   function leaf(target: Record<string, unknown>, key: string, raw: unknown, kind: LeafKind, path: string) {
     if (raw === undefined) return;
+    if ((path === "engine.default" || /^agents\.[^.]+\.engine$/.test(path)) && typeof raw === "string" && raw.trim() === "agy" && !(options?.agy?.auth && options.agy.released)) {
+      throw new PatchError(SETTINGS_TEXT.agyLocked);
+    }
     if (isRemoval(raw)) {
       delete target[key];
     } else if (kind === "string" && typeof raw === "string") {
@@ -367,21 +379,29 @@ export function applySettingsPatch(
     if (engine !== undefined) {
       if (!isPlainObject(engine)) throw new PatchError("Falscher Typ: engine");
       for (const key of Object.keys(engine)) {
-        if (!["default", "codex", "opencode", "backups", "auto"].includes(key)) throw new PatchError(`Unbekanntes Feld: engine.${safeName(key)}`);
+        if (!["default", "codex", "opencode", "agy", "backups", "auto"].includes(key)) throw new PatchError(`Unbekanntes Feld: engine.${safeName(key)}`);
       }
       const target: Record<string, any> = isPlainObject(next.engine) ? next.engine : {};
       leaf(target, "default", engine.default, "string", "engine.default");
       section("codex", engine.codex, { model: "string", effort: "string", sandbox: "string" }, target, "engine.codex");
       section("opencode", engine.opencode, { model: "string", variant: "string", permission: "string" }, target, "engine.opencode");
+      if (engine.agy !== undefined) {
+        if (!isPlainObject(engine.agy)) throw new PatchError("Falscher Typ: engine.agy");
+        if (!(options?.agy?.auth && options.agy.released)) throw new PatchError(SETTINGS_TEXT.agyLocked);
+        section("agy", engine.agy, MODEL_EFFORT, target, "engine.agy");
+      }
       section("auto", engine.auto, { enabled: "boolean", threshold: "number", returnBelow: "number" }, target, "engine.auto");
       // Die Ersatzliste wird immer ganz ersetzt. Das Schema prüft ihre Einträge.
       if (engine.backups !== undefined) {
+        if (Array.isArray(engine.backups) && engine.backups.some(stage => isPlainObject(stage) && stage.engine === "agy") && !(options?.agy?.auth && options.agy.released)) {
+          throw new PatchError(SETTINGS_TEXT.agyLocked);
+        }
         if (engine.backups === null || (Array.isArray(engine.backups) && !engine.backups.length)) delete target.backups;
         else if (Array.isArray(engine.backups)) target.backups = structuredClone(engine.backups);
         else throw new PatchError("Falscher Typ: engine.backups");
         changed.push("engine.backups");
       }
-      for (const name of ["codex", "opencode", "auto"]) {
+      for (const name of ["codex", "opencode", "agy", "auto"]) {
         if (isPlainObject(target[name]) && Object.keys(target[name]).length === 0) delete target[name];
       }
       next.engine = target;
@@ -592,8 +612,17 @@ export function createSettingsApi(
           if (e instanceof SettingsFileInvalid) return { status: 409, body: { error: SETTINGS_TEXT.fileInvalid } };
           throw e;
         }
-        const merged = applySettingsPatch(current, patch, port.agents);
+        const merged = applySettingsPatch(current, patch, port.agents, port.engineOptions);
         if (!merged.ok) return { status: 400, body: { error: merged.error } };
+        const next = merged.value;
+        const touchesAgy = merged.changed.some(path => path.startsWith("engine.agy"))
+          || merged.changed.includes("engine.default") && next.engine?.default === "agy"
+          || merged.changed.includes("engine.backups") && next.engine?.backups?.some(stage => stage.engine === "agy")
+          || merged.changed.some(path => /^agents\.[^.]+\.engine$/.test(path) && next.agents?.[path.split(".")[1]]?.engine === "agy");
+        if (touchesAgy) {
+          const problem = port.validateAgy ? port.validateAgy(next) : SETTINGS_TEXT.agyLocked;
+          if (problem) return { status: 400, body: { error: problem } };
+        }
         const checked = port.validate(merged.value);
         if (!checked.ok) {
           const detail = checked.issues.map(i => `${i.path} (${i.message})`).join(", ");

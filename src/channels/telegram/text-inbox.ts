@@ -16,10 +16,18 @@
  * Zitiert der Nutzer per Telegram-Reply eine Nachricht, steht sie vor dem
  * Prompt: die Session sieht sonst nur die Antwort, nicht den Bezug, vor allem
  * wenn die zitierte Nachricht aus einem anderen Prozess kam.
+ *
+ * Herkunft (Issue #949, src/channels/telegram/origin.ts): Eine
+ * weitergeleitete Nachricht ist nie ein Auftrag. Sie ist kein Befehl, keine
+ * Antwort auf eine Job-Frage und keine Erwähnung eines Agenten, sondern geht
+ * gerahmt an den Agenten des Topics; der Turn trägt foreignInput. Ein Zitat
+ * nennt den echten Absender; stammt es weder vom Nutzer noch vom Bot (oder
+ * ist es selbst weitergeleitet), wird es ebenso gerahmt.
  */
 import type { CommandMatch } from "../../lib/commands/types";
 import type { Message } from "../../lib/store/types";
 import { legacyButtonPages, TOPIC_MAP_TEXT } from "../../lib/topic-choices";
+import { chatName, FOREIGN_NOTE, FOREIGN_QUOTE_REASON, FORWARD_REASON, forwardedTextPrompt, forwardInfo, personName, quoteBlock } from "./origin";
 
 /** Längstes Zitat im Prompt, danach ein Kürzungsvermerk */
 export const QUOTE_MAX_CHARS = 3000;
@@ -30,13 +38,46 @@ export interface ReplyQuote {
   text: string;
   /** Die zitierte Nachricht kam von einem Bot (tybo oder ein Agenten-Bot) */
   byBot: boolean;
+  /**
+   * Die zitierte Nachricht stammt von jemand anderem (Issue #949): Name des
+   * Absenders bzw. „weitergeleitet von …“; fehlt bei eigenen und Bot-Nachrichten
+   */
+  foreignAuthor?: string;
 }
 
 interface QuotedMessage {
   text?: string;
   caption?: string;
   forum_topic_created?: unknown;
-  from?: { is_bot?: boolean };
+  from?: { id?: number | string; is_bot?: boolean; first_name?: string; last_name?: string; username?: string };
+  sender_chat?: { title?: string; username?: string };
+}
+
+/** Wer als eigen gilt: die ID des Besitzers und die Namen der eigenen Bots (Haupt- und Agenten-Bots) */
+export interface QuoteOwners {
+  ownId?: number | string;
+  /** fehlt die Liste, gilt wie bisher jeder Bot als eigener */
+  botUsernames?: readonly string[];
+}
+
+/**
+ * Wer die zitierte Nachricht geschrieben hat, wenn nicht der Nutzer selbst
+ * oder ein Bot (Issue #949). Eigen ist sie nur mit derselben Absender-ID wie
+ * die antwortende Nachricht, ohne Absender-Chat und nicht weitergeleitet.
+ */
+function foreignAuthorOf(quoted: QuotedMessage, owners: QuoteOwners): string | undefined {
+  const forwarded = forwardInfo(quoted);
+  if (forwarded) return `weitergeleitet von ${forwarded.from}, ${forwarded.date}`;
+  if (quoted.sender_chat) return chatName(quoted.sender_chat) || "unbekannt";
+  if (quoted.from?.is_bot === true) {
+    // Ein fremder Bot in der Gruppe (RSS, GitHub …) ist nicht tybo
+    const names = owners.botUsernames?.filter(Boolean).map(n => n.toLowerCase());
+    if (!names?.length) return undefined;
+    return names.includes(String(quoted.from.username ?? "").toLowerCase()) ? undefined : personName(quoted.from) || "unbekannt";
+  }
+  const { ownId } = owners;
+  const own = ownId !== undefined && quoted.from?.id !== undefined && String(quoted.from.id) === String(ownId);
+  return own ? undefined : personName(quoted.from) || "unbekannt";
 }
 
 /**
@@ -44,20 +85,27 @@ interface QuotedMessage {
  * die Service-Nachricht der Topic-Anlage; die trägt keinen Inhalt und zählt
  * nicht als Zitat. Bildunterschriften zählen wie Text.
  */
-export function replyQuote(message: unknown): ReplyQuote | undefined {
-  const quoted = (message as { reply_to_message?: QuotedMessage } | undefined)?.reply_to_message;
+export function replyQuote(message: unknown, owners: number | string | QuoteOwners = {}): ReplyQuote | undefined {
+  const msg = message as { reply_to_message?: QuotedMessage; from?: { id?: number | string } } | undefined;
+  const quoted = msg?.reply_to_message;
   if (!quoted || quoted.forum_topic_created) return undefined;
   const content = quoted.text || quoted.caption;
   if (!content) return undefined;
+  const given = typeof owners === "object" ? owners : { ownId: owners };
+  const foreignAuthor = foreignAuthorOf(quoted, { ...given, ownId: given.ownId ?? msg?.from?.id });
   return {
     text: content.length <= QUOTE_MAX_CHARS ? content : `${content.slice(0, QUOTE_MAX_CHARS)}\n[... gekuerzt]`,
-    byBot: quoted.from?.is_bot === true,
+    byBot: !foreignAuthor && quoted.from?.is_bot === true,
+    ...(foreignAuthor ? { foreignAuthor } : {}),
   };
 }
 
-/** Prompt mit vorangestelltem Zitat; ohne Zitat unverändert */
+/** Prompt mit vorangestelltem Zitat; ohne Zitat unverändert. Ein fremdes Zitat steht im Rahmen (Issue #949) */
 export function promptWithQuote(prompt: string, quote: ReplyQuote | undefined): string {
   if (!quote) return prompt;
+  if (quote.foreignAuthor) {
+    return `[Der User antwortet per Telegram-Reply auf eine Nachricht von ${quote.foreignAuthor}. ${FOREIGN_NOTE}:]\n${quoteBlock(quote.text)}\n\n[Nachricht des Users:]\n${prompt}`;
+  }
   const author = quote.byBot ? "dir (dem Bot)" : "sich selbst";
   return `[Der User antwortet per Telegram-Reply auf diese Nachricht von ${author}:]\n"""\n${quote.text}\n"""\n\n${prompt}`;
 }
@@ -65,6 +113,8 @@ export function promptWithQuote(prompt: string, quote: ReplyQuote | undefined): 
 /** Was vom grammY-Context gebraucht wird */
 export interface TextUpdate {
   from?: { id: number | string };
+  /** der eigene Bot (grammY: ctx.me) */
+  me?: { username?: string };
   chat?: { id: number | string };
   message?: { text?: string; message_id?: number; message_thread_id?: number; reply_to_message?: unknown };
   reply(text: string, other?: Record<string, unknown>): Promise<unknown>;
@@ -78,6 +128,8 @@ export interface TextReplyRequest<C> {
   agentName: string;
   topicId?: number;
   threads: true;
+  /** Fremder Inhalt im Prompt (Weiterleitung, fremdes Zitat), für Merk-Tor und Gespräch */
+  foreignInput?: string;
 }
 
 export interface TextInboxDeps<C extends TextUpdate> {
@@ -97,6 +149,8 @@ export interface TextInboxDeps<C extends TextUpdate> {
   /** Frage über das Rückfragen-Register; false, wenn das nicht klappte */
   askTopicAgent(chatId: string, topicId: number): Promise<boolean>;
   agentNames(): string[];
+  /** Benutzernamen der Agenten-Bots: ein Zitat von ihnen gilt als Nachricht des Bots (Issue #949) */
+  agentBotUsernames?(): readonly string[];
   /** Antwort eines Agenten (createTelegramReply) */
   reply(request: TextReplyRequest<C>): Promise<void>;
 }
@@ -117,13 +171,28 @@ export function createTelegramTextInbox<C extends TextUpdate>(deps: TextInboxDep
   return async (ctx, commandText) => {
     const text = ctx.message?.text?.trim();
     if (!text) return;
-    if (await deps.jobReply?.(ctx)) return;
+    const forward = forwardInfo(ctx.message);
+    if (!forward && (await deps.jobReply?.(ctx))) return;
 
     const chatId = String(ctx.chat?.id ?? "");
     const topicId = ctx.message?.message_thread_id;
     if (topicId !== undefined) void deps.captureTopicName(topicId, ctx.message).catch(() => {});
 
-    const quote = replyQuote(ctx.message);
+    // Weitergeleitet (Issue #949): gerahmt gespeichert und beantwortet, nie Befehl oder Erwähnung
+    if (forward) {
+      const framed = forwardedTextPrompt(text, forward);
+      const currentMessageId = crypto.randomUUID();
+      const metadata = { msgId: currentMessageId, topicId, messageId: ctx.message?.message_id, forwardedFrom: forward.from };
+      await deps.saveMessage({ chat_id: chatId, role: "user", content: framed, metadata });
+      if (topicId !== undefined) await askForTopicAgent(deps, ctx, chatId, topicId);
+      const agentName = topicId ? deps.topicAgent(topicId, chatId) || "general" : "general";
+      await deps.reply({ ctx, chatId, userMessage: framed, currentMessageId, agentName, topicId, threads: true, foreignInput: FORWARD_REASON });
+      return;
+    }
+
+    // Absender der Nachricht ist der Besitzer (Prüfung im Kanal): seine ID macht ein Zitat zum eigenen
+    const botUsernames = ctx.me?.username ? [ctx.me.username, ...(deps.agentBotUsernames?.() ?? [])] : undefined;
+    const quote = replyQuote(ctx.message, { ownId: ctx.from?.id, botUsernames });
     const currentMessageId = crypto.randomUUID();
     const metadata = { msgId: currentMessageId, topicId, messageId: ctx.message?.message_id, replyTo: quote?.text.slice(0, QUOTE_NOTE_CHARS) };
     // Speichern hat seine eigene Frist. Das Turn-Budget beginnt erst im
@@ -142,8 +211,9 @@ export function createTelegramTextInbox<C extends TextUpdate>(deps: TextInboxDep
       return;
     }
 
+    const foreignInput = quote?.foreignAuthor ? FOREIGN_QUOTE_REASON : undefined;
     const answer = (agentName: string, prompt: string) =>
-      deps.reply({ ctx, chatId, userMessage: promptWithQuote(prompt, quote), currentMessageId, agentName, topicId, threads: true });
+      deps.reply({ ctx, chatId, userMessage: promptWithQuote(prompt, quote), currentMessageId, agentName, topicId, threads: true, ...(foreignInput ? { foreignInput } : {}) });
 
     // Gelöschte Agenten (Issue #49) kommen nicht mehr, auch wenn ihr Bot-Token noch gilt
     const mention = deps.agentForMention(text);

@@ -253,7 +253,8 @@ export async function collectReport(options: CollectOptions): Promise<Report> {
   }
 
   const secrets = secretValues(env);
-  return { lines: lines.map(l => ({ ...l, detail: redact(l.detail.replace(ANSI, ""), secrets, 300) })) };
+  // Der einmalige Konto-Hinweis enthält beide Pflichtlinks aus Entscheidung 0032.
+  return { lines: lines.map(l => ({ ...l, detail: redact(l.detail.replace(ANSI, ""), secrets, l.label === "agy Konto-Hinweis" ? 800 : 300) })) };
 }
 
 /** 1, sobald eine Zeile fehlgeschlagen ist, sonst 0 */

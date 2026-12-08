@@ -16,14 +16,15 @@ import { apiModel, API_KEY_MISSING } from "../src/lib/engines/api";
 import { CLAUDE_API_KEY_MISSING } from "../src/lib/engines/claude-auth";
 import { CLAUDE_LOGIN_UNKNOWN, CLAUDE_NOT_INSTALLED, CLAUDE_NOT_LOGGED_IN, CODEX_NOT_INSTALLED, CODEX_NOT_LOGGED_IN, ENGINE_CHECK_TIMEOUT_MS, claudeStartFailedMessage } from "../src/lib/engines/check";
 import { OPENCODE_NOT_INSTALLED, OPENCODE_NOT_LOGGED_IN, OPENCODE_VERSION_UNKNOWN, openCodeUnsupported } from "../src/lib/engines/opencode";
-import { engineModelAndEffort, generalOrder, SELECTABLE_ENGINES, setTopicEngine } from "../src/lib/engine-choice";
+import { engineModelAndEffort, generalOrder, SELECTABLE_ENGINES, TOOL_STATUS_ENGINES, setTopicEngine } from "../src/lib/engine-choice";
 import { getSettings, setSettingsPath, engineAuto } from "../src/lib/settings";
 import { syncEngineAuto } from "../src/lib/engine-auto-sync";
 import { applyMeasurement, pickStage, stageId, type SwitchBlock, type SwitchState, type SwitchUsage } from "../src/lib/engine-switch";
 import { createBotEngines, ENGINE_WATCH_MS, type BotEnginesDeps } from "../src/web/bot-engines";
 import { botSettings } from "../src/web/bot-settings";
 import { conversationSessionKey } from "../src/web/bot-turn";
-import { conversationEngines, ENGINE_TEXT, type EnginePort } from "../src/web/engines";
+import { cleanEngineMessage, conversationEngines, ENGINE_TEXT, type EnginePort } from "../src/web/engines";
+import { AGY_ERROR_TEXT } from "../src/lib/engines/agy-errors";
 import type { WebServer } from "../src/web/server";
 import { createOpenRouterKey, type OpenRouterKeyPort } from "../src/web/openrouter-key";
 import { createConversationSessionReset, type SessionResetResult } from "../src/web/session-reset";
@@ -38,6 +39,14 @@ const USER = "4242";
 const DM_KEY = `dm:${USER}`;
 const TOPIC_KEY = `topic:${GROUP}:443`;
 const GONE_KEY = `topic:${GROUP}:999`;
+
+test("WebUI lässt feste agy-Zugangsgründe durch, aber keine angehängten Rohdaten", () => {
+  for (const message of Object.values(AGY_ERROR_TEXT)) {
+    const status = { label: "agy", installed: true, loggedIn: false, message };
+    expect(cleanEngineMessage(status)).toBe(message);
+    expect(cleanEngineMessage({ ...status, message: `${message} synthetisch-geheim` })).not.toContain("synthetisch-geheim");
+  }
+});
 
 const root = await mkdtemp(join(tmpdir(), "web-engines-api-"));
 afterAll(() => rm(root, { recursive: true, force: true }));
@@ -73,7 +82,7 @@ beforeEach(() => {
   now = Date.now();
   stateWrites = 0;
   switchState = { version: 1, blocks: [], counters: [] };
-  usage = { claude: [], codex: [], opencode: [], api: [] };
+  usage = { claude: [], codex: [], opencode: [], api: [], agy: [] };
   delete process.env.TYBO_ENGINE;
   file = join(root, `settings-${++counter}.json`);
   setSettingsPath(file);
@@ -120,7 +129,7 @@ const telegram: TelegramSource = {
 
 /** Prüf-Attrappe: Codex installiert, aber nicht angemeldet, OpenCode nicht installiert; Konto-Angaben dürfen nie ankommen */
 const inspect = async (id: EngineId): Promise<EngineStatus> =>
-  id === "claude"
+  id === "agy" ? { engine: "agy", checked: true, installed: false, loggedIn: false } : id === "claude"
     ? { engine: "claude", checked: true, installed: true, loggedIn: true, version: "2.1.281" }
     : id === "opencode"
       ? { engine: "opencode", checked: true, installed: false, loggedIn: false, message: "OpenCode ist nicht installiert" }
@@ -208,7 +217,7 @@ describe("GET /api/engines", () => {
           engine: { default: engine, ...(configured ? { codex: { model: "gpt-5.6-sol" }, opencode: { model: "openrouter/test/model" } } : {}) } };
         await writeFile(file, JSON.stringify(settings));
         const body = await (await ctx.api("/api/engines")).json();
-        const expected = Object.fromEntries(SELECTABLE_ENGINES.map(id => [id, engineModelAndEffort(id, "general").model ?? null]));
+        const expected = Object.fromEntries(TOOL_STATUS_ENGINES.map(id => [id, engineModelAndEffort(id, "general").model ?? null]));
         expect(body.resolvedModels).toEqual(expected);
         expect(body.resolvedModels.api).toBe(apiModel("opus"));
         expect(body.order[0].model).toBe(body.resolvedModels[engine]);
@@ -227,7 +236,7 @@ describe("GET /api/engines", () => {
     const { createDemoEngines, createDemoSettings } = await import("../src/web/demo");
     const settings = createDemoSettings({ agents: { general: { model: "opus" } }, engine: { default: "api" } });
     const engines = createDemoEngines(settings);
-    expect(engines.resolvedModels()).toEqual({ claude: "opus", api: apiModel("opus"), codex: null, opencode: null });
+    expect(engines.resolvedModels()).toEqual({ claude: "opus", api: apiModel("opus"), codex: null, opencode: null, agy: "gemini-4-neon" });
     expect((await engines.switchStatus(await engines.availability())).order[0]!.model).toBe(apiModel("opus"));
     expect(engines.timeZone()).toBe("Europe/Berlin");
   });
@@ -275,6 +284,7 @@ describe("GET /api/engines", () => {
       { id: "codex", label: "Codex" },
       { id: "opencode", label: "OpenCode" },
       { id: "api", label: "Anthropic API" },
+      { id: "agy", label: "Google Antigravity" },
     ]);
     expect(body.availability).toEqual([
       { engine: "claude", label: "Claude Code", installed: true, loggedIn: true, version: "2.1.281" },
@@ -288,6 +298,7 @@ describe("GET /api/engines", () => {
       },
       { engine: "opencode", label: "OpenCode", installed: false, loggedIn: false, message: "OpenCode ist nicht installiert" },
       { engine: "api", label: "Anthropic API", installed: true, loggedIn: true },
+      { engine: "agy", label: "Google Antigravity", installed: false, loggedIn: false, ready: false, installationUnknown: false, agy: { auth: null, released: false } },
     ]);
     expect(body.overrides).toEqual([
       { key: DM_KEY, engine: "claude", label: "Claude Code", conversationId: "dm", title: "Direktchat" },
@@ -854,7 +865,7 @@ describe("Verdrahtung (nur als Text bzw. mit Attrappen)", () => {
 
   test("web:dev und Demo nutzen die Motor-Attrappe, nie bot-engines oder die echte Prüfung", async () => {
     const dev = await Bun.file(join(repo, "scripts", "web-dev.ts")).text();
-    expect(dev).toContain("engines: createDemoEngines(demoAgents.settings),");
+    expect(dev).toContain("engines: createDemoEngines(demoAgents.settings, { agyAuth }),");
     const demo = await Bun.file(join(repo, "src", "web", "demo.ts")).text();
     for (const src of [dev, demo]) {
       const imports = [...src.matchAll(/^import[^;]*from\s+"([^"]+)"/gm)].map(m => m[1]);
@@ -979,7 +990,7 @@ describe("Reihenfolge, Stand und Sperren (M14-05)", () => {
     expect(body.order[0]).toMatchObject({ id: "claude", engine: "claude", label: "Claude Code", model: "claude-fable-5-2" });
     expect(body.order.filter((entry: any) => entry.state === "answering")).toHaveLength(1);
     const picked = pickStage(generalOrder(), () => "claude-fable-5-2", switchState,
-      { claude: { ready }, codex: { ready: true }, opencode: { ready: true }, api: { ready: true } }, now);
+      { claude: { ready }, codex: { ready: true }, opencode: { ready: true }, api: { ready: true }, agy: { ready: false } }, now);
     expect(picked.kind).toBe("stage");
     if (picked.kind === "stage") expect(body.order.find((entry: any) => entry.state === "answering").id).toBe(stageId(picked.stage));
     for (const entry of body.order) {
@@ -1027,7 +1038,7 @@ describe("Reihenfolge, Stand und Sperren (M14-05)", () => {
     const seen: EngineId[] = [];
     const ctx = await server({ engines: switchingPort({ inspect: async id => { seen.push(id); return allReady(id); } }) });
     const body = await (await ctx.api("/api/engines")).json();
-    expect(seen.sort()).toEqual(["api", "claude", "codex", "opencode"]);
+    expect(seen.sort()).toEqual(["agy", "api", "claude", "codex", "opencode"]);
     expect(body.order.map((entry: any) => [entry.engine, entry.state])).toEqual([["api", "answering"], ["codex", "free"]]);
     expect(body.auto).toEqual({ enabled: true, threshold: 90, returnBelow: 75 });
     expect(body.usage).toEqual(usage);

@@ -4,6 +4,7 @@
  * Speicherort, Tageswechsel und Regeln stehen in spend/ledger.ts.
  */
 import { closeDailyHold, dailyRemainingUsd, holdDailyBudget } from "./spend/ledger";
+export { closeAtLeast, holdAgyDailyBudget, BudgetExhaustedError, type AgyBudgetLimits } from "./spend/ledger";
 
 /** Heute noch freier Betrag in Dollar */
 export const remainingBudget = (): number => dailyRemainingUsd();

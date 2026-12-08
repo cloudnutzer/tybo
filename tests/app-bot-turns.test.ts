@@ -30,6 +30,14 @@ function setup(overrides: Partial<BotTurnsDeps<string>> = {}) {
 }
 
 describe("createBotTurns", () => {
+  test("agy-Laufbindung erreicht den Rückfrage-Sammler unverändert", async () => {
+    const s = setup();
+    const collector = turnInfoCollector();
+    await s.turns.ask("Frage", "1", "general", undefined, { onSessionId: collector.onSessionId });
+    await s.calls[0].options.onSessionId!("agy-id", { engine: "agy", model: "neon", sessionBinding: "a".repeat(64) });
+    expect(collector.taskMetadata("general")).toEqual({ agent_name: "general", engine: "agy", model: "neon", sessionBinding: "a".repeat(64) });
+    expect(s.remembered).toEqual(["agy-id/agy"]);
+  });
   test("ask: JSON-Turn unter dem Schlüssel des Gesprächs, Standard-Agent general", async () => {
     const s = setup();
     expect(await s.turns.ask("frage", "-100", undefined, 5)).toBe("json-antwort");

@@ -327,6 +327,28 @@ describe("Anwesenheit aus app.js (Issue #226)", () => {
   });
 });
 
+describe("Direktlinks zerlegen (Issue #886)", () => {
+  const parse = new Function("document", `${source}\nreturn conversationLink;`)(undefined);
+
+  test("Kurzform, Gesprächsaufnahme und kodierte Kennung; einfache Links bleiben gleich", () => {
+    expect(parse("#/aufnahme")).toEqual({ id: null, record: true, direct: true });
+    for (const id of ["dm", "topic-9", WEB_ID]) {
+      expect(parse(`#/gespraech/${id}`)).toEqual({ id });
+      expect(parse(`#/gespraech/${id}/aufnahme`)).toEqual({ id, record: true });
+      expect(parse(`#/gespraech/${id.replaceAll("-", "%2D")}/aufnahme`)).toEqual({ id, record: true });
+    }
+  });
+
+  test("kaputte Kennungen bleiben ungültig, andere Adressen sind keine Aufnahmelinks", () => {
+    for (const id of ["web", "topic-0", "%E0%A4%A", "..%2Fx", "dm%2Faufnahme"]) {
+      expect(parse(`#/gespraech/${id}/aufnahme`)).toEqual({ id: null, record: true });
+    }
+    for (const hash of ["", "#/aufnahme/", "#/aufnahme?x", "#/gespraech/dm/aufnahme/x", "#/gespraech//aufnahme", "#/gespraech/dm/aufnahme#x"]) {
+      expect(parse(hash)).toBeNull();
+    }
+  });
+});
+
 describe("Direktlink #/gespraech/<id> (Issue #226)", () => {
   test("beim Laden: genau dieses Gespräch statt des zuletzt geöffneten, danach ist die Adresse leer", async () => {
     const app = setupApp({ hash: `#/gespraech/${WEB_ID}`, stored: "topic-8", web: [{ id: WEB_ID, title: "Urlaub planen" }] });

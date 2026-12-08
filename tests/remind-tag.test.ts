@@ -239,7 +239,7 @@ describe("Anwenden", () => {
     expect(outcome).toBe("staged");
     expect(await tasks()).toEqual([]);
     expect(proposals).toHaveLength(1);
-    expect(proposals[0].text).toContain("• Erinnerung: Paket abholen (18.10. 14:00)");
+    expect(proposals[0].text).toContain("• Vorgeschlagen wird: Erinnerung: Paket abholen (18.10. 14:00).");
     // Zustimmung eine Stunde später: der Zeitpunkt zählt von der Antwort aus
     setSystemTime(new Date(NOW + 60 * MIN));
     const decision = await decideReview("ok", proposals[0].reviewId);

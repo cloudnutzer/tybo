@@ -280,6 +280,6 @@ describe("WebUI-Server mit eigener Domain", () => {
     const { "cf-access-jwt-assertion": _, ...noJwt } = tunnel;
     const denied = await loginWith(url, noJwt);
     expect(denied.status).toBe(403);
-    expect(await denied.json()).toEqual({ error: ACCESS_DENIED_TEXT });
+    expect(await denied.json()).toEqual({ error: ACCESS_DENIED_TEXT, reason: "fehlt" });
   });
 });

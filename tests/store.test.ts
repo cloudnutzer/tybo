@@ -46,6 +46,7 @@ const BUILT: Partial<Record<StorePart, string[]>> = {
     "search",
     "searchWithFacts",
     "history",
+    "filePage",
     "topicActivity",
     "topicActivitySince",
     "displayOnlyPage",
@@ -64,6 +65,7 @@ const BUILT: Partial<Record<StorePart, string[]>> = {
     "completeGoal",
     "cancelGoal",
     "changedSince",
+    "completedGoalsSince",
     "factVectors",
     "factSimilarities",
     "matchingFacts",
@@ -199,7 +201,7 @@ describe("Platzhalter werfen StoreNotReadyError", () => {
 });
 
 describe("Nachrichten unter Supabase (#309, #310)", () => {
-  test("alle fünfzehn Methoden sind gebaut (lastUserMessageAt seit #364, searchWithFacts seit #523, drei schlanke Leser seit #684)", () => {
+  test("alle Nachrichtenmethoden sind gebaut, einschließlich Dateiseiten seit #927", () => {
     expect([...BUILT.messages!].sort()).toEqual([...STORE_METHODS.messages].sort() as string[]);
   });
 
@@ -225,6 +227,7 @@ describe("Nachrichten unter Supabase (#309, #310)", () => {
       () => store.messages.displayOnlyRows(["1"], ["7"]),
       () => store.messages.latestDisplayOnlyAt(["1"]),
       () => store.messages.findDisplayOnlyFile("f", ["1"]),
+      () => store.messages.filePage("1", null, { limit: 50 }),
       // #364: die letzte Nutzernachricht ebenso, „unbekannt" ist nie „keine"
       () => store.messages.lastUserMessageAt(),
     ]) {

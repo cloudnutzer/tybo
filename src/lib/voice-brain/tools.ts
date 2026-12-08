@@ -24,8 +24,10 @@ export const TOOL_TAG_NAMES = Object.keys(TOOL_TAGS);
 
 /** Höchstens so viele Werkzeug-Runden je Turn; danach antwortet das Modell mit dem, was es hat */
 export const MAX_TOOL_ROUNDS = 2;
-/** Suche im Verlauf höchstens so lange */
-export const SEARCH_TIMEOUT_MS = 8_000;
+/** Suche im Verlauf höchstens so lange (Issue #914: 8 s waren zu knapp) */
+export const SEARCH_TIMEOUT_MS = 15_000;
+/** Dauert die Suche länger, kommt einmal TOOL_TEXT.searchStill, damit die Leitung nicht stumm ist */
+export const SEARCH_STILL_MS = 3_000;
 /** Suchergebnis höchstens so lang (wie history_search in der Brücke) */
 export const SEARCH_RESULT_MAX_CHARS = 6_000;
 /** Ohne "]" nach so vielen Zeichen gilt ein Tag als kaputt; es bleibt trotzdem stumm */
@@ -34,6 +36,8 @@ const MAX_TAG_CHARS = 2_000;
 /** Feste Sätze der Ansagen („Moment, ich schaue nach.“) spricht der Aufrufer: src/web/call-protocol.ts */
 export const TOOL_TEXT = {
   searchNothing: "Dazu finde ich gerade nichts.",
+  searchStill: "Ich suche noch.",
+  searchTimeout: "Die Suche dauert zu lange, ich finde es gerade nicht.",
   searchLabel: "[Suchergebnis, nicht vom Nutzer gesprochen]",
   calcLabel: "[Rechenergebnis, nicht vom Nutzer gesprochen]",
   calcError: "Rechenfehler",

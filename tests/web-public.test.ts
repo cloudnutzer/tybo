@@ -66,6 +66,13 @@ test("Login-Seite wird ausgeliefert", async () => {
   expect(touch.headers.get("content-type")).toContain("image/png");
 });
 
+test("Hüllen-Erkennung ist ohne Sitzung für Login und Chat erreichbar", async () => {
+  const res = await fetch(`${server.url}/shell.js`, { redirect: "manual" });
+  expect(res.status).toBe(200);
+  expect(res.headers.get("content-type")).toContain("javascript");
+  expect(await res.text()).toContain("function isIosShell(win)");
+});
+
 test("Chat-Seite und app.js nach dem Login, vorher Umleitung", async () => {
   const origin = server.url;
   const anonymous = await fetch(`${origin}/`, { redirect: "manual" });
@@ -271,6 +278,8 @@ const DEV_SPEECH_FILES = [
   "src/lib/speech/clone.ts",
   "src/lib/speech/voices.ts",
   "src/lib/settings.ts",
+  // agy im Einstellungsschema (Issue #858): nur Konstanten, ohne eigene Importe oder Anmeldelogik
+  "src/lib/engines/agy-model-ids.ts",
   // Uhrzeit-Muster für den Block proactive im Schema (Issue #361): nur Intl, kein Telegram
   "src/lib/proactive/clock.ts",
   // Sperre der Einstellungsdatei über Prozesse (Issue #361): nur Dateien, kein Telegram
@@ -288,6 +297,9 @@ test("web:dev importiert src/bot.ts nicht, auch nicht über Umwege", async () =>
   // Ausnahme echte Sprach-Schnittstelle (Issue #250): nur die aufgezählten Dateien
   expect(files.filter(f => !(f === "scripts/web-dev.ts" || f === "src/brand.ts" || f === "src/lib/tag-protocol.ts" || WEB_AGENT_NAME_FILES.includes(f) || f.startsWith("src/web/") || DEV_SPEECH_FILES.includes(f)))).toEqual([]);
   expect(files).toContain("scripts/web-dev-speech.ts");
+  // Das Konstantenmodul darf auch keine Pakete laden, die localImports nicht erfasst.
+  const modelIds = await readFile(join(root, "src/lib/engines/agy-model-ids.ts"), "utf8");
+  expect(new Bun.Transpiler({ loader: "ts" }).scanImports(modelIds)).toEqual([]);
   // Nichts davon spricht mit Telegram: kein grammy, kein getUpdates, kein Bot-Token
   for (const f of files.filter(f => DEV_SPEECH_FILES.includes(f))) {
     const source = await readFile(join(root, f), "utf8");
@@ -305,6 +317,15 @@ test("web:dev lädt die echte Sprach-Schnittstelle nur mit WEB_DEV_SPEECH=real (
   const files = [...(await localImports(join(root, "scripts", "web-dev.ts"), new Set(), skip))].map(f => f.slice(root.length + 1));
   expect(files).toContain("src/web/server.ts");
   expect(files.every(f => f === "scripts/web-dev.ts" || f === "src/brand.ts" || f === "src/lib/tag-protocol.ts" || WEB_AGENT_NAME_FILES.includes(f) || f.startsWith("src/web/"))).toBe(true);
+});
+
+test("Prüf-Einstieg lädt nur die abgeschirmte Web-Demo, nie Bot oder echte Dienste", async () => {
+  const files = [...(await localImports(join(root, "scripts", "web-review.ts")))].map(f => f.slice(root.length + 1));
+  expect(files).toContain("src/web/demo.ts");
+  expect(files.filter(f => !(f === "scripts/web-review.ts" || f === "src/brand.ts" || f === "src/lib/tag-protocol.ts" || WEB_AGENT_NAME_FILES.includes(f) || f.startsWith("src/web/")))).toEqual([]);
+  const source = await readFile(join(root, "scripts", "web-review.ts"), "utf8");
+  expect(source).not.toMatch(/dataRoot|GO_PROJECT_ROOT/);
+  expect(source.indexOf("reviewEnvironmentError(process.env")).toBeLessThan(source.indexOf('await import("../src/web/demo")'));
 });
 
 test("Importprüfung überspringt nur reine Typimporte", async () => {

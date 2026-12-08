@@ -20,7 +20,7 @@ export async function resumeJob(id: string, deps: JobDeps, expectedRun?: number)
     const status = await readStatus(deps.root, id);
     if (!status) return { ok: false, error: `Job ${id} gibt es nicht.` };
     if (expectedRun !== undefined && (status.run ?? 1) !== expectedRun) {
-      return { ok: false, error: status.phase !== "ended" ? `Job ${id} läuft schon.` : "Dieser Knopf gehört zu einem älteren Lauf. Bitte die neueste Frage oder job resume verwenden." };
+      return { ok: false, error: status.phase === "queued" ? `Job ${id} wartet auf Platz.` : status.phase !== "ended" ? `Job ${id} läuft schon.` : "Dieser Knopf gehört zu einem älteren Lauf. Bitte die neueste Frage oder job resume verwenden." };
     }
     const grace = !status.watcher && deps.now().getTime() - Date.parse(status.runCreatedAt ?? status.createdAt) < STARTING_GRACE_MS;
     if (status.phase !== "ended" && status.phase !== "waiting" && !grace && processGone(status.watcher, deps.proc)) {
@@ -48,9 +48,16 @@ export async function resumeJob(id: string, deps: JobDeps, expectedRun?: number)
   return launchWatcher(next, deps);
 }
 
+export function startState(result: Extract<StartResult, { ok: true }>): string {
+  if (result.status.phase === "queued") return `wartet auf Platz, Position ${result.queuePosition ?? 1}`;
+  if (result.status.phase === "ended") return "beendet";
+  if (result.status.phase === "waiting") return "wartet auf dich";
+  return result.confirmed ? "läuft" : "startet";
+}
+
 export function resumeMessage(result: StartResult): string {
   if (!result.ok) return result.error;
-  const state = result.status.phase === "ended" ? "beendet" : result.status.phase === "waiting" ? "wartet auf dich" : result.confirmed ? "läuft" : "startet";
+  const state = startState(result) + (result.status.immediate ? " (--sofort)" : "");
   const budget = result.status.resumeReason === "answer" || result.status.resumeReason === "unanswered"
     ? "Das verbleibende Zeitbudget gilt weiter." : `Zeitlimit erneut ${result.status.maxHours} Std.`;
   return `Job ${result.id}: Lauf ${result.status.run ?? 1} ${state}. ${budget} Rückmeldung im bisherigen Gespräch.`;

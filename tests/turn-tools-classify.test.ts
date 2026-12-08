@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { classifyTurnTools, foreignReason, toolUseFromBlock, type ToolUse } from "../src/lib/turn-tools";
+import { agyToolUse } from "../src/lib/engines/agy-stream";
 
 let base = "";
 let root = "";
@@ -129,6 +130,19 @@ describe("classifyTurnTools", () => {
   test("externe Werkzeuge der Sprach-Brücke: Systemwerkzeuge harmlos, andere fremd", () => {
     expect(classify([{ name: "end_call", external: true }]).status).toBe("own");
     expect(classify([{ name: "webhook_wetter", external: true }]).status).toBe("foreign");
+  });
+
+  test("harmlose Ausnahmen bleiben an ihre eigene Quelle gebunden, agy-Namen erben sie nicht", () => {
+    for (const name of ["telegram_send_document", "elevenlabs_tts"]) {
+      expect(classify([{ name, source: "fallback" }]).status).toBe("own");
+      expect(classify([agyToolUse(name, { source: "fallback" })]).status).toBe("foreign");
+    }
+    for (const name of ["end_call", "skip_turn", "language_detection", "transfer_to_agent", "transfer_to_number",
+      "play_keypad_touch_tone", "voicemail_detection"]) {
+      expect(classify([{ name, external: true }]).status).toBe("own");
+      expect(classify([agyToolUse(name, { external: true })]).status).toBe("foreign");
+    }
+    expect(classify([{ name: "history_search", source: "fallback" }]).status).toBe("foreign");
   });
 
   test("Gründe ohne Doppel, alle fremden Werkzeuge aufgeführt", () => {

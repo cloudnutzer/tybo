@@ -15,6 +15,15 @@
  *    ask_user-Aufgabe auf Antwort wartet: die haben eigene Erinnerungen.
  * 4. Aux-Aufruf, Antwort als JSON, streng geprüft. Fehler, Zeitüberschreitung
  *    oder ungültiges JSON: kein Faden, eine Log-Zeile mit Gesprächskennung.
+ *    Der Prompt schließt seit dem Nachtrag zu Entscheidung 0025 auch
+ *    Statuslisten und Aufzählungen offener Punkte aus, Rückfragen zu tybos
+ *    eigenem Gedächtnis oder Ablauf („soll ich das speichern / noch einmal
+ *    ansagen?“) und Fragen zu etwas, das tybo im selben Turn schon erledigt
+ *    hat oder ohnehin weiterführt. Ein Faden soll nur entstehen, wenn der
+ *    Nutzer wirklich etwas entscheiden oder beantworten muss. Einen Vorfilter
+ *    ohne Modell gibt es dafür nicht: an Wörtern allein lässt sich „Soll ich
+ *    das speichern?“ (Ablauf) nicht sicher von „Soll ich die Datei
+ *    speichern?“ (Entscheidung) trennen.
  * 5. Anlegen; dieselbe Frage im selben Gespräch gibt es nur einmal.
  *
  * noteTurnForThreads startet das ohne zu warten und fängt jeden Fehler: die
@@ -160,8 +169,8 @@ Heute ist ${referenceDate(input.now, input.timeZone)}, Zeitzone ${input.timeZone
 
 Zählt als offen:
 - eine Frage, deren Antwort der Assistent braucht, um weiterzumachen
-- eine Entscheidung zwischen Varianten, die der Nutzer treffen soll
-- eine Bitte um Bestätigung, bevor der Assistent etwas tut ("Soll ich die Issues anlegen?")
+- eine Entscheidung zwischen Varianten, die der Nutzer treffen soll ("Variante A oder B?")
+- eine Bitte um Bestätigung, bevor der Assistent etwas tut ("Soll ich die Issues anlegen?", "Soll ich den Job starten?")
 
 Zählt NICHT als offen:
 - rhetorische Fragen
@@ -169,6 +178,11 @@ Zählt NICHT als offen:
 - Fragen, die der Assistent selbst beantwortet
 - Angebote ohne Entscheidung des Nutzers ("Wenn du willst, kann ich auch ...")
 - Fragen, die nicht am Ende der Antwort stehen
+- Statuslisten, Zusammenfassungen und Aufzählungen offener Punkte oder ausstehender Entscheidungen ("Offen bei dir: ...", "Entscheidungen bei dir: Ja zur Live-Schaltung, App anlegen, ..."); eine Liste ist keine Frage, auch wenn sie Entscheidungen nennt
+- Rückfragen zum eigenen Gedächtnis, zu eigenen Einstellungen oder zum eigenen Ablauf des Assistenten ("Soll ich mir das merken?", "Soll ich das speichern?", "Soll die Umstellung noch einmal angesagt werden, damit sie im Gedächtnis landet?")
+- Fragen zu etwas, das der Assistent in derselben Antwort schon erledigt hat oder ohnehin weiterführt ("Ich habe es umgestellt. Passt das so?", "Ich starte jetzt den Job, okay?")
+
+Im Zweifel nicht offen: ein Faden erinnert den Nutzer später, das lohnt sich nur bei einer echten Frage oder Entscheidung.
 
 Nutzer-Nachricht (Ende):
 """

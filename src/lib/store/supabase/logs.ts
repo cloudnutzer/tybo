@@ -14,7 +14,7 @@
 import type { LogStore } from "../ports";
 import type { PingResult } from "../types";
 import type { ClientSource } from "./messages";
-import { maskDeep, maskTelegramTokens, telegramTokensFromEnv } from "../../telegram-token-mask";
+import { logSecretsFromEnv, maskDeep, maskTelegramTokens } from "../../telegram-token-mask";
 
 const LOGS = "logs";
 const PROBE_TABLE = "messages";
@@ -34,7 +34,7 @@ export function supabaseLogs(clientSource: ClientSource): LogStore {
       try {
         const client = clientSource();
         if (!client) return;
-        const tokens = telegramTokensFromEnv(process.env);
+        const tokens = logSecretsFromEnv(process.env);
         await client.from(LOGS).insert({
           level,
           event: service,

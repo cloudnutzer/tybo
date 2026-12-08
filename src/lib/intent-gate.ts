@@ -5,8 +5,9 @@
  * curl und Co., gh gegen fremde oder unklare Repos, siehe turn-tools.ts;
  * Dateien auf diesem Rechner zaehlen seit Issue #525 nicht mehr), werden alle
  * [REMEMBER:]/[GOAL:]/[FORGET:]/[DONE:]/[CANCEL:]/[KNOWLEDGE:] (#317)/[REMIND:] (#322) nicht angewendet, sondern
- * als Vorschlag mit Knoepfen gestellt (derselbe Weg wie der Session-Review,
- * data/pending-reviews.json). Das gilt immer, auch ohne Zustellweg und bei
+ * als Vorschlag abgelegt (data/pending-reviews.json). Ohne gültige Erinnerung
+ * wartet die Zustellung auf die tägliche Sammelfrage (#877).
+ * Das gilt immer, auch ohne Zustellweg und bei
  * DISTILL_AUTO_APPLY=true. Ohne fremde Inhalte wie bisher direkt; mit
  * unbekannter Werkzeugliste ebenfalls nur Vorschläge (Issue #580).
  *
@@ -37,6 +38,8 @@ import { observeConversation } from "./conversation-origin";
 import { sessionKeyFor } from "./store/message-rules";
 import { classifyTurnTools, type TurnTools } from "./turn-tools";
 import { dmChatId, isWebChatId } from "./channels";
+import { maskSecrets, projectSecretsOrThrow, type SecretValue } from "./jobs/mask";
+import { reviewExplanation } from "./review-explanation";
 
 const PROJECT_ROOT = process.cwd();
 
@@ -69,6 +72,8 @@ export interface IntentGateDeps {
   stageMemoryReview: typeof stageMemoryReview;
   log(line: string): void;
   projectRoot: string;
+  /** Herkunftsgründe enthalten fremde Werkzeugnamen und werden vor Ausgabe maskiert. */
+  readSecrets(root: string): readonly SecretValue[];
   /**
    * Direktchat fuer Vorschlaege aus Chats ohne Telegram-ID: mit Telegram die
    * Nutzer-ID, ohne Telegram "web" (Kanal-Weiche, channels.ts)
@@ -81,6 +86,7 @@ const defaultDeps: IntentGateDeps = {
   stageMemoryReview,
   log: line => console.log(line),
   projectRoot: PROJECT_ROOT,
+  readSecrets: projectSecretsOrThrow,
   dmChatId: () => dmChatId(process.env),
 };
 
@@ -174,11 +180,15 @@ export async function gateTurnIntents(
   if (!tags) return { outcome: "none" };
 
   if (foreignSeen) {
+    let reasonText = "";
+    if (reasons.length) {
+      try { reasonText = maskSecrets(reasons.join(", "), d.readSecrets(d.projectRoot)); }
+      catch { reasonText = "Herkunftsdetails nicht verfügbar"; }
+    }
     const telegramChat = TELEGRAM_CHAT_ID.test(target.chatId);
     const webChat = isWebChatId(target.chatId);
     const chatId = telegramChat || webChat ? target.chatId : d.dmChatId() || target.chatId;
     const topicId = telegramChat ? target.topicId : undefined;
-    const where = telegramChat ? "" : ` (${target.origin})`;
     const fixed = fixReminderTimes(tags);
     const validReminders = readTags(fixed.tags, "REMIND").length;
     if (fixed.failures.length) d.log(`[Intents] ${target.origin}: ${fixed.failures.length} unlesbare REMIND gemeldet`);
@@ -191,18 +201,18 @@ export async function gateTurnIntents(
         chatId,
         topicId,
         tags: fixed.tags,
-        header:
-          `🧠 Merk-Vorschlag${where}: Gespräch hat fremde Inhalte gesehen${reasons.length ? ` (${reasons.join(", ")})` : ""}. ` +
-          `Mit /new beginnt ein neues Gespräch ohne dieses Kennzeichen. ` +
-          `Nichts ist gespeichert, bis du zustimmst:`,
-        origin: `${target.origin}: fremde Inhalte (${reasons.join(", ")})`,
+        header: `🧠 Merk-Vorschlag (${target.origin})\n${reviewExplanation(tools, reasons, () => d.readSecrets(d.projectRoot))}`,
+        // Ein gemischter Vorschlag bleibt zusammen und kommt mit REMIND sofort.
+        defer: validReminders === 0,
+        sentencePreview: true,
+        origin: `${target.origin}: fremde Inhalte (${reasonText})`,
         ...(target.noTelegram ? { noTelegram: { conversationId: target.noTelegram.conversationId } } : {}),
       });
       staged = Boolean(id);
       if (!id) storageFailed();
       d.log(
         id
-          ? `[Intents] ${target.origin}: Merk-Tags aus Turn mit fremden Inhalten als Vorschlag ${id} abgelegt (${reasons.join(", ")})`
+          ? `[Intents] ${target.origin}: Merk-Tags aus Turn mit fremden Inhalten als Vorschlag ${id} abgelegt (${reasonText})`
           : `[Intents] ${target.origin}: Merk-Tags aus Turn mit fremden Inhalten nicht lesbar, verworfen`
       );
     } catch (err) {

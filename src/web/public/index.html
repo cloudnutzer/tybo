@@ -8,6 +8,7 @@
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#1f2023" media="(prefers-color-scheme: dark)">
   <script src="/theme.js"></script>
+  <script src="/shell.js"></script>
   <title>{{brand.name}}</title>
   <link rel="stylesheet" href="/style.css">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -25,6 +26,7 @@
   <script src="/settings.js" defer></script>
   <script src="/jobs.js" defer></script>
   <script src="/pipelines.js" defer></script>
+  <script src="/conversation-files.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body class="app">
@@ -116,6 +118,10 @@
         <span id="engine-status" class="visually-hidden" role="status"></span>
         <div id="engine-menu" class="actions-panel engine-menu" role="menu" aria-label="Motor für dieses Gespräch" hidden></div>
       </div>
+      <button type="button" id="conversation-files" class="quiet-button conversation-files-button" aria-label="Dateien" aria-haspopup="dialog" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6"/></svg>
+        <span class="conversation-files-label">Dateien</span><span id="conversation-files-count">…</span>
+      </button>
       <button type="button" id="conversation-menu" class="icon-button topbar-menu" aria-label="Gesprächsoptionen" aria-expanded="false" aria-controls="conversation-actions" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>
       </button>

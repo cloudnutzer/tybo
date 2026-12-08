@@ -26,6 +26,7 @@ import { sessionKeyFor } from "../src/lib/store/message-rules";
 import type { ProcessedIntents } from "../src/lib/memory";
 import { parseMemoryIntents, type MemoryIntent } from "../src/lib/memory/intents";
 import { decideReview } from "../src/lib/intent-gate";
+import { currentAgySessionBinding } from "../src/lib/engines/agy-auth";
 
 // Issue #122: Destillat, /routine und die Fortsetzung nach einem
 // Rückfrage-Knopf laufen über den Motor der Session. Motoren sind Attrappen
@@ -90,6 +91,18 @@ function session(engine: EngineId, id: string, extra: Partial<BotSession> = {}):
 }
 
 describe("Destillat über den Motor der Session", () => {
+  test("agy-Destillat und Routine starten nach Bindungswechsel keinen Lauf", async () => {
+    const oldAuth = process.env.AGY_AUTH;
+    try {
+      process.env.AGY_AUTH = "account";
+      const s = session("agy", "11111111-1111-4111-8111-111111111111", { sessionBinding: currentAgySessionBinding() });
+      setEngineForTests("agy", fakeEngine("agy"));
+      process.env.AGY_AUTH = "ungültiger-testmodus";
+      await distillSession(s, { callAux: async () => { throw new Error("Kein Ersatz"); }, processIntents: async () => EMPTY });
+      expect((await createRoutineFromSession(s, "", { log: async () => {} })).isError).toBe(true);
+      expect(calls).toEqual([]);
+    } finally { if (oldAuth === undefined) delete process.env.AGY_AUTH; else process.env.AGY_AUTH = oldAuth; }
+  });
   for (const auto of [true, false]) {
     test(`Destillat mit Codezaun wird übernommen (${auto ? "direkt" : "nach Knopfdruck"})`, async () => {
       process.env.DISTILL_AUTO_APPLY = String(auto);

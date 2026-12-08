@@ -49,6 +49,8 @@ describe("Regeln im Prompt", () => {
     expect(MEMORY_TAGS_SECTION).not.toContain("worth keeping");
     expect(MEMORY_RULES).toContain("only if a later session would act differently");
     expect(MEMORY_RULES).toContain("Having nothing to remember is a good outcome");
+    expect(MEMORY_RULES).toContain("Date user life updates");
+    expect(MEMORY_RULES).toContain("No assistant work progress, job IDs, paths or interim results in REMEMBER");
     expect(MEMORY_RULES).not.toContain("—");
   });
 

@@ -12,6 +12,7 @@ import { firstTextSnippet, MAX_RUN_STEPS, type RunStep } from "./claude";
 import { CLAUDE_NOT_INSTALLED_NOTICE } from "./claude/start-failure";
 import { CLAUDE_NOT_LOGGED_IN } from "./engines/check";
 import { CLAUDE_API_KEY_MISSING } from "./engines/claude-auth";
+import { validAgyBinding, validAgySessionId } from "./engines/agy-auth";
 import { getEngine, forgetEngineCheck, DEFAULT_ENGINE, type EngineErrorKind, type EngineId, type EngineRequest, type EngineResult } from "./engines";
 import {
   resolveEngine,
@@ -35,7 +36,8 @@ import { sanitizeModelOutput } from "./telegram";
 import { observeConversation } from "./conversation-origin";
 import { classifyTurnTools } from "./turn-tools";
 import { fallbackReplyText, runFallbackChain, type FallbackResult } from "./fallback/chain";
-import { buildPromptContext, buildResumePrompt, type PromptChannel, type PromptHandover } from "./prompt-builder";
+import { withTurnEmbedding } from "./prompt-embedding";
+import { buildPromptContext, buildResumePrompt, promptVariant, type PromptChannel, type PromptHandover } from "./prompt-builder";
 import { storeOr } from "./store";
 import { finishSupabaseTurnBudget, withSupabaseTurnBudget } from "./supabase-request";
 import { sessionKeyFor } from "./store/message-rules";
@@ -44,6 +46,7 @@ import {
   isSessionModeEnabled,
   getResumableSession,
   takeExpiredSession,
+  consumeContextDeferral,
   recordSessionTurn,
   resetSession,
   getSessionsForKey,
@@ -51,24 +54,32 @@ import {
   retainHandover,
   takeHandover,
   SESSION_IDLE_MS,
+  sessionBindingMatches,
   type BotSession,
+  type ExpiredSession,
   type SessionHandover,
   type HandoverReason,
 } from "./session-manager";
 import { shouldDistill, distillSession } from "./session-distill";
 import { userRefutedHelpPath } from "./session-refuted-path";
+import { logSessionContext } from "./session-context";
 import { getAgentConfigOrGeneral } from "../agents";
 import { takeCallRecap } from "./call-recap";
 import { getSettings, engineAuto } from "./settings";
 import { formatSwitchTime, modelFamily, pickStage, stageBlock, stageId, type Stage, type StageId } from "./engine-switch";
 import { readSwitchState } from "./engine-switch-state";
-import { checkSwitchNotices, conversationSwitchHint } from "./engine-switch-notify";
+import { AGY_ERROR_TEXT } from "./engines/agy-errors";
+import type { EngineErrorDetail } from "./engines/types";
+import { agyAccessForStatus, agyReadiness, claimAgyFirstStartNotice, claimAgyRunBlockNotice, claimCurrentAgyBlockNotice } from "./engines/agy";
+import { checkSwitchNotices, conversationSwitchHint, agyBlockedNotice } from "./engine-switch-notify";
 import { ERROR_KIND_TEXT, failedAttemptPrompt, noteStageRun, stageFailureOf } from "./engine-switch-run";
 import { scheduleClaudeUsageAfterChat } from "./engines/claude-usage";
+import type { UsageWindow } from "./engines/usage";
 import { bookRunOutcome } from "./spend/credit";
 import type { TurnTools } from "./turn-tools";
 import { stallPhaseLogText, stallPhaseUserText, type StallPhase } from "./stream-phase";
 import { claudeFailureLogLine, engineTimeoutLogLine, TIMEOUT_NO_FALLBACK } from "./log-lines";
+import { currentTurnTimer, markTurn, timed, withoutTurnTimer } from "./turn-timing";
 import { renderQuestionTags, scanForQuestion, type FoundQuestion } from "./turn-questions";
 import type { AskOffer, AskOfferOutcome, TypedAnswer } from "./ask-choices";
 import type { ChoiceConversation } from "./choices";
@@ -211,7 +222,20 @@ function timeoutHeadline(i: TimeoutReportInput): string {
  * Alles aus dem Lauf wird vor dem Kürzen maskiert und von Tags befreit.
  */
 export function formatTimeoutReport(i: TimeoutReportInput): string {
-  const parts = [timeoutHeadline(i) + " Ich starte den Auftrag nicht neu, damit nichts doppelt passiert."];
+  return formatStoppedReport(i, timeoutHeadline(i));
+}
+
+/** Kostenabbruch mit demselben maskierten Stand wie beim Zeitlimit, ohne Fortsetzungszusage. */
+export function formatBudgetStopReport(result: EngineResult, readSecrets: () => readonly SecretValue[] = () => projectSecretsOrThrow(PROJECT_ROOT)): string {
+  let secrets: readonly SecretValue[] | undefined;
+  try { secrets = readSecrets(); } catch { /* Ohne lesbare Quelle nur Werkzeugnamen zeigen. */ }
+  return formatStoppedReport({ engineName: engineLabel(result.engine), canResume: false, secrets: secrets ?? [],
+    steps: secrets ? result.steps : result.steps?.map(step => ({ name: step.name })), lastText: secrets ? result.lastText : undefined,
+  }, "💳 Kostengrenze erreicht. Der Lauf wurde gestoppt. Laufende Modellarbeit kann die Grenze bereits überschritten haben.");
+}
+
+function formatStoppedReport(i: TimeoutReportInput, headline: string): string {
+  const parts = [headline + " Ich starte den Auftrag nicht neu, damit nichts doppelt passiert."];
   if (i.stallPhase) parts.push(reportSnippet(stallPhaseUserText(i.stallPhase), REPORT_TEXT_CHARS, i.secrets));
 
   if (i.steps === undefined) {
@@ -254,10 +278,11 @@ export interface TurnProgress {
 
 /**
  * Ausgabekanal eines Turns. Reiner Text, kein HTML.
- * start/finish sind optional: start kommt nach dem Prompt-Bau vor dem ersten
- * Claude-Aufruf, finish sobald kein Fortschritt mehr kommt (vor Zeitlimit-
- * Hinweis und Fallback, bzw. bei Abbruch). Ausstehende progress-Aufrufe sind
- * dann abgearbeitet.
+ * start/finish sind optional: start kommt genau einmal, sobald der Turn
+ * angenommen ist, vor Motorwahl und Prompt-Bau (Issue #932); finish sobald
+ * kein Fortschritt mehr kommt (vor Zeitlimit-Hinweis und Fallback, bei
+ * Abbruch und wenn der Turn mit einem Fehler endet). Ausstehende
+ * progress-Aufrufe sind dann abgearbeitet.
  */
 export interface TurnSink {
   progress(p: TurnProgress): void | Promise<void>;
@@ -273,6 +298,9 @@ export interface TurnSink {
  * hat (alle Fallbacks gescheitert). durationMs misst den Turn selbst: ab
  * Prompt-Bau bis die Antwort feststeht, samt Resume-Retry und Fallback; ohne
  * Warteschlange davor (runExecution) und ohne Versand und Speichern danach.
+ * usage, accounting und costUsd sind für alle Motoren optional: übernommen
+ * werden nur vorhandene Angaben des gemeldeten Motorergebnisses, nie die
+ * Summe vorheriger Versuche.
  */
 export interface TurnInfo {
   agent: string;
@@ -283,11 +311,16 @@ export interface TurnInfo {
    * niemand geantwortet hat. Bei Codex ohne eingestelltes Modell fehlt model.
    */
   engine?: EngineId;
+  accounting?: EngineResult["accounting"];
+  costUsd?: number;
+  usage?: EngineResult["usage"];
   /** Stufenkennung und Auswahlgrund bei aktiver Wechselregel (M14-06). */
   stage?: StageId;
   reason?: string;
   /** Der Stand-Bericht nach einem Zeitlimit ist keine Antwort eines Ersatzmodells. */
   timedOut?: boolean;
+  /** Sichtbarer Kostenabbruchbericht, keine erfolgreiche Antwort oder automatische Fortsetzung. */
+  budgetStopped?: boolean;
   durationMs: number;
 }
 
@@ -309,6 +342,7 @@ export interface ChatTurnDeps {
   isSessionModeEnabled: typeof isSessionModeEnabled;
   getResumableSession: typeof getResumableSession;
   takeExpiredSession: typeof takeExpiredSession;
+  consumeContextDeferral: typeof consumeContextDeferral;
   retainHandover: typeof retainHandover;
   takeHandover: typeof takeHandover;
   recordSessionTurn: typeof recordSessionTurn;
@@ -349,6 +383,7 @@ const defaultDeps: ChatTurnDeps = {
   isSessionModeEnabled,
   getResumableSession,
   takeExpiredSession,
+  consumeContextDeferral,
   retainHandover,
   takeHandover,
   recordSessionTurn,
@@ -380,6 +415,9 @@ function resolveDeps(deps?: Partial<ChatTurnDeps>): ChatTurnDeps {
 /** Motor und Modell, mit denen eine Session-ID entstanden ist (Rückfrage-Tasks, Issue #122) */
 export interface TurnSessionMeta {
   engine: EngineId;
+  sessionBinding?: string;
+  /** agy-Rückfragen behalten den Effort des tatsächlich gestarteten Laufs. */
+  effort?: string;
   /**
    * "" bei einem Motor ohne eingestelltes Modell (Codex-Konfiguration): bewusst
    * leer, beim Fortsetzen wird nie ein Modell nachgetragen. Nur Tasks vor
@@ -524,7 +562,7 @@ export async function prepareClaudeCall(
   shownFactIds?: string[];
   /** Wissenseinträge, die die Session mit diesem Prompt kennt. */
   shownKnowledgeIds?: string[];
-  expiredSession?: BotSession;
+  expiredSession?: ExpiredSession;
   resumedSession?: BotSession;
   handover?: SessionHandover;
 }> {
@@ -535,17 +573,19 @@ export async function prepareClaudeCall(
   const sessionKey = sessionKeyFor(chatId, topicId ?? null);
   const epoch = d.sessionEpoch(sessionKey);
   const session = d.isSessionModeEnabled()
-    ? await d.getResumableSession(sessionKey, agentName, resolvedModel, engine)
+    ? await timed("session", () => d.getResumableSession(sessionKey, agentName, resolvedModel, engine))
     : undefined;
 
   if (session?.engineSessionId && session.engine === engine) {
+    await d.consumeContextDeferral(session);
     // Fallback context stays empty here on purpose: if the resume call fails
     // we retry with a fresh full prompt first, which fills it properly.
     let shownFactIds = session.shownFactIds;
     let shownKnowledgeIds = session.shownKnowledgeIds;
-    const fullPrompt = await d.buildResumePrompt({
+    const fullPrompt = await timed("context", () => d.buildResumePrompt({
       userMessage,
       chatId,
+      engine,
       sinceMs: session.memoryWatermark ?? session.startedAt,
       topicId,
       ...(channel ? { channel } : {}),
@@ -557,7 +597,7 @@ export async function prepareClaudeCall(
       onKnowledgeShown: (ids) => {
         shownKnowledgeIds = ids;
       },
-    });
+    }));
     return {
       sessionKey,
       resumeId: session.engineSessionId,
@@ -572,32 +612,34 @@ export async function prepareClaudeCall(
 
   // Fresh session ahead: if an expired/model-mismatched session is lying
   // around, distill its insights into memory first (fire-and-forget).
-  let expiredSession: BotSession | undefined;
+  let expiredSession: ExpiredSession | undefined;
   let handover: SessionHandover | undefined;
   if (d.isSessionModeEnabled()) {
-    expiredSession = await d.takeExpiredSession(sessionKey, agentName, resolvedModel, engine);
+    expiredSession = await timed("session", () => d.takeExpiredSession(sessionKey, agentName, resolvedModel, engine));
     if (expiredSession) {
       if (Date.now() - expiredSession.lastActivity <= SESSION_IDLE_MS
-        && (expiredSession.engine !== engine || expiredSession.model !== resolvedModel)) {
-        await d.retainHandover(sessionKey, sessionHandover(expiredSession, handoverReason(expiredSession)), epoch);
+        && (expiredSession.expirationReason === "context" || expiredSession.engine !== engine || expiredSession.model !== resolvedModel || !sessionBindingMatches(expiredSession))) {
+        await d.retainHandover(sessionKey, sessionHandover(expiredSession, expiredSession.expirationReason ?? handoverReason(expiredSession)), epoch);
         handover = await d.takeHandover(sessionKey, agentName, { preserveUntilRecorded: true });
       }
-      if (d.shouldDistill(expiredSession)) void d.distillSession(expiredSession);
+      const distill = expiredSession;
+      if (d.shouldDistill(distill)) void withoutTurnTimer(() => d.distillSession(distill));
     } else {
       handover = await d.takeHandover(sessionKey, agentName, { preserveUntilRecorded: true });
     }
   }
 
-  const { fullPrompt, apiSystem, apiPrompt, fallbackContext, shownFactIds, shownKnowledgeIds } = await d.buildPromptContext({
+  const { fullPrompt, apiSystem, apiPrompt, fallbackContext, shownFactIds, shownKnowledgeIds } = await timed("context", () => d.buildPromptContext({
     userMessage,
+    cwd: PROJECT_ROOT,
     ...(currentMessageId ? { currentMessageId } : {}),
     chatId,
     agentName,
-    ...(engine === "codex" ? { engine } : {}),
+    engine,
     topicId,
     ...(channel ? { channel } : {}),
     ...(handover ? { handover: promptHandover(handover) } : {}),
-  });
+  }));
   return { sessionKey, resumeId: undefined, fullPrompt, apiSystem, apiPrompt, fallbackContext, memoryWatermark,
     expiredSession, handover, ...(shownFactIds ? { shownFactIds } : {}), ...(shownKnowledgeIds ? { shownKnowledgeIds } : {}) };
 }
@@ -628,7 +670,7 @@ function promptHandover(note: SessionHandover): PromptHandover {
 export async function finalizeClaudeSession(
   sessionKey: string,
   agentName: string,
-  result: { engine: EngineId; sessionId?: string; isError?: boolean; text?: string; timedOut?: boolean; aborted?: boolean },
+  result: Pick<EngineResult, "engine" | "sessionId" | "sessionBinding" | "sessionLost" | "timedOut" | "aborted" | "lastRequestContextTokens"> & { isError?: boolean; text?: string },
   memoryWatermark?: number,
   model?: string,
   deps?: Partial<ChatTurnDeps>,
@@ -639,7 +681,7 @@ export async function finalizeClaudeSession(
 ): Promise<boolean> {
   const d = resolveDeps(deps);
   if (!d.isSessionModeEnabled()) return false;
-  if (!result.sessionId || result.aborted) return false;
+  if (!result.sessionId || result.aborted || result.sessionLost) return false;
   if (!result.timedOut && (result.isError || !result.text)) return false;
   // Ohne model (Telegram-Button-Antwort in src/bot.ts) lief der Aufruf in der
   // gespeicherten Session weiter, also bleibt deren Modell. Nicht aus
@@ -653,6 +695,7 @@ export async function finalizeClaudeSession(
   if (resolvedModel === undefined) {
     const stored = (await d.getSessionsForKey(sessionKey)).find(
       (s) => s.agentName === agentName && s.engine === result.engine && s.engineSessionId === result.sessionId
+        && (result.engine !== "agy" || s.sessionBinding === result.sessionBinding)
     );
     if (!stored) return false;
     resolvedModel = stored.model;
@@ -661,7 +704,8 @@ export async function finalizeClaudeSession(
   // Nach einem Zeitlimit bleibt der Zeiger fortsetzbar, neues Wissen gilt aber
   // erst nach einem gelungenen Lauf als gezeigt. Ohne Angabe bleibt der alte Stand.
   return await d.recordSessionTurn(sessionKey, agentName, resolvedModel, result.engine, result.sessionId, memoryWatermark, epoch, shownFactIds,
-    result.timedOut ? undefined : shownKnowledgeIds, refutedPathSeen);
+    result.timedOut ? undefined : shownKnowledgeIds, refutedPathSeen, result.sessionBinding,
+    { lastRequestContextTokens: result.lastRequestContextTokens, timedOut: result.timedOut });
 }
 
 /** Überschrift, unter der TurnOptions.turnHint am Prompt hängt */
@@ -732,7 +776,11 @@ function isEngineUnavailable(result: EngineResult): boolean {
     result.isError &&
     !result.aborted &&
     !result.timedOut &&
-    (result.errorKind === "auth" || result.errorKind === "not_installed")
+    (result.errorKind === "auth" || result.errorKind === "not_installed"
+      // agy ohne Ersatzstufen (Freigabe 1.12.2026): auch Kontingent, Drosselung,
+      // Dienstfehler und unklare Fehler gehen an Claude Code, wie die Wechselregel
+      // mit Ersatzstufen. Stop, Zeitlimit und Kostenabbruch bleiben ohne Ersatzlauf (0032).
+      || (result.engine === "agy" && result.errorKind !== "context" && result.errorKind !== "prefix_mismatch"))
   );
 }
 
@@ -757,9 +805,15 @@ function isLostApiSession(result: EngineResult): boolean {
   return result.engine === "api" && result.isError && !result.aborted && !result.timedOut && result.errorKind === "context";
 }
 
+export function isLostAgySession(result: EngineResult): boolean {
+  return result.engine === "agy" && result.isError && !result.aborted && !result.timedOut
+    && result.errorKind === "context" && result.sessionLost === true;
+}
+
 /** Nur Fehler, die eine frische Session beheben könnte, rechtfertigen den Retry. */
 export function canRetryResume(result: EngineResult): boolean {
   if (result.aborted || result.timedOut || (!result.isError && result.text)) return false;
+  if (result.engine === "agy") return isLostAgySession(result) && !!result.tools && !result.tools.unknown && result.tools.uses.length === 0;
   return !result.isError || result.errorKind === undefined || result.errorKind === "other"
     || result.errorKind === "context" || result.errorKind === "prefix_mismatch" || result.errorKind === "rate_limit";
 }
@@ -775,7 +829,9 @@ function unavailableReason(engine: EngineId, kind: EngineErrorKind | undefined):
 }
 
 /** Hinweis, wenn ein anderer Motor als Claude ausfällt und die Fallback-Kette antwortet */
-export function engineFailedNotice(engine: EngineId, kind?: EngineErrorKind): string {
+export function engineFailedNotice(engine: EngineId, kind?: EngineErrorKind, detail?: EngineErrorDetail): string {
+  if (engine === "agy" && detail) return AGY_ERROR_TEXT[detail];
+  if (engine === "agy") return `agy: ${kind && ERROR_KIND_TEXT[kind] || "Fehler beim letzten Lauf"}.`;
   const why = kind ? ERROR_KIND_TEXT[kind] : undefined;
   return `${engineLabel(engine)} hat keine Antwort geliefert${why ? ` (${why})` : ""}, es antwortet das Ersatzmodell.`;
 }
@@ -792,27 +848,56 @@ export function noFreeEngineReply(freeAt?: string): string {
 
 async function runTurn(mode: TurnMode, opts: TurnOptions): Promise<string> {
   let claudeRan = false;
+  const claudeWindows: UsageWindow[] = [];
+  const claudeFinished = (windows: readonly UsageWindow[]) => { claudeRan = true; claudeWindows.push(...windows); };
   try {
-    return await withJobChain(opts.jobChain ?? currentJobChain(), () => runTurnBody(mode, opts, () => { claudeRan = true; }));
+    return await withTurnEmbedding(() => withJobChain(opts.jobChain ?? currentJobChain(), () => runTurnBody(mode, opts, claudeFinished)));
   } finally {
-    // Der Messlauf beginnt verzögert nach dem Turn und hält dessen Antwort nicht auf.
-    if (claudeRan) (opts.deps?.scheduleClaudeUsageAfterChat ?? scheduleClaudeUsageAfterChat)();
+    // Die Messentscheidung folgt verzögert nach dem Turn und hält dessen Antwort nicht auf.
+    if (claudeRan) (opts.deps?.scheduleClaudeUsageAfterChat ?? scheduleClaudeUsageAfterChat)(claudeWindows);
   }
 }
 
-async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: () => void): Promise<string> {
-  const { userMessage, chatId, agentName, topicId } = opts;
+type GuardedSink = ReturnType<typeof guardSink>;
+
+/**
+ * Erstes Lebenszeichen (Issue #932): Der Kanal startet, sobald der Turn
+ * angenommen ist, vor Motorwahl und Kontextaufbau, und genau einmal je Turn.
+ * Wirft der Turn danach, endet der Kanal, bevor der Fehler weitergeht.
+ */
+async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: (windows: readonly UsageWindow[]) => void): Promise<string> {
+  // Ein verschachtelter Turn (Konsultation, /goal) misst nicht in die Zeiten des äußeren (Issue #933)
+  const timer = currentTurnTimer();
+  if (timer && !timer.claimTurn()) return withoutTurnTimer(() => runTurnBody(mode, opts, claudeFinished));
+  markTurn("turnStart");
   const resolved = resolveDeps(opts.deps);
+  const startedAt = resolved.now();
+  // Reiner /new-Merker im Arbeitsspeicher, kein Zugriff auf eine Session oder
+  // deren Datei; vor dem Kanal-Start gelesen, damit ein /new während des
+  // Sendens der Statusnachricht diesen Turn verwirft. Auch ein Reset während
+  // der Motorprüfung verwirft das Ergebnis.
+  const epoch = resolved.sessionEpoch(sessionKeyFor(opts.chatId, opts.topicId ?? null));
+  const sink = guardSink(opts.sink);
+  await sink.start();
+  markTurn("channelStarted");
+  try {
+    const reply = await runStartedTurn(mode, opts, claudeFinished, { resolved, startedAt, epoch, sink });
+    markTurn("replyReady");
+    return reply;
+  } catch (error) {
+    await sink.finish();
+    throw error;
+  }
+}
+
+async function runStartedTurn(mode: TurnMode, opts: TurnOptions, claudeFinished: (windows: readonly UsageWindow[]) => void,
+  { resolved, startedAt, epoch, sink }: { resolved: ChatTurnDeps; startedAt: number; epoch: number; sink: GuardedSink }): Promise<string> {
+  const { userMessage, chatId, agentName, topicId } = opts;
   const settings = resolved.getSettings();
   const d = { ...resolved, getSettings: () => settings };
-  const startedAt = d.now();
-  const sink = guardSink(opts.sink);
   const agentConfig = d.getAgentConfig(agentName);
   const conversationKey = sessionKeyFor(chatId, topicId ?? null);
 
-  // Reiner /new-Merker im Arbeitsspeicher, kein Zugriff auf eine Session oder
-  // deren Datei. Auch ein Reset während der Motorprüfung verwirft das Ergebnis.
-  const epoch = d.sessionEpoch(conversationKey);
   // Auch ohne Resume-Modus beginnt hier ein Turn des Gesprächs.
   await observeConversation(conversationKey, !!opts.foreignInput, epoch, true);
   // Telefongespräch (Issue #260): genau einmal als Turn-Hinweis, also an jedem Prompt dieses Turns
@@ -829,7 +914,7 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       // Die Werkzeugliste darf den Turn nie stoeren
     }
   };
-  const report = (model: string | undefined, engine?: EngineId, stage?: StageId, reason?: string, timedOut?: boolean) => {
+  const report = (model: string | undefined, engine?: EngineId, stage?: StageId, reason?: string, timedOut?: boolean, outcome?: EngineResult) => {
     const info: TurnInfo = {
       agent: agentName,
       ...(model ? { model } : {}),
@@ -837,6 +922,10 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       ...(stage ? { stage } : {}),
       ...(reason ? { reason } : {}),
       ...(timedOut ? { timedOut: true } : {}),
+      ...(outcome?.budgetStopped ? { budgetStopped: true } : {}),
+      ...(outcome?.accounting ? { accounting: outcome.accounting } : {}),
+      ...(outcome?.costUsd !== undefined ? { costUsd: outcome.costUsd } : {}),
+      ...(outcome?.usage ? { usage: outcome.usage } : {}),
       durationMs: Math.max(0, Math.round(d.now() - startedAt)),
     };
     try {
@@ -871,17 +960,22 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
   const allowClaudeCli = chosen?.claudeReady === undefined && !priorAttempts.length ? undefined : (model: string): boolean =>
     chosen?.claudeReady !== false && !stageBlock({ engine: "claude" }, model, d.readSwitchState(), d.now())
       && !failedClaudeModels.has(modelFamily(model) ?? model);
+  let agyBlockedThisTurn = false;
+  const blockedAgyInOrder = () => agyBlockedThisTurn || (!!chosen?.skipped?.some(entry => entry.stage.engine === "agy")
+    && agyAccessForStatus().access.state === "blocked");
   if (chosen?.kind === "none" || stageAttempts >= 3) {
     // Kein Zugriff auf Sessions: auch ein vorhandener Zeiger bleibt unangetastet.
-    const { fallbackContext } = await d.buildPromptContext({ userMessage, chatId, agentName, topicId,
+    const { fallbackContext } = await timed("context", () => d.buildPromptContext({ userMessage, chatId, agentName, topicId,
       ...(opts.currentMessageId ? { currentMessageId: opts.currentMessageId } : {}),
-      ...(opts.channel ? { channel: opts.channel } : {}) });
+      ...(opts.channel ? { channel: opts.channel } : {}) }));
+    markTurn("contextReady");
     finishSupabaseTurnBudget();
     const freeAt = chosen?.kind === "none" ? chosen.freeAt : undefined;
     const freeAgain = freeAgainText(freeAt);
     const failedReply = noFreeEngineReply(freeAt);
-    await sink.start();
-    if (shouldNotifyNoFreeStage(conversationKey)) {
+    if (blockedAgyInOrder()) {
+      if (await claimCurrentAgyBlockNotice()) await sink.notice(agyBlockedNotice(null));
+    } else if (shouldNotifyNoFreeStage(conversationKey)) {
       await sink.notice("Gerade ist kein Motor frei (Limit erreicht oder nicht bereit). Es antwortet ein Ersatzmodell mit eingeschränktem Werkzeugumfang." + freeAgain);
     }
     await sink.finish();
@@ -912,7 +1006,8 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       hintReason = stageFailureOf(attempt.result) ?? hintReason;
     }
   }
-  const nextStage = () => pickStage(order, modelOf, d.readSwitchState(), chosen!.ready!, d.now(), tried);
+  const nextStage = () => pickStage(order, modelOf, d.readSwitchState(), { ...chosen!.ready!,
+    agy: agyReadiness(chosen!.ready!.agy?.ready ?? false) }, d.now(), tried);
   const selectedStage = chosen?.stage ?? { engine: engineId };
   // Modell und Effort je Motor, einmal pro Turn aufgeloest (Claude: Einstellungen
   // vor .env vor Agenten-Datei; Codex: engine.codex, OpenCode: engine.opencode,
@@ -963,14 +1058,18 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
     if (chosen && !useSwitchRule && chosen.requested === old.engine && chosen.engine !== old.engine) return "outage";
     return "changed";
   };
-  let { sessionKey, resumeId, fullPrompt, apiSystem, apiPrompt, fallbackContext, memoryWatermark, shownFactIds, shownKnowledgeIds, resumedSession, handover } =
+  let { sessionKey, resumeId, fullPrompt, apiSystem, apiPrompt, fallbackContext, memoryWatermark, shownFactIds, shownKnowledgeIds, resumedSession, expiredSession, handover } =
     await prepareClaudeCall(userMessage, chatId, agentName, topicId, sessionModel(current.model), d, engineId, opts.channel, reasonForHandover, opts.currentMessageId);
+  // An die einmalige Entnahme gebunden; eine Notiz überlebt /stop, Fehler und Neuversuche.
+  const contextSwitch = expiredSession?.expirationReason === "context";
+  if (contextSwitch) await sink.notice("Neue Session, die Übergabe aus der alten ist dabei.");
+  markTurn("contextReady");
   // Fortsetzungs-Prompt ist schlank; ein Wechsel auf einen anderen Motor braucht den vollen
   let promptIsFull = !resumeId;
   let builtHandover = handover;
   let builtEngine = engineId;
   const needsFullPrompt = () => !promptIsFull || builtHandover !== handover
-    || (builtEngine === "codex") !== (current.engineId === "codex");
+    || promptVariant(builtEngine) !== promptVariant(current.engineId);
 
   const beginHandover = async (reason: HandoverReason) => {
     if (!d.isSessionModeEnabled()) return;
@@ -983,8 +1082,9 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
     await d.resetSession(sessionKey, agentName);
   };
 
-  await sink.start();
-  if (engineNotice) await sink.notice(engineNotice);
+  if (blockedAgyInOrder()) {
+    if (await claimCurrentAgyBlockNotice()) await sink.notice(agyBlockedNotice(current.stage));
+  } else if (engineNotice) await sink.notice(engineNotice);
   callModel();
   await flushMisfits();
 
@@ -1010,9 +1110,11 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
   });
   const streamCallbacks = {
     onToolStart: (toolName: string) => {
+      markTurn("firstTool", true);
       sink.progress({ kind: "tool", text: toolName });
     },
     onFirstText: (snippet: string, fullText?: string) => {
+      markTurn("firstText", true);
       const clean = cleanSnippet(snippet);
       if (clean.length > 20) {
         // Für Telegram vor der ersten Kürzung bereinigen: ein angeschnittenes
@@ -1030,10 +1132,11 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
   const maxMs = limits?.maxMs ?? JSON_CALL_TIMEOUT_MS;
   let pendingStageRun = Promise.resolve();
   let pendingClaudeNotice: string | undefined;
+  let contextAttempt = 0;
   const call = async (prompt: string, resumeSessionId?: string): Promise<EngineResult> => {
     if (currentExecution()?.controller.signal.aborted) return { engine: current.engineId, text: "", isError: true, aborted: true };
-    if (useSwitchRule) {
-      const hint = conversationSwitchHint(conversationKey, order[0], current.stage, hintReason, !!builtHandover, d.now(), agentName);
+    if (useSwitchRule && !blockedAgyInOrder()) {
+      const hint = conversationSwitchHint(conversationKey, order[0], current.stage, hintReason, !!builtHandover && !contextSwitch, d.now(), agentName);
       if (hint) {
         const detail = pendingClaudeNotice && shouldNotifyUnavailable(conversationKey, "claude", "run") ? pendingClaudeNotice : undefined;
         await sink.notice(detail ? `${hint} ${detail}` : hint);
@@ -1067,6 +1170,8 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
         prompt: withTurnHint(withFailedAttempts(current.engineId === "api" && !resumeSessionId ? apiPrompt ?? prompt : prompt), turnHint),
         ...(current.engineId === "api" && !resumeSessionId && apiSystem !== undefined ? { system: apiSystem } : {}),
         ...(resumeSessionId ? { resumeSessionId } : {}),
+        ...(resumeSessionId && current.engineId === "agy" ? { resumeSessionBinding: resumedSession?.sessionBinding } : {}),
+        ...(current.engineId === "agy" && current.stage.agy ? { agyBinding: current.stage.agy } : {}),
         ...baseOpts(),
         ...timeouts,
         ...(streaming ? streamCallbacks : {}),
@@ -1074,12 +1179,18 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       if (!tried.has(current.stageId)) stageAttempts++;
       tried.add(current.stageId);
       finishSupabaseTurnBudget();
+      markTurn("engineCall", true);
       const result = await engine.run(request);
+      logSessionContext(result, !!resumeSessionId, ++contextAttempt);
+      markTurn("engineEnd");
       // Vor einem Stufenwechsel protokollieren, sonst bliebe nur dessen letztes Ergebnis.
       if (result.engine === "claude" && !result.aborted && !result.timedOut && (result.isError || !result.text)) {
         console.error(claudeFailureLogLine(result.errorKind, result.text, text => maskSecrets(text, d.reportSecrets())));
       }
       await observeTools(result.tools);
+      // Erststart-Hinweis im Kontomodus (0032): einmal je Kontobindung und Fassung, nur nach einer Antwort.
+      const firstAgyNotice = await claimAgyFirstStartNotice(result);
+      if (firstAgyNotice) await sink.notice(firstAgyNotice);
       // Auch leer oder rate_limit zählt als gescheitert, unabhängig von Sperren.
       if (current.engineId === "claude" && (result.isError || !result.text)) {
         failedClaudeModels.add(modelFamily(request.model) ?? request.model);
@@ -1096,29 +1207,44 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
 
   const rebuildFullPrompt = async () => {
     // Neue Session: Sie kennt nur, was der volle Prompt zeigt
-    ({ fullPrompt, apiSystem, apiPrompt, fallbackContext, shownFactIds, shownKnowledgeIds } = await d.buildPromptContext({
+    ({ fullPrompt, apiSystem, apiPrompt, fallbackContext, shownFactIds, shownKnowledgeIds } = await timed("context", () => d.buildPromptContext({
       userMessage,
+      cwd: PROJECT_ROOT,
       ...(opts.currentMessageId ? { currentMessageId: opts.currentMessageId } : {}),
       chatId,
       agentName,
-      ...(current.engineId === "codex" ? { engine: current.engineId } : {}),
+      engine: current.engineId,
       topicId,
       ...(opts.channel ? { channel: opts.channel } : {}),
       ...(handover ? { handover: promptHandover(handover) } : {}),
-    }));
+    })));
     promptIsFull = true;
     builtHandover = handover;
     builtEngine = current.engineId;
   };
 
+  const agyNotified = new Set<EngineResult>();
+  const notifyAgyFailure = async (result: EngineResult, next: Stage | null) => {
+    if (result.engine !== "agy" || result.aborted || result.timedOut || result.sessionLost) return;
+    agyNotified.add(result);
+    if (result.errorDetail === "account_blocked") {
+      agyBlockedThisTurn = true;
+      if (await claimAgyRunBlockNotice(result)) await sink.notice(agyBlockedNotice(next));
+    } else {
+      await sink.notice(engineFailedNotice("agy", result.errorKind, result.errorDetail)
+        + (next ? ` ${stageLabel(next)} übernimmt diesen Turn.` : " Keine weitere Motorstufe ist verfügbar; Ersatzmodelle werden versucht, falls eingerichtet."));
+    }
+  };
+
   /** Ohne Ersatzstufen bleibt das bisherige Einspringen auf Claude Code erhalten. */
   const legacyClaudeRetry = async (failed: EngineResult, why: "unavailable" | "session"): Promise<EngineResult> => {
     const from = failed.engine;
+    await notifyAgyFailure(failed, { engine: "claude" });
     await beginHandover("outage");
     console.warn(`[Motor] ${engineLabel(from)} meldet ${failed.errorKind} für ${conversationKey}, antworte mit Claude Code`);
     if (why === "session") {
       await sink.notice(sessionLostNotice(from));
-    } else if (shouldNotifyUnavailable(conversationKey, from, "run")) {
+    } else if (!agyNotified.has(failed) && shouldNotifyUnavailable(conversationKey, from, "run")) {
       await sink.notice(unavailableNotice(from, unavailableReason(from, failed.errorKind)));
     }
     current = { stage: { engine: "claude" }, stageId: "claude", engineId: "claude",
@@ -1132,18 +1258,25 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
 
   const noteResult = (result: EngineResult, abandoned = true) => {
     if (useSwitchRule) pendingStageRun = d.noteStageRun(current.stage, callModel().model, result, auto, d.now(), undefined, { abandoned });
-    if (result.engine === "claude" && !result.aborted) claudeFinished();
+    if (result.engine === "claude" && !result.aborted) claudeFinished(result.rateLimit?.windows ?? []);
   };
   let result = await call(fullPrompt, resumeId);
   while (true) {
+    if (result.budgetStopped) {
+      noteResult({ ...result, aborted: true }, false);
+      await sink.finish();
+      await reportTools(result.tools);
+      report(undefined, undefined, undefined, undefined, undefined, result);
+      return formatBudgetStopReport(result, d.reportSecrets);
+    }
     // Gilt nach jedem Lauf und auch bei /stop während der Zustandsablage.
     if (result.aborted || currentExecution()?.controller.signal.aborted) {
       noteResult({ ...result, aborted: true }, false);
       await sink.finish();
       return ABORT_REPLY;
     }
-    const lostSession = !!resumeId && isLostApiSession(result);
-    if (useSwitchRule && !result.timedOut && (result.isError || !result.text)) {
+    const lostSession = !!resumeId && (isLostApiSession(result) || (isLostAgySession(result) && !canRetryResume(result)));
+    if ((useSwitchRule || result.engine === "agy") && !result.timedOut && (result.isError || !result.text)) {
       addFailedAttempt({ ...current.stage, model: callModel().model }, result);
     }
     if (!result.timedOut && result.isError && (result.errorKind === "auth" || result.errorKind === "not_installed")) {
@@ -1159,6 +1292,7 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
           { engine: "api", errorKind: "prefix_mismatch" });
       }
       await d.resetSession(sessionKey, agentName);
+      if (result.engine === "agy" && result.sessionLost) await beginHandover("changed");
       await rebuildFullPrompt();
       resumeId = undefined;
       result = await call(fullPrompt);
@@ -1177,9 +1311,11 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       await beginHandover(failure ?? "outage");
       const next = nextStage();
       if (stageAttempts >= 3 || next.kind === "none") {
+        await notifyAgyFailure(result, null);
         if (lostSession) await sink.notice(sessionLostNotice(result.engine, null));
         break;
       }
+      await notifyAgyFailure(result, next.stage);
       const previous = current.stage;
       // Ursache dieses Claude-Laufs in denselben Wechselhinweis aufnehmen.
       // „Nicht gefunden“ behält den bisherigen Meldeweg aus Issue #565.
@@ -1198,7 +1334,8 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       result = await call(fullPrompt);
       continue;
     }
-    if (!useSwitchRule && (isEngineUnavailable(result) || lostSession)) {
+    // Höchstens ein Einspringen von Claude Code je Turn, auch wenn ein Lauf falsch gekennzeichnet ist.
+    if (!useSwitchRule && current.engineId !== "claude" && (isEngineUnavailable(result) || lostSession)) {
       result = await legacyClaudeRetry(result, lostSession ? "session" : "unavailable");
       resumeId = undefined;
       continue;
@@ -1240,13 +1377,17 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
   // Track session ID for HITL task creation (if Claude asks a question with buttons);
   // Motor und Modell auch ohne Session-ID, nie ein Claude-Modell für einen anderen Motor;
   // "" heißt bewusst Standard des Motors (nicht: Angabe fehlt)
-  const sessionMeta: TurnSessionMeta = { engine: result.engine, model: sessionModel(current.model) };
+  const sessionMeta: TurnSessionMeta = { engine: result.engine, model: sessionModel(result.engine === "agy" ? callModel().model : current.model),
+    ...(result.engine === "agy" ? { effort: callModel().effort ?? "medium" } : {}),
+    ...(result.engine === "agy" && result.sessionBinding ? { sessionBinding: result.sessionBinding } : {}) };
   try {
     opts.onSessionMeta?.(sessionMeta);
   } catch {
     // Die Rückfrage-Angaben duerfen den Turn nie stoeren
   }
-  if (result.sessionId) await opts.onSessionId?.(result.sessionId, sessionMeta);
+  const usableQuestionSession = result.engine !== "agy" || (!result.sessionLost && (!result.isError || result.timedOut)
+    && validAgySessionId(result.sessionId) && validAgyBinding(result.sessionBinding));
+  if (result.sessionId && usableQuestionSession) await opts.onSessionId?.(result.sessionId, sessionMeta);
 
   // No more progress from here on: the channel can clean up
   await sink.finish();
@@ -1298,7 +1439,7 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
     });
     // Werkzeuge des abgebrochenen Laufs: fremde Inhalte gelten auch hier
     await reportTools(result.tools);
-    report(undefined, undefined, undefined, undefined, true);
+    report(undefined, undefined, undefined, undefined, true, result);
     return reply;
   }
 
@@ -1314,7 +1455,7 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       ...(result.errorKind ? { errorKind: result.errorKind } : {}),
     });
     // Erkannte Claude-Ausfälle einmal je Gespräch und Störung, bis ein Lauf gelingt.
-    if (result.engine !== "claude") await sink.notice(engineFailedNotice(result.engine, result.errorKind));
+    if (result.engine !== "claude" && !agyNotified.has(result)) await sink.notice(engineFailedNotice(result.engine, result.errorKind, result.errorDetail));
     else {
       const notice = claudeFailureNotice(result);
       if (notice && shouldNotifyUnavailable(conversationKey, "claude", "run")) await sink.notice(notice);
@@ -1348,7 +1489,7 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
 
   await reportTools(result.tools);
   // Das Modell, das geantwortet hat: bei einem Sprech-Turn das Turn-Modell
-  report(callModel().model, result.engine, useSwitchRule ? current.stageId : undefined, current.reason);
+  report(callModel().model, result.engine, useSwitchRule ? current.stageId : undefined, current.reason, undefined, result);
   const scan = scanForQuestion(result.text);
   if (scan.found && opts.onQuestion) {
     const question = turnQuestion(scan.found, {
@@ -1359,8 +1500,8 @@ async function runTurnBody(mode: TurnMode, opts: TurnOptions, claudeFinished: ()
       // Motor und Modell des tatsächlichen Aufrufs (bei einem Sprech-Turn das Turn-Modell):
       // die Knopf-Antwort setzt so fort, wie gefragt wurde. Die Session bleibt unter dem
       // Modell des Gesprächs gespeichert (sessionMeta), normale Folgeturns ändern sich nicht
-      meta: { engine: result.engine, model: sessionModel(callModel().model) },
-      sessionId: result.sessionId,
+      meta: { ...sessionMeta, model: sessionModel(callModel().model) },
+      sessionId: usableQuestionSession ? result.sessionId : undefined,
       deps: d,
     });
     try {
@@ -1399,6 +1540,8 @@ function turnQuestion(
           agent: turn.agent,
           engine: turn.meta.engine,
           model: turn.meta.model,
+          ...(turn.meta.effort ? { effort: turn.meta.effort } : {}),
+          ...(turn.meta.sessionBinding ? { sessionBinding: turn.meta.sessionBinding } : {}),
           ...(turn.sessionId ? { sessionId: turn.sessionId } : {}),
         });
         // Nur der Ausgang ins Log, nie Frage oder Antworten

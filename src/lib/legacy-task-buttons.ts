@@ -47,7 +47,7 @@ import { getStore } from "./store";
 import type { TaskStore } from "./store/ports";
 import type { AsyncTask, TaskChanges } from "./store/types";
 import { placeOfTask, samePlace, type TaskPlace } from "./task-place";
-import { resumeMacTask, taskEngine, taskResumeRecord, type MacResumeOutcome } from "./task-resume";
+import { resumeMacTask, taskEngine, taskSessionMetadata, taskResumeRecord, type MacResumeOutcome } from "./task-resume";
 import type { TurnTools } from "./turn-tools";
 import { scanForQuestion } from "./turn-questions";
 
@@ -245,8 +245,8 @@ export async function resumeLegacyMacTask(task: AsyncTask, answer: string, place
     return { status: "ended" };
   }
   if (outcome.status === "aborted") {
-    await setStatus({ status: "failed", result: "Abgebrochen" });
-    await say(deps.abortedText());
+    await setStatus({ status: "failed", result: outcome.budgetReport ? "Kostengrenze erreicht" : "Abgebrochen" });
+    await say(outcome.budgetReport ?? deps.abortedText());
     return { status: "ended" };
   }
   if (outcome.status === "no-session") {
@@ -290,7 +290,7 @@ export async function resumeLegacyMacTask(task: AsyncTask, answer: string, place
     status: "completed",
     result: response.slice(0, RESULT_MAX),
     ...(sessionId ? { session_id: sessionId } : {}),
-    metadata: { ...(task.metadata ?? {}), engine: done.engine, model: done.model },
+    metadata: taskSessionMetadata({ engine: done.engine, model: done.model, effort: done.effort, sessionBinding: done.result.sessionBinding }, task.metadata),
   });
   // Folgefrage nur unter einer gezeigten Antwort, als Rückfrage des Registers an einem neuen Auftrag
   if (scan.found && shown) {
@@ -303,6 +303,8 @@ export async function resumeLegacyMacTask(task: AsyncTask, answer: string, place
         agent: done.agent,
         engine: done.engine,
         model: done.model,
+        ...(done.effort ? { effort: done.effort } : {}),
+        ...(done.result.sessionBinding ? { sessionBinding: done.result.sessionBinding } : {}),
         ...(sessionId ? { sessionId } : {}),
       });
       log(`[atask] Auftrag ${task.id}: Folgefrage ${next.status}`);

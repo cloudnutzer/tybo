@@ -40,7 +40,7 @@
  *   ElevenLabs.
  * - Werkzeuge (Issue #259): [SUCHE:] ruft history_search aus der
  *   Built-in-Registry (callBuiltinTool, Ergebnis höchstens 6.000 Zeichen,
- *   Zeitlimit 8 s im Turn), [RECHNE:] rechnet im Turn, [DENKAUFTRAG:] nur,
+ *   Zeitlimit 15 s im Turn, nach 3 s ein Zwischensatz, Issue #914), [RECHNE:] rechnet im Turn, [DENKAUFTRAG:] nur,
  *   wenn die Sitzung ihn anbietet (Chat-Kern bereit). Der Sprechstil nennt
  *   nur die Tags, die bereitstehen.
  * - Merk-Tags (Issue #259): Nach jedem Turn geht rawText durch
@@ -65,17 +65,17 @@
  */
 
 import { getAgentConfigOrGeneral, getUserProfile } from "../agents/base";
+import { profileDisplayName } from "../lib/profile-name";
 import { addCallRecap } from "../lib/call-recap";
 import { storeOr } from "../lib/store";
 import { sessionKeyFor } from "../lib/store/message-rules";
 import { describeApplied, gateTurnIntents, type IntentGateDeps, type IntentTarget, type TurnIntentResult } from "../lib/intent-gate";
 import { shortStamp } from "../lib/schedule/planner";
 import { effectiveTimeZone } from "../lib/when";
-import type { ProcessedIntents } from "../lib/memory";
+import { getFreshMemoryContext, type ProcessedIntents } from "../lib/memory";
 import { recurrenceText } from "../lib/schedule/overview";
 import { reserveBudget, settleBudget } from "../lib/daily-budget";
 import { isIntakeClosed } from "../lib/execution-context";
-import { getMemoryContext } from "../lib/memory";
 import { readRestartRequest } from "../lib/restart-request";
 import { getSettings, type Settings } from "../lib/settings";
 import { getSpeech, type Speech } from "../lib/speech";
@@ -88,6 +88,7 @@ import { describeSpeechError, SpeechError, type SttProvider, type TtsProvider, t
 import { voiceAgentName } from "../lib/voice-agent-name";
 import { callWays, createCallBackend, probeCallModel, resolveCallModel, type CallBackendOptions, type CallModelDeps, type CallModelResolution, type CallWay, type ProbeOptions, type ProbeResult } from "../lib/voice-brain/call-model";
 import { createVoiceContext, type VoiceContextDeps } from "../lib/voice-brain/context";
+import { realRecentJobs } from "../lib/voice-brain/jobs";
 import { voiceStyle } from "../lib/voice-brain/style";
 import { runVoiceTurn } from "../lib/voice-brain/turn";
 import type { BrainBackend } from "../lib/voice-brain/types";
@@ -96,7 +97,7 @@ import type { CallMemoryEntry, CallMemoryPort } from "./call-history";
 import { CALL_PROBE_RUNS, summarizeProbe, type CallProbeResult } from "./call-probe";
 
 export { summarizeProbe };
-import { CALL_INPUT_RATE, CALL_NOTICE_SOURCE, CALL_SAMPLE_RATE, CallOpenError, type CallLine, type CallModeStatus, type CallPort, type CallRecognition } from "./call-protocol";
+import { CALL_INPUT_RATE, CALL_NOTICE_SOURCE, CALL_SAMPLE_RATE, CallOpenError, callGreeting, type CallLine, type CallModeStatus, type CallPort, type CallRecognition } from "./call-protocol";
 import { createCallVoice, providerPcm } from "./call-voice";
 import { CALL_SCRIBE_TIMEOUT_MS, createCallRecognizer, type CallSttRunner } from "./call-stt";
 import { CALL_SCRIBE_LABEL } from "../lib/speech/chain";
@@ -149,6 +150,10 @@ export interface BotCallDeps extends Pick<TelegramChatDeps, "userId" | "groupId"
   runProbe?: (options: ProbeOptions) => Promise<ProbeResult>;
   /** Wirksame Einstellungen (Standard: getSettings); speech.call bindet den Statuscache */
   settings?: () => Settings;
+  /** Name für die Begrüßung beim Abheben (Standard: Anzeigename aus config/profile.md); wirft nie bis zum Gespräch durch */
+  userName?: () => Promise<string>;
+  /** false: ohne Begrüßung beim Abheben, gleich zuhören (Tests der Abläufe danach); Standard: mit */
+  greeting?: boolean;
   /** Prüfungen für den Standard von resolve und ways (Tests: Claude Code, Ollama als Attrappe) */
   callModel?: Pick<CallModelDeps, "inspectClaude" | "cliFlags" | "ollamaCheck">;
 }
@@ -265,9 +270,11 @@ function reservationAmount(env: Record<string, string | undefined>): number {
 
 const realContextDeps: VoiceContextDeps = {
   getUserProfile,
-  getMemoryContext: () => getMemoryContext(),
+  getMemoryContext: getFreshMemoryContext,
   // Immer nach Gespräch getrennt (null: Direktchat, General bzw. Web-Gespräch), nie der ganze Chat
   getRecentMessages: (chatId, limit, topicId) => storeOr([], store => store.messages.recent(chatId, limit, topicId ?? null)),
+  // Aufträge aus allen Gesprächen (Issue #914): sonst kennt der Hörer nur sein eigenes Gespräch
+  getRecentJobs: realRecentJobs(),
   timeZone: process.env.USER_TIMEZONE,
 };
 
@@ -275,6 +282,52 @@ async function realLoadContext(o: { agent: string; chatId: string; topicId: numb
   const config = getAgentConfigOrGeneral(o.agent);
   const context = createVoiceContext({ agent: { systemPrompt: config?.systemPrompt ?? "" }, deps: realContextDeps });
   return context.load(o.chatId, o.topicId);
+}
+
+/**
+ * Begrüßung beim Abheben (null: ohne, deps.greeting false). Der Name kommt
+ * aus config/profile.md; ohne Profil grüßt der Hörer ohne Namen.
+ */
+async function callGreetingFor(deps: Pick<BotCallDeps, "userName" | "greeting">, language: string): Promise<string | null> {
+  if (deps.greeting === false) return null;
+  const name = await (deps.userName ?? (async () => profileDisplayName(await getUserProfile())))().catch(() => "");
+  return callGreeting(name, language === "auto" ? undefined : language);
+}
+
+/**
+ * Stimme eines Gesprächs mit Rückfall je Abschnitt (./call-voice.ts), der
+ * Rückfall nur bei ElevenLabs. fallback wird je Abschnitt gelesen: der
+ * Rückfall lädt nach dem Öffnen weiter und fällt weg, wenn er nicht startet.
+ */
+function callVoiceFor(o: {
+  primary: TtsProvider;
+  eleven: { voice: string; model?: string } | null;
+  fallback: () => TtsProvider | null;
+  langOpt: { language?: string };
+  pocketVoice: string;
+  log: (line: string) => void;
+  now: () => number;
+}) {
+  const { primary, eleven, fallback, langOpt } = o;
+  const first = fallback();
+  return createCallVoice({
+    primary,
+    primaryOpts: { ...langOpt, ...(primary.id === "elevenlabs" && eleven ? { voice: eleven.voice, model: eleven.model } : {}) },
+    ...(primary.id === "elevenlabs" && eleven
+      ? {
+          fallback: {
+            get provider() {
+              return fallback();
+            },
+            opts: { ...langOpt },
+            primaryName: () => primary.voiceName?.(eleven.voice) ?? "Die ElevenLabs-Stimme",
+            fallbackName: first ? (first.voiceName?.(o.pocketVoice) ?? first.label) : "der Browser-Stimme",
+          },
+        }
+      : {}),
+    log: o.log,
+    now: o.now,
+  });
 }
 
 function settleOnce(id: string): (actualUsd?: number) => void {
@@ -569,6 +622,7 @@ export function createBotCall(deps: BotCallDeps): BotCallPort {
       if (!where) throw new CallOpenError("gespraech", "Das Telegram-Gespräch ist nicht erreichbar");
       const language = sp.choice().language.value;
       const langOpt = language === "auto" ? {} : { language };
+      const greetingP = callGreetingFor(deps, language);
       let tts: TtsProvider | null = wanted === "server" ? choice.tts : null;
       // ElevenLabs (Issue #276): Stimme und Modell aus speech.call, Pocket TTS als Rückfall je Abschnitt
       const eleven = tts?.id === "elevenlabs" && choice.ttsOptions ? choice.ttsOptions : null;
@@ -650,21 +704,21 @@ export function createBotCall(deps: BotCallDeps): BotCallPort {
           await backend.prepare?.(s);
           return s;
         });
-        // Alle drei abwarten: scheitert eins, darf ein noch ladender Erkenner nicht offen bleiben
-        const [s, w, ttsOk, fallbackOk] = await Promise.allSettled([prepared, warmP, ttsP, fallbackP]);
+        // Ohne den Rückfall abwarten (lädt weiter, sonst bis 10 s „Verbindet …“); ein ladender Erkenner bleibt nie offen
+        const [s, w, ttsOk] = await Promise.allSettled([prepared, warmP, ttsP]);
         if (w.status === "fulfilled" && w.value) {
           if (closed) w.value.close();
           else warm = w.value;
         }
         if (s.status === "rejected") throw s.reason;
         system = s.value;
-        if (fallbackOk.status !== "fulfilled" || !fallbackOk.value) fallbackTts = null;
         if (ttsOk.status !== "fulfilled" || !ttsOk.value) {
-          // Stimme nicht startbar: der vorgewärmte Rückfall spricht, sonst der Browser
+          // Stimme nicht startbar: der Rückfall spricht, sobald er bereit ist, sonst der Browser
+          if (!(await fallbackP)) fallbackTts = null;
           tts = fallbackTts;
           fallbackTts = null;
           log(tts ? `Es spricht ${tts.id}` : "Der Browser spricht");
-        }
+        } else fallbackP.then(ok => ok || (fallbackTts = null), () => (fallbackTts = null));
         if (closed || signal.aborted) throw new CallOpenError("abgebrochen", "Abgebrochen");
       } catch (e) {
         signal.removeEventListener("abort", onAbort);
@@ -677,6 +731,7 @@ export function createBotCall(deps: BotCallDeps): BotCallPort {
         throw new CallOpenError("start", "Der Telefonhörer ließ sich nicht starten.");
       }
       signal.removeEventListener("abort", onAbort);
+      const greeting = await greetingP;
       lineOpened();
       log(`Gespräch offen nach ${now() - t0} ms (${r.via}, ${r.model})`);
 
@@ -734,28 +789,11 @@ export function createBotCall(deps: BotCallDeps): BotCallPort {
       });
 
       // Stimme mit Rückfall je Abschnitt (./call-voice.ts); nur bei ElevenLabs mit Rückfall
-      const primary = tts;
-      const voice = primary
-        ? createCallVoice({
-            primary,
-            primaryOpts: { ...langOpt, ...(primary.id === "elevenlabs" && eleven ? { voice: eleven.voice, model: eleven.model } : {}) },
-            ...(primary.id === "elevenlabs" && eleven
-              ? {
-                  fallback: {
-                    provider: fallbackTts,
-                    opts: { ...langOpt },
-                    primaryName: () => primary.voiceName?.(eleven.voice) ?? "Die ElevenLabs-Stimme",
-                    fallbackName: fallbackTts ? (fallbackTts.voiceName?.(pocketVoice) ?? fallbackTts.label) : "der Browser-Stimme",
-                  },
-                }
-              : {}),
-            log,
-            now,
-          })
-        : null;
+      const voice = tts ? callVoiceFor({ primary: tts, eleven, fallback: () => fallbackTts, langOpt, pocketVoice, log, now }) : null;
 
       const line: CallLine = {
         info: { model: r.model, via: r.via, stt: stt.id, tts: tts ? "server" : "browser", sampleRate: CALL_SAMPLE_RATE, sttWarm: cloudStt || !!warm },
+        ...(greeting ? { greeting } : {}),
         recognize: (pcm, sig): Promise<CallRecognition> => recognizer.recognize(pcm, sig),
         adopt: r => {
           const notice = recognizer.adopt(r);

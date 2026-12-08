@@ -82,7 +82,7 @@ async function putSettings(content: Settings): Promise<void> {
 }
 
 function setup(opts: { offer?: (o: AskOffer) => Promise<AskOfferOutcome>; events?: string[] } = {}) {
-  const engines: Record<EngineId, Engine> = { claude: fakeEngine("claude"), codex: fakeEngine("codex"), opencode: fakeEngine("opencode") };
+  const engines: Record<EngineId, Engine> = { claude: fakeEngine("claude"), codex: fakeEngine("codex"), opencode: fakeEngine("opencode"), api: fakeEngine("api"), agy: fakeEngine("agy") };
   const offers: AskOffer[] = [];
   const events = opts.events ?? [];
   const sink: TurnSink = { progress: () => {}, notice: () => {} };

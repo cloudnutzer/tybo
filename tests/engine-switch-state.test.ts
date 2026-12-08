@@ -170,7 +170,13 @@ describe("Lesen und Formprüfung", () => {
 
 describe("Zuhörer für Sperränderungen", () => {
   test("Hinweis gilt sofort und bleibt beim Schreiben auf die 500 jüngsten Gespräche begrenzt", async () => {
-    for (let i = 0; i < 501; i++) {
+    // Den Bestand vorbereiten; entscheidend sind die beiden Schreibvorgänge an der Grenze.
+    const hinted = Object.fromEntries(Array.from({ length: 499 }, (_, i) => [
+      `topic:${i}`, { stage: "codex", at: new Date(Date.parse(since) + i).toISOString() },
+    ]));
+    writeState({ ...empty(), notices: { hinted } });
+    expect(Object.keys(readSwitchState().notices?.hinted ?? {})).toHaveLength(499);
+    for (let i = 499; i < 501; i++) {
       const hint = { stage: "codex" as const, at: new Date(Date.parse(since) + i).toISOString() };
       rememberSwitchHint(`topic:${i}`, hint);
       expect(readSwitchHint(`topic:${i}`)).toEqual(hint);
@@ -253,7 +259,7 @@ describe("Schreiben unter der Sperre", () => {
     writeState(failed(empty()));
     const results = await Promise.all([
       updateSwitchState(state => syncAuto(state, { enabled: true, threshold: 80, returnBelow: 80 },
-        { claude: [], codex: [], opencode: [], api: [] }, Date.parse(since))),
+        { claude: [], codex: [], opencode: [], api: [], agy: [] }, Date.parse(since))),
       updateSwitchState(failed),
     ]);
     expect(results).toEqual([

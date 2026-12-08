@@ -36,14 +36,15 @@ export function failedAttemptPrompt(
     : kind === "not_installed" ? "nicht installiert" : (kind ? ERROR_KIND_TEXT[kind] : undefined) ?? "unbekannter Fehler";
   let used = "Welche Werkzeuge er benutzt hat, ist nicht bekannt.";
   if (tools) {
-    if (!tools.uses.length) used = "Er hat noch kein Werkzeug benutzt.";
-    else {
+    if (!tools.uses.length && !tools.unknown) used = "Er hat noch kein Werkzeug benutzt.";
+    else if (tools.uses.length) {
       const entries = tools.uses.slice(0, FAILED_ATTEMPT_MAX_TOOLS).map(tool => {
         const detail = secrets ? [tool.command, tool.path].filter(Boolean).join("; ") : "";
         return short(`${tool.name}${detail ? `: ${detail}` : ""}`);
       });
       const omitted = tools.uses.length - entries.length;
       used = `Er hat bereits diese Werkzeuge benutzt: ${entries.join("; ")}${omitted ? `; … (${omitted} weitere Aufrufe)` : ""}.`;
+      if (tools.unknown) used += " Weitere Werkzeugaufrufe sind nicht bekannt.";
     }
   }
   return `Der vorige Versuch mit ${short(stageLabel(stage))} ist abgebrochen (${why}). ${used} Prüfe den Stand, bevor du etwas wiederholst.`;
@@ -51,10 +52,14 @@ export function failedAttemptPrompt(
 
 /** Nur endgültige Limit-Fehler und Ausfälle lösen einen Stufenwechsel aus. */
 export function stageFailureOf(result: EngineResult): SwitchFailure["kind"] | undefined {
-  if (!result.isError || result.aborted || result.timedOut) return undefined;
+  if (!result.isError || result.aborted || result.budgetStopped || result.timedOut) return undefined;
+  if (result.errorDetail === "budget_exhausted" || result.errorDetail === "budget_unavailable") return "outage";
   switch (result.errorKind) {
     case "usage_limit": case "quota": return "limit";
-    case "rate_limit": case "context": case "prefix_mismatch": return undefined;
+    // agy hat keinen belegten internen Drosselungs-Retry. Die kurze Ausfallpause
+    // erlaubt den Ersatzlauf, ohne ein Tages- oder Abo-Fenster zu behaupten.
+    case "rate_limit": return result.engine === "agy" ? "outage" : undefined;
+    case "context": case "prefix_mismatch": return undefined;
     default: return "outage";
   }
 }
@@ -74,24 +79,29 @@ export async function noteStageRun(
   try {
     const success = !result.isError && !result.aborted && !result.timedOut && !!result.text;
     // Der Sprech-Turn kann ein anderes Modell als die eingestellte Stufe rufen.
-    const calledStage = { ...stage, model };
-    const kind = options.abandoned === false ? undefined : stageFailureOf(result);
+    const agy = result.engine === "agy" && result.accounting && result.accessBinding
+      ? { auth: result.accounting.auth, bindingId: result.accessBinding } : undefined;
+    const calledStage = { ...stage, model, ...(stage.engine === "agy" ? { agy } : {}) };
+    const accessBlocked = result.engine === "agy" && (result.errorDetail === "account_blocked" || result.errorDetail === "access_unreadable");
+    const kind = options.abandoned === false || accessBlocked ? undefined : stageFailureOf(result);
     const usage: SwitchUsage = {
-      claude: [], codex: [], opencode: [], api: [],
-      [stage.engine]: (result.rateLimit?.windows ?? []).map(window => ({ ...window, state: "known" as const })),
+      claude: [], codex: [], opencode: [], api: [], agy: [],
+      [stage.engine]: (result.rateLimit?.windows ?? []).map(window => ({ ...window, ...(agy ? { agy } : {}), state: "known" as const })),
     };
     let evidence;
     if (kind === "limit") {
       let freshUsage = usage;
       try { freshUsage = await (options.readUsage ?? readUsage)(now); } catch { /* Ohne Beleg gilt die Familienpause. */ }
-      evidence = limitEvidence({ stage: calledStage, model, rateLimit: result.rateLimit, usage: freshUsage, now });
+      evidence = limitEvidence({ stage: calledStage, model, rateLimit: result.rateLimit && { ...result.rateLimit, windows: (result.rateLimit.windows ?? []).map(window => ({ ...window, ...(agy ? { agy } : {}) })) }, usage: freshUsage, now });
     }
-    const failure = kind ? { stage: calledStage, model, kind, evidence } : undefined;
+    const budget = result.engine === "agy" && (result.errorDetail === "budget_exhausted" || result.errorDetail === "budget_unavailable");
+    const retryAt = budget ? Math.min(now + 10 * 60_000, (Math.floor(now / 86_400_000) + 1) * 86_400_000) : undefined;
+    const failure = kind ? { stage: calledStage, model, kind, evidence, ...(retryAt ? { retryAt } : {}) } : undefined;
     // Nur eingefangene Werte: die reine Mutation kann beim Nachholen erneut laufen.
     // Eine inzwischen synchronisierte Einstellung geht vor der des gestarteten
     // Turns: insbesondere darf ein später Erfolg Automatik aus nicht überholen.
     await update(state => {
-      const measured = applyMeasurement(success ? applySuccess(state, calledStage, model) : state, usage, now, state.auto ?? auto);
+      const measured = applyMeasurement(success ? applySuccess(state, calledStage, model) : state, usage, now, state.auto ?? auto, agy);
       return failure ? applyFailure(measured, failure, now) : measured;
     });
   } catch { /* Weder eine gelungene Antwort noch der Fehlerpfad darf daran scheitern. */ }

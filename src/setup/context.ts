@@ -70,6 +70,8 @@ export interface SetupContext {
   profilePath: string;
   settingsPath: string;
   home: string;
+  /** Betriebssystemkennung für lokale agy-Bindungen; Tests setzen eine feste Kennung. */
+  uid?: number;
   platform: NodeJS.Platform;
   /** Login-Shell für kopierbare PATH-Hinweise; Tests setzen sie unabhängig von der Umgebung. */
   shell?: string;
@@ -359,6 +361,7 @@ export function createSetupContext(overrides: Partial<SetupContext> = {}): Setup
     profilePath: join(root, "config", "profile.md"),
     settingsPath: join(root, "config", "settings.json"),
     home,
+    uid: process.getuid?.(),
     platform: process.platform,
     shell: process.env.SHELL,
     networkAddresses: () => Object.values(networkInterfaces()).flatMap(list => (list ?? []).map(info => info.address)),

@@ -379,7 +379,7 @@ describe("Abbrechen mit Strg+C", () => {
 
   /** Modelle: settings.json gelingt, die .env scheitert beim Ersetzen */
   // Erstes Feld: Motor (Issue #566), leer
-  const MODELS_RUN = ["", "claude-test-modell", "", FAKE.openrouterKey, "", "", "", "", "", ""];
+  const MODELS_RUN = ["", "claude-test-modell", "", FAKE.openrouterKey, "", "", "", "", "", "", "", ""];
   function failingRename(onRename = () => {}) {
     return {
       envIo: {

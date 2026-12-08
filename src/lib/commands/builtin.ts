@@ -122,16 +122,17 @@ async function runGoals(ctx: CommandContext): Promise<void> {
 async function runTopics(ctx: CommandContext): Promise<void> {
   const { chatId, topicId } = ctx;
   const mapping = ctx.services.topicMapping(chatId);
+  const purposes = ctx.services.topicPurposes?.(chatId) ?? {};
   const names = await ctx.services.topicNames();
   const label = (id: string | number) => (names[String(id)] ? `${names[String(id)]} (${id})` : `Topic ${id}`);
   const lines = Object.entries(mapping)
     .sort(([a], [b]) => Number(a) - Number(b))
-    .map(([id, agent]) => `- ${label(id)} → ${agent}`);
+    .map(([id, agent]) => `- ${label(id)} → ${agent}${purposes[id] ? `\n  Zweck: ${purposes[id]}` : ""}`);
   const here =
     topicId !== undefined
       ? `Dieses Topic: **${label(topicId)}**${mapping[String(topicId)] ? ` (Agent: ${mapping[String(topicId)]})` : " (kein Mapping, Agent: general)"}.`
       : "Dieser Chat hat keine Topics (DM/Gruppe ohne Foren-Modus).";
-  const reply = `**Topic-Mapping fuer diesen Chat:**\n${lines.join("\n") || "- (keins)"}\n\n${here}\n\nAnpassen: \`config/topics.json\` (greift ohne Neustart), Format siehe \`config/topics.example.json\`.`;
+  const reply = `**Topic-Mapping fuer diesen Chat:**\n${lines.join("\n") || "- (keins)"}\n\n${here}\n\nAgent und optionaler Zweck: \`config/topics.json\`. Änderungen greifen ohne Neustart, der Zweck ab dem nächsten Turn auch in laufenden Sessions. Format siehe \`config/topics.example.json\`.`;
   await ctx.reply(reply, markdown);
 }
 
@@ -166,7 +167,7 @@ async function runRoutine(ctx: CommandContext): Promise<void> {
   try {
     const result = await ctx.services.createRoutine(session, hint, epoch);
     const reply =
-      result.isError || !result.text ? "Die Routine-Destillation ist fehlgeschlagen. Details: logs/telegram-relay.error.log" : result.text;
+      result.isError || !result.text ? result.errorText || "Die Routine-Destillation ist fehlgeschlagen." : result.text;
     await ctx.reply(reply, markdown);
   } finally {
     stop();
@@ -581,10 +582,10 @@ async function runMotor(ctx: CommandContext): Promise<void> {
   const engines = ctx.services.engines;
   if (!engines) return ctx.reply(MOTOR_TEXT.unavailable);
   const arg = normalizeMotorArgs(ctx.args);
-  const readTools = (list: Awaited<ReturnType<typeof engines.available>>): MotorToolsEntry[] => list.filter(e => e.ready).map(e => {
+  const readTools = (list: Awaited<ReturnType<typeof engines.available>>): MotorToolsEntry[] => list.filter(e => e.ready || e.engine === "agy").map(e => {
     const engine = e.engine as MotorToolsEntry["engine"];
-    try { return { engine, label: e.label, tools: engines.tools?.(engine, list) }; }
-    catch { return { engine, label: e.label }; }
+    try { return { ...e, engine, tools: engines.tools?.(engine, list) }; }
+    catch { return { ...e, engine }; }
   });
   const render = (preview: Awaited<ReturnType<typeof engines.preview>>) => {
     const toolLines = engines.tools ? readTools(preview.available).filter(e => e.engine !== "claude" && (!e.tools || hasToolGaps(e.tools.gaps)))
@@ -592,7 +593,7 @@ async function runMotor(ctx: CommandContext): Promise<void> {
     return motorStatusText({ ...preview, toolLines }, process.env.USER_TIMEZONE || "UTC", Date.now());
   };
   if (!arg) return ctx.reply(render(await engines.preview(ctx.sessionKey, ctx.agent)));
-  if (arg === "werkzeuge") return ctx.reply(motorToolsText(readTools(await engines.available())) || MOTOR_TEXT.noEngineReady);
+  if (arg === "werkzeuge") return ctx.reply(motorToolsText(readTools(await (engines.toolAvailability ?? engines.available)())) || MOTOR_TEXT.noEngineReady);
   if (arg === "auto" || arg.startsWith("auto ")) {
     if (arg !== "auto an" && arg !== "auto aus") return ctx.reply(MOTOR_TEXT.autoUsage);
     try {
@@ -628,8 +629,12 @@ async function runMotor(ctx: CommandContext): Promise<void> {
   }
   const label = (engine: string) => engineLabel(engine as (typeof SELECTABLE_ENGINES)[number]);
   const toStandard = MOTOR_STANDARD_WORDS.includes(arg);
-  if (!toStandard && !(SELECTABLE_ENGINES as readonly string[]).includes(arg)) {
-    const names = [...SELECTABLE_ENGINES, "standard"].join(", ");
+  if (arg === "agy") {
+    const problem = engines.agyProblem ? engines.agyProblem() : MOTOR_TEXT.agyLocked;
+    if (problem) return ctx.reply(problem);
+  }
+  if (!toStandard && arg !== "agy" && !(SELECTABLE_ENGINES as readonly string[]).includes(arg)) {
+    const names = [...SELECTABLE_ENGINES, "agy", "standard"].join(", ");
     await ctx.reply(`Unbekannter Motor „${ctx.args.trim().slice(0, 40)}". Möglich: ${names}.`);
     return;
   }

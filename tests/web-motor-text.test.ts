@@ -92,7 +92,7 @@ test("Stand je Fenster: alle Quellen, Reset-Zeit, Alter, keine und abgelaufene M
   for (const [source, label] of Object.entries(browser.ENGINE_MEASUREMENT_SOURCES)) {
     expect(browser.engineUsageText({ ...reading, source }, "Europe/Berlin", now)).toBe(`Woche, alle Modelle: 96 % · Reset So 16:00 · gerade eben · ${label}`);
   }
-  expect(browser.engineUsageText(null)).toBe("noch nicht gemessen");
+  expect(browser.engineUsageText(null)).toBe("unbekannt, noch nicht gemessen");
   const expired = browser.engineUsageText({ ...reading, state: "expired", source: "extern" }, "Europe/Berlin", now);
   expect(expired).toBe("Woche, alle Modelle: Reset vorbei, noch nicht neu gemessen · Reset So 16:00 · gerade eben · eingeliefert");
   expect(expired).not.toContain("96");

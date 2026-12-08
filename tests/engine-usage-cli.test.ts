@@ -111,7 +111,7 @@ describe("limits set und show", () => {
     const shown = await run(["show"]);
     expect(shown.code).toBe(0);
     expect(shown.err).toEqual([]);
-    expect(JSON.parse(shown.out[0])).toEqual({ claude: [], codex: [], opencode: [], api: [] });
+    expect(JSON.parse(shown.out[0])).toEqual({ claude: [], codex: [], opencode: [], api: [], agy: [] });
     expect(warnings).not.toHaveBeenCalled();
     expect(readdirSync(directory)).toEqual([]);
   });
@@ -321,7 +321,7 @@ describe("Sperrzustand über die gemeinsame Regel", () => {
 test("Befehl und Kern importieren keinen Meldeweg, starten keine Prozesse und lesen keine Geheimnisse", () => {
   const allowed: Record<string, string[]> = {
     "scripts/engine-usage.ts": ["../src/lib/engines/usage-cli"],
-    "src/lib/engines/usage-cli.ts": ["./usage", "./usage-input", "../engine-switch", "../engine-switch-state", "../settings"],
+    "src/lib/engines/usage-cli.ts": ["./usage", "./usage-input", "./agy-auth", "../engine-switch", "../engine-switch-state", "../settings"],
     "src/lib/engines/usage-input.ts": ["zod", "./usage"],
   };
   for (const [file, imports] of Object.entries(allowed)) {

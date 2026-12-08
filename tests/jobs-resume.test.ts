@@ -103,8 +103,8 @@ test("zwei gleichzeitige Fortsetzungen starten genau einen Wächter", async () =
   const results = await Promise.all([resumeJob(id, deps), resumeJob(id, deps)]);
   expect(results.filter(r => r.ok)).toHaveLength(1);
   expect(starts()).toBe(1);
-  expect(results.find(r => !r.ok)).toMatchObject({ error: expect.stringContaining("läuft schon") });
-  expect(await readStatus(root, id)).toMatchObject({ phase: "starting", run: 2 });
+  expect(results.find(r => !r.ok)).toMatchObject({ error: expect.stringContaining("wartet auf Platz") });
+  expect(await readStatus(root, id)).toMatchObject({ phase: "queued", run: 2 });
 });
 
 test("Status-Sperre gewinnt auch unabhängig von start.lock nur einmal; alte Felder sind weg", async () => {
@@ -112,9 +112,9 @@ test("Status-Sperre gewinnt auch unabhängig von start.lock nur einmal; alte Fel
   const results = await Promise.all([claimResume(root, id, 1, () => now), claimResume(root, id, 1, () => now)]);
   expect(results.filter(r => r.changed)).toHaveLength(1);
   const status = (await readStatus(root, id))!;
-  expect(status).toMatchObject({ run: 2, phase: "starting", resumeReason: "aborted", runCreatedAt: now.toISOString(), createdAt: before.createdAt });
+  expect(status).toMatchObject({ run: 2, phase: "queued", resumeReason: "aborted", runCreatedAt: now.toISOString(), createdAt: before.createdAt });
   for (const field of ["watcher", "claude", "termination", "notice", "outcome", "startedAt", "endedAt", "exitCode", "signal", "detail", "leftovers"]) expect(status).not.toHaveProperty(field);
-  expect(jobDuration(status, new Date(now.getTime() + 120000))).toBe("2 Min");
+  expect(jobDuration(status, new Date(now.getTime() + 120000))).toBe("unter 1 Min");
   expect(existsSync(jobFile(root, id, "report"))).toBe(false);
   expect(readFileSync(join(jobDir(root, id), "job-run-1.log"), "utf8")).toBe("alter Lauf\n");
 });
@@ -214,7 +214,7 @@ test("neuer Lauf hat eigene Schonfrist; verspätete Wächter und Abschlüsse des
   expect((await claimOutcome(root, id, "failed", { pid: 60001, identity: "alt" }, { expectedRun: 1 })).claimed).toBe(false);
   await runWatcher(id, deps, 1);
   expect(deps.spawned).toHaveLength(0);
-  expect(await readStatus(root, id)).toMatchObject({ run: 2, phase: "starting" });
+  expect(await readStatus(root, id)).toMatchObject({ run: 2, phase: "queued" });
 });
 
 test("CLI resume validiert die ID, zeigt Lauf 2 und nutzt das ursprüngliche Ziel", async () => {
@@ -225,10 +225,10 @@ test("CLI resume validiert die ID, zeigt Lauf 2 und nutzt das ursprüngliche Zie
     deps, outbox: {}, defaultModel: "anderes-modell", defaultEffort: () => "low" };
   expect(await runJobCli(["resume", "../fremd"], options)).toBe(2);
   expect(await runJobCli(["resume", id], options)).toBe(0);
-  expect(out.join()).toContain("Lauf 2 startet");
+  expect(out.join()).toContain("Lauf 2 wartet auf Platz, Position 1");
   expect(await readStatus(root, id)).toMatchObject({ target: { chatId: "-100200", topicId: 443 }, model: "claude-test", effort: "high" });
   expect(await runJobCli(["resume", id], options)).toBe(1);
-  expect(err.join()).toContain("läuft schon");
+  expect(err.join()).toContain("wartet auf Platz");
   expect(resumeMessage({ ok: false, error: "Grund" })).toBe("Grund");
 });
 

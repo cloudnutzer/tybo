@@ -692,3 +692,25 @@ describe("Topic-Zuordnung (Issue #119)", () => {
     expect(app.elements["agent-name"].textContent).toBe("Finance");
   });
 });
+
+describe("CSS der Rückfrage-Knöpfe (Issue #920)", async () => {
+  const css = await readFile(resolve(import.meta.dir, "..", "src", "web", "public", "style.css"), "utf8");
+  const blockOf = (head: string) => {
+    const start = css.indexOf(head);
+    expect(start).toBeGreaterThan(-1);
+    return css.slice(start, css.indexOf("\n}\n", start));
+  };
+
+  test("Handy und Touch: 44 × 44 px Trefferfläche und 8 px Abstand", () => {
+    const touch = blockOf("@media (max-width: 55.99rem), (pointer: coarse) {\n  .choice-actions");
+    expect(touch).toContain(".choice-actions { gap: 0.5rem; }");
+    expect(touch).toMatch(/\.choice-actions \.choice-button \{[^}]*min-width: 2\.75rem;[^}]*min-height: 2\.75rem;/);
+  });
+
+  test("alle Knöpfe als Knopf erkennbar: die leisen mit Rand, der Rand ändert die Größe am Rechner nicht", () => {
+    expect(css).toMatch(/\.choice-actions \.choice-button:not\(\.primary\) \{[^}]*border-color: [^;]+;/);
+    expect(css).toMatch(/\.choice-button \{[^}]*padding: calc\(0\.55rem - 1px\) calc\(0\.6rem - 1px\);[^}]*border: 1px solid transparent;/);
+    // Rechner bleibt kompakt: Abstand außerhalb der Handy-Regeln unverändert
+    expect(css).toContain(".choice-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; }");
+  });
+});

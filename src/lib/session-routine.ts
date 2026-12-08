@@ -20,8 +20,11 @@ import { runExecution } from "./execution-context";
 import { storeOr } from "./store";
 import type { LogLevel } from "./store/types";
 import { getEngine } from "./engines";
+import { validAgySessionId } from "./engines/agy-auth";
+import { AGY_ERROR_TEXT } from "./engines/agy-errors";
 import { bookRunOutcome } from "./spend/credit";
-import { recordSessionTurn, getSessionsForKey, sessionEpoch, normalizeSession, type BotSession, type LegacyBotSession } from "./session-manager";
+import { sessionRunBlock, type SessionRunBlockDeps } from "./session-run-block";
+import { recordSessionTurn, getSessionsForKey, sessionEpoch, normalizeSession, sessionBindingMatches, type BotSession, type LegacyBotSession } from "./session-manager";
 
 /** Logzeile im Store (Issue #314); ohne Datenbank still */
 const sbLog = (level: LogLevel, service: string, message: string, metadata?: Record<string, unknown>) =>
@@ -47,28 +50,55 @@ Identifiziere den Workflow, der in dieser Session vorgemacht oder erarbeitet wur
 Antworte zum Schluss mit einem kurzen Bericht fuer Telegram: was erstellt wurde (Dateipfade), wie man es ausloest, welche Annahmen du getroffen hast. Keine Codebloecke im Bericht. Falls diese Session keinen einfrierbaren Ablauf enthaelt, erstelle nichts und sage klar, was dir als Ablauf fehlt.`;
 }
 
-/**
- * Resume the session with the routine prompt. Returns Claude's report plus
- * the new session ID so the caller can keep the topic session alive.
- */
+interface RoutineResult {
+  text: string;
+  sessionId?: string;
+  sessionBinding?: string;
+  isError: boolean;
+  /** Sicherer Fehlergrund für den Befehl, niemals ein unvollständiger Erfolgsbericht. */
+  errorText?: string;
+}
+
+function routineError(text = "Die Routine-Destillation ist fehlgeschlagen."): RoutineResult {
+  return { text, errorText: text, isError: true };
+}
+
+/** Setzt die Session für den Routinenbau fort und erhält ihre Bindung. */
 async function createRoutineUnlocked(
   session: BotSession,
   hint: string,
   d: RoutineDeps
-): Promise<{ text: string; sessionId?: string; isError: boolean }> {
+): Promise<RoutineResult> {
   try {
+    if (!sessionBindingMatches(session) || (session.engine === "agy" && !validAgySessionId(session.engineSessionId))) {
+      return routineError("Die Sitzung ist für diesen Zugang nicht mehr fortsetzbar. Bitte den Ablauf im Gespräch erneut beschreiben.");
+    }
+    const blocked = sessionRunBlock(session.engine, session.model, d);
+    if (blocked) return routineError(blocked.text);
     // Eine fremde Session-ID geht nie an Claude: ohne verfügbaren Motor wirft getEngine
     const engine = d.getEngine(session.engine);
     const run = await engine.run({
       prompt: buildRoutinePrompt(hint),
       streaming: false,
       ...(session.engineSessionId ? { resumeSessionId: session.engineSessionId } : {}),
+      ...(session.engine === "agy" ? { resumeSessionBinding: session.sessionBinding } : {}),
       model: session.model,
       timeoutMs: ROUTINE_TIMEOUT_MS,
       cwd: process.cwd(),
     });
     void bookRunOutcome("routine", run.engine, session.model, run);
-    const result = { text: run.text, sessionId: run.sessionId, isError: run.isError || !!run.aborted || !!run.timedOut };
+    const result = { text: run.text, sessionId: run.sessionId, ...(run.sessionBinding ? { sessionBinding: run.sessionBinding } : {}),
+      isError: run.isError || !!run.aborted || !!run.budgetStopped || !!run.timedOut || !!run.sessionLost };
+
+    if (result.isError || !result.text) {
+      // agy liefert feste, bereinigte Fehlertexte. Teilantworten anderer Fehler
+      // dürfen weder als Entwurf noch als vermeintlicher Erfolgsbericht erscheinen.
+      const reason = run.engine === "agy"
+        ? run.errorDetail ? AGY_ERROR_TEXT[run.errorDetail]
+          : run.errorKind === "auth" ? run.text : undefined
+        : undefined;
+      return routineError(reason || undefined);
+    }
 
     if (!result.isError && result.text) {
       await d.log("info", "bot", "Session frozen into routine", {
@@ -79,12 +109,12 @@ async function createRoutineUnlocked(
     return result;
   } catch (err) {
     console.error(`[Routine] ${session.key} failed:`, err);
-    return { text: "", isError: true };
+    return routineError();
   }
 }
 
 /** Austauschbar für Tests (Issue #189), sonst die echten Funktionen */
-export interface RoutineDeps {
+export interface RoutineDeps extends SessionRunBlockDeps {
   getEngine: typeof getEngine;
   log: typeof sbLog;
 }
@@ -105,8 +135,10 @@ export async function createRoutineFromSession(
       const key = session.key.slice(0, -(session.agentName.length + 1));
       const current = (await getSessionsForKey(key)).find(s => s.agentName === session.agentName);
       const result = await createRoutineUnlocked(session, hint, d);
-      const sameSession = !current || (current.engine === session.engine && current.engineSessionId === session.engineSessionId);
-      if (result.sessionId && !result.isError && sameSession) await recordSessionTurn(key, session.agentName, session.model, session.engine, result.sessionId, session.memoryWatermark, epoch);
+      const sameSession = !current || (current.engine === session.engine && current.engineSessionId === session.engineSessionId
+        && (session.engine !== "agy" || current.sessionBinding === session.sessionBinding));
+      if (result.sessionId && !result.isError && sameSession) await recordSessionTurn(key, session.agentName, session.model, session.engine, result.sessionId,
+        session.memoryWatermark, epoch, undefined, undefined, undefined, result.sessionBinding);
       return result;
     });
 }

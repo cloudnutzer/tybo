@@ -16,7 +16,7 @@
  * der Modellaufruf meldet das als aborted, dann endet die Sitzung sofort.
  */
 
-import type { EngineId } from "./engines/types";
+import type { EngineAccounting, EngineId } from "./engines/types";
 import { agentLabel } from "../web/agents";
 import { contributionPrompt, synthesisPrompt as buildSynthesisPrompt, type BoardTurn } from "./board/prompts";
 
@@ -35,6 +35,7 @@ export interface BoardCallResult {
   model?: string;
   /** Motor der Antwort (Issue #125); fehlt bei Fallback-Antworten */
   engine?: EngineId;
+  accounting?: EngineAccounting;
   /** Dauer des Turns; fehlt sie, misst der Kern selbst */
   durationMs?: number;
 }
@@ -47,6 +48,7 @@ export interface BoardContribution {
   durationMs: number;
   model?: string;
   engine?: EngineId;
+  accounting?: EngineAccounting;
   /** metadata.msgId im Nachrichtenspeicher; Live-Anzeige nutzt dieselbe ID */
   msgId: string;
 }
@@ -187,6 +189,7 @@ export async function runBoardMeeting(deps: BoardDeps, input: BoardInput, output
       durationMs: c.durationMs,
       ...(c.model ? { model: c.model } : {}),
       ...(c.engine ? { engine: c.engine } : {}),
+      ...(c.accounting ? { accounting: c.accounting.billing } : {}),
       topicId: input.topicId ?? null,
       msgId,
     };
@@ -198,7 +201,7 @@ export async function runBoardMeeting(deps: BoardDeps, input: BoardInput, output
     return contribution;
   }
 
-  async function call(prompt: string, agent: string): Promise<{ text: string; durationMs: number; model?: string; engine?: EngineId } | "aborted" | null> {
+  async function call(prompt: string, agent: string): Promise<{ text: string; durationMs: number; model?: string; engine?: EngineId; accounting?: EngineAccounting } | "aborted" | null> {
     const started = now();
     let response: BoardCallResult;
     try {
@@ -214,6 +217,7 @@ export async function runBoardMeeting(deps: BoardDeps, input: BoardInput, output
       durationMs: typeof response.durationMs === "number" ? response.durationMs : now() - started,
       ...(response.model ? { model: response.model } : {}),
       ...(response.engine ? { engine: response.engine } : {}),
+      ...(response.accounting ? { accounting: response.accounting } : {}),
     };
   }
 
@@ -243,8 +247,8 @@ export async function runBoardMeeting(deps: BoardDeps, input: BoardInput, output
         return "silent";
       }
       turns.push({ agent, text });
-      const { durationMs, model, engine } = answer;
-      await output.contribution(await save({ kind: "agent", agent, text, durationMs, ...(model ? { model } : {}), ...(engine ? { engine } : {}) }));
+      const { durationMs, model, engine, accounting } = answer;
+      await output.contribution(await save({ kind: "agent", agent, text, durationMs, ...(model ? { model } : {}), ...(engine ? { engine } : {}), ...(accounting ? { accounting } : {}) }));
       result.contributions++;
       return "spoke";
     }
@@ -295,7 +299,7 @@ export async function runBoardMeeting(deps: BoardDeps, input: BoardInput, output
       return result;
     }
     // Ein Stopp während der Zusammenfassung: sie ist der laufende Beitrag und wird fertig
-    const saved = await save({ kind: "synthesis", agent: "general", text: synthesis.text, durationMs: synthesis.durationMs, ...(synthesis.model ? { model: synthesis.model } : {}), ...(synthesis.engine ? { engine: synthesis.engine } : {}) });
+    const saved = await save({ kind: "synthesis", agent: "general", text: synthesis.text, durationMs: synthesis.durationMs, ...(synthesis.model ? { model: synthesis.model } : {}), ...(synthesis.engine ? { engine: synthesis.engine } : {}), ...(synthesis.accounting ? { accounting: synthesis.accounting } : {}) });
     await output.contribution(saved);
     result.synthesis = true;
     await output.end(result, null);

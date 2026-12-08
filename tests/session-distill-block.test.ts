@@ -12,6 +12,8 @@ import { createConversationSessionReset } from "../src/web/session-reset";
 import { prepareClaudeCall } from "../src/lib/chat-turn";
 import type { EngineId, EngineRequest } from "../src/lib/engines";
 import * as credit from "../src/lib/spend/credit";
+import { agySidepath } from "./agy-sidepath-fixture";
+import { holdAgyDailyBudget } from "../src/lib/daily-budget";
 
 const NOW = Date.parse("2026-11-17T12:00:00.000Z");
 const UNTIL = "2026-11-17T13:00:00.000Z";
@@ -183,3 +185,59 @@ test("Destillat wirft auch bei Fehlern der eingeschleusten Prüfung nicht", asyn
   expect(aux).not.toHaveBeenCalled();
   expect(error).toHaveBeenCalledTimes(1);
 });
+
+test("agy-Kontosperre verhindert wiederholte Destillate auch ohne Ersatzstufen: 0 Spawns", async () => {
+  const s = agySidepath("account");
+  try {
+    s.block();
+    for (let i = 0; i < 2; i++) await distillSession(s.session, s.distill);
+    expect(s.fake.modelSpawns).toHaveLength(0);
+    expect(s.calls).toHaveLength(0);
+    expect(log.mock.calls.flat().join(" ")).toContain("Konto-Zugang ist gesperrt");
+  } finally { s.restore(); }
+});
+
+test("agy-account darf trotz leerem Dollarbudget destillieren: 1 Spawn", async () => {
+  const s = agySidepath("account");
+  try {
+    process.env.DAILY_API_BUDGET = "0";
+    s.reply();
+    await distillSession(s.session, s.distill);
+    expect(s.fake.modelSpawns).toHaveLength(1);
+    expect(s.calls[0]).toMatchObject({ resumeSessionId: s.session.engineSessionId, resumeSessionBinding: s.session.sessionBinding });
+  } finally { s.restore(); }
+});
+
+test.each([true, false])("agy-Destillat prüft das gebundene Kontingent nur mit Ersatzstufen=%s", async backups => {
+  const s = agySidepath("account");
+  try {
+    s.reply();
+    await distillSession(s.session, { ...s.distill,
+      getSettings: () => ({ engine: { backups: backups ? [{ engine: "codex" }] : [] } }), readSwitchState: s.quota });
+    expect(s.fake.modelSpawns).toHaveLength(backups ? 0 : 1);
+  } finally { s.restore(); }
+});
+
+test.each(["budget_exhausted", "budget_unavailable", "account_blocked", "access_unreadable"] as const)(
+  "agy-Destillat reicht zentrale Ablehnung %s ins Log durch, ohne Rohwerte oder Ersatz", async reason => {
+    const s = agySidepath(reason.startsWith("budget") ? "apiKey" : "account");
+    try {
+      const prepare = s.fake.runtime.adapter!.prepare;
+      s.fake.runtime.adapter!.prepare = async (request, env) => {
+        const launch = await prepare(request, env);
+        if (reason === "budget_exhausted") holdAgyDailyBudget({ globalUsd: 8, dailyUsd: 8, runUsd: 8 });
+        if (reason === "budget_unavailable") writeFileSync(process.env.BUDGET_DB_PATH!, "synthetischer-privatmarker");
+        if (reason === "account_blocked") s.block();
+        if (reason === "access_unreadable") {
+          const { mkdirSync } = await import("node:fs");
+          mkdirSync(join(s.dir, "data"), { recursive: true });
+          writeFileSync(join(s.dir, "data", "agy-access"), "synthetischer-privatmarker");
+        }
+        return launch;
+      };
+      await distillSession(s.session, s.distill);
+      expect(s.calls).toHaveLength(1);
+      expect(s.fake.modelSpawns).toHaveLength(0);
+      expect(log.mock.calls).toEqual([[`[Distill] ${s.session.key}: ${reason}, kein weiterer Versuch`]]);
+    } finally { s.restore(); }
+  });

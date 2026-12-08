@@ -473,7 +473,9 @@ describe("Werkzeuge im Prüfbericht (Issue #666)", () => {
       snapshots++; return { inventory: () => toolData().inventory, gaps: () => toolData().gaps };
     } }));
     const report = await collectReport({ ctx, steps: [], specials: checks });
-    expect(report.lines.filter(l => l.section === "Motor").map(l => [l.label, l.status])).toEqual([["Werkzeuge Codex", "pass"], ["Werkzeuge Anthropic API", "pass"]]);
+    expect(report.lines.filter(l => l.section === "Motor" && !l.label.includes("agy")).map(l => [l.label, l.status])).toEqual([["Werkzeuge Codex", "pass"], ["Werkzeuge Anthropic API", "pass"]]);
+    expect(report.lines.some(l => l.label === "Werkzeuge agy")).toBe(true);
+    expect(report.lines.some(l => l.label === "agy (Bestandsanzeige)")).toBe(true);
     expect(formatReport(report).join("\n")).toContain("Fehlt: 1 MCP-Server");
     expect(reportExitCode(report)).toBe(0);
     expect(snapshots).toBe(1);
@@ -586,7 +588,7 @@ describe("Werkzeuge im Prüfbericht (Issue #666)", () => {
       mcpServers: o => hang(o.signal!, "mcp"), prompt: (_, o) => hang(o!.signal!, "skills") }), controller.signal);
     expect(aborted.sort()).toEqual(["mcp", "skills"]); expect(line!.status).toBe("pass");
     expect(TOOL_COMPARE_TIMEOUT_MS).toBe(15_000);
-    expect(defaultSpecials().filter(c => c.section === "Motor").map(c => c.id)).toEqual(["motor", "werkzeuge-codex", "werkzeuge-opencode", "werkzeuge-api"]);
+    expect(defaultSpecials().filter(c => c.section === "Motor").map(c => c.id)).toEqual(["motor", "werkzeuge-codex", "werkzeuge-opencode", "werkzeuge-api", "werkzeuge-agy", "motor-agy"]);
   });
   test("unvollständiger Bestand oder Ersatzname startet keine Skill-CLI", async () => {
     const ctx = await makeCtx();

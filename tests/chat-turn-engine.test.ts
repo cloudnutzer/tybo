@@ -10,7 +10,7 @@
 import { test, expect, describe, beforeEach, afterEach, afterAll, beforeAll, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtemp, rm, writeFile, readFile, utimes } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { callArgs, sourceFiles } from "./source-guards-fixture";
@@ -44,7 +44,11 @@ import {
   retainHandover,
   SESSION_IDLE_MS,
 } from "../src/lib/session-manager";
-import { buildPromptContext, buildResumePrompt } from "../src/lib/prompt-builder";
+import { buildPromptContext, buildResumePrompt, setAgyRulesSourceForTests, setClaudeNotesSourceForTests } from "../src/lib/prompt-builder";
+import { currentAgySessionBinding } from "../src/lib/engines/agy-auth";
+import * as agyRuntime from "../src/lib/engines/agy";
+import { installAgyFake, type AgyFake } from "./agy-fixture";
+import { agyContextFixture } from "./agy-context-fixture";
 import { handoverSources } from "./handover-fixture";
 import { notesFixture } from "./claude-notes-fixture";
 import { createCodexEngine } from "../src/lib/engines/codex";
@@ -69,7 +73,7 @@ import { turnInfoCollector } from "../src/lib/turn-collector";
 import { checkSwitchNotices, resetSwitchNotifyForTests, setSwitchNotifier, settleSwitchNoticesForTests } from "../src/lib/engine-switch-notify";
 
 // Effort steht in der Befehlszeile: ein CLAUDE_EFFORT aus der Shell darf sie nicht ändern
-isolateShellEnv({ CLAUDE_EFFORT: undefined });
+isolateShellEnv({ CLAUDE_EFFORT: undefined, SESSION_MAX_CONTEXT_TOKENS: undefined });
 
 const CHAT = "-100777";
 const TOPIC_A = 11;
@@ -244,6 +248,123 @@ afterEach(async () => {
   setSettingsPath();
   setSessionsFileForTests(null);
   await rm(dir, { recursive: true, force: true });
+});
+
+describe("agy-Regeln und Notizen im Chat-Kern (Issue #855)", () => {
+  let fixture: ReturnType<typeof agyContextFixture>;
+  let fake: AgyFake;
+  let readiness: ReturnType<typeof spyOn>;
+  let notesRead: number;
+  let rulesRead: number;
+  const names = ["HOME", "AGY_AUTH", "AGY_ACCOUNT_EMAIL", "GEMINI_API_KEY"] as const;
+  let previous: (string | undefined)[];
+  beforeEach(() => {
+    fixture = agyContextFixture(dir);
+    previous = names.map(name => process.env[name]);
+    Object.assign(process.env, { HOME: fixture.home, AGY_AUTH: "apiKey", GEMINI_API_KEY: "testschluessel-855", AGY_ACCOUNT_EMAIL: "alpha@example.test" });
+    fake = installAgyFake({ projectRoot: fixture.root, env: process.env });
+    setSettingsPath(settingsFile);
+    // Nur Motorattrappen: die produktive Auswahl bleibt bis M15-20 gesperrt.
+    readiness = spyOn(agyRuntime, "agyReadiness").mockImplementation(candidate => ({ ready: !!candidate }));
+    notesRead = 0; rulesRead = 0;
+    setClaudeNotesSourceForTests(cwd => { expect(cwd).toBe(fixture.root); notesRead++; return fixture.notesSection(cwd); });
+    setAgyRulesSourceForTests(cwd => { expect(cwd).toBe(fixture.root); rulesRead++; return fixture.rules(cwd).section; });
+  });
+  afterEach(() => {
+    readiness.mockRestore(); fake.restore();
+    names.forEach((name, i) => { if (previous[i] === undefined) delete process.env[name]; else process.env[name] = previous[i]; });
+    setClaudeNotesSourceForTests(() => ""); setAgyRulesSourceForTests(() => "");
+  });
+  function context(sessionMode = true) {
+    const s = setup({ sessionMode });
+    const sources = handoverSources(DM, Date.now());
+    s.deps.shouldDistill = () => false;
+    s.deps.buildPromptContext = options => {
+      // Im Produkt muss genau der Arbeitsordner des Motoraufrufs weitergereicht werden.
+      expect(options.cwd).toBe(process.cwd());
+      return buildPromptContext({ ...options, cwd: fixture.root }, sources);
+    };
+    s.deps.buildResumePrompt = options => buildResumePrompt(options, sources);
+    s.engines.agy = { id: "agy", describe: () => "agy-Attrappe", run: async req => {
+      calls.push({ ...req, engine: "agy" });
+      expect(req.cwd).toBe(process.cwd());
+      return { engine: "agy", text: "antwort-agy", isError: false,
+        sessionId: req.resumeSessionId ?? `00000000-0000-4000-8000-${String(calls.length).padStart(12, "0")}`,
+        sessionBinding: currentAgySessionBinding(req.cwd), ...replies.agy?.shift() };
+    } };
+    return s;
+  }
+
+  test("frischer Kontext einmal; zwei Resumes lesen nichts nach; /new liest die aktuelle Fassung", async () => {
+    const s = context();
+    await s.turn(DM, undefined, { engine: "agy" });
+    const id = (await getSessionsForKey(sessionKeyFor(DM)))[0].engineSessionId;
+    await s.turn(DM, undefined, { engine: "agy" });
+    await s.turn(DM, undefined, { engine: "agy" });
+    expect([notesRead, rulesRead]).toEqual([1, 1]);
+    for (const call of calls.slice(1)) {
+      expect(call.resumeSessionId).toBe(id);
+      expect(call.prompt).not.toContain(fixture.notes.index);
+      expect(call.prompt).not.toContain(fixture.marker);
+    }
+    writeFileSync(join(fixture.notes.dir, "MEMORY.md"), "NEUE-NOTIZ-855");
+    await resetSession(sessionKeyFor(DM));
+    await s.turn(DM, undefined, { engine: "agy" });
+    expect([notesRead, rulesRead]).toEqual([2, 2]);
+    expect(calls[3].resumeSessionId).toBeUndefined();
+    expect(calls[3].prompt).toContain("NEUE-NOTIZ-855");
+    expect(calls[3].prompt.split(fixture.marker)).toHaveLength(2);
+  });
+
+  test("verlorenes Resume: neuer Kontext genau einmal und keine fremde Sessionkennung", async () => {
+    const s = context();
+    await s.turn(DM, undefined, { engine: "agy" });
+    replies.agy = [{ isError: true, text: "", errorKind: "context", sessionLost: true, tools: { uses: [] } }];
+    await s.turn(DM, undefined, { engine: "agy" });
+    expect(calls).toHaveLength(3);
+    expect(calls[1].resumeSessionId).toBeDefined();
+    expect(calls[2].resumeSessionId).toBeUndefined();
+    expect(calls[2].prompt.split(fixture.notes.index)).toHaveLength(2);
+    expect([notesRead, rulesRead]).toEqual([2, 2]);
+  });
+
+  for (const change of [{ AGY_AUTH: "account" }, { AGY_ACCOUNT_EMAIL: "beta@example.test" }, { GEMINI_API_KEY: "neuer-testschluessel-855" }]) {
+    test(`${Object.keys(change)[0]} wechselt: neuer maskierter Kontext, kein Resume der alten Bindung`, async () => {
+      const s = context();
+      await s.turn(DM, undefined, { engine: "agy" });
+      const old = (await getSessionsForKey(sessionKeyFor(DM)))[0];
+      Object.assign(process.env, change);
+      const sentinel = "synthetischer-sentinel-855";
+      writeFileSync(join(fixture.root, ".env"), `PRIVATE_TOKEN=${sentinel}\n`);
+      writeFileSync(join(fixture.notes.dir, "MEMORY.md"), `AKTUELLE-NOTIZ-855 ${sentinel}`);
+      await s.turn(DM, undefined, { engine: "agy" });
+      expect(calls[1].resumeSessionId).toBeUndefined();
+      expect(calls[1].resumeSessionBinding).toBeUndefined();
+      expect(calls[1].prompt).toContain("AKTUELLE-NOTIZ-855 [verborgen]");
+      expect(calls[1].prompt).not.toContain(fixture.notes.index);
+      expect(calls[1].prompt).not.toContain(sentinel);
+      expect((await getSessionsForKey(sessionKeyFor(DM)))[0].sessionBinding).not.toBe(old.sessionBinding);
+      expect([notesRead, rulesRead]).toEqual([2, 2]);
+    });
+  }
+
+  for (const sessionMode of [false, true]) for (const [from, to] of [["agy", "claude"], ["codex", "agy"], ["agy", "codex"], ["claude", "agy"]] as const) {
+    test(`${from} zu ${to} im selben Turn: passende Promptvariante, Session-Modus ${sessionMode}`, async () => {
+      const s = context(sessionMode);
+      s.deps.resolveEngine = async () => ({ kind: "stage", engine: from, requested: "claude", source: "code", stage: { engine: from }, stageId: from,
+        order: [{ engine: from }, { engine: to }], skipped: [], claudeReady: true,
+        ready: { claude: { ready: true }, codex: { ready: true }, agy: { ready: true }, opencode: { ready: false }, api: { ready: false } } });
+      replies[from] = [{ isError: true, text: "", errorKind: "auth" }];
+      await s.turn(DM);
+      expect(calls.map(call => call.engine)).toEqual([from, to]);
+      for (const call of calls) {
+        expect(call.resumeSessionId).toBeUndefined();
+        expect(call.prompt.split(fixture.marker)).toHaveLength(call.engine === "agy" ? 2 : 1);
+        expect(call.prompt.split(fixture.notes.index)).toHaveLength(call.engine === "claude" ? 1 : 2);
+      }
+      expect(fake.spawns).toHaveLength(0);
+    });
+  }
 });
 
 describe("Claude-Notizen im Chat-Kern (Issue #664)", () => {
@@ -1534,7 +1655,7 @@ describe("Stufe je Turn nach der Wechselregel", () => {
     const forbidden = () => { throw new Error("Session/Motor darf nicht angefasst werden"); };
     Object.assign(s.deps, { getEngine: forbidden, getResumableSession: forbidden, takeExpiredSession: forbidden,
       recordSessionTurn: forbidden, resetSession: forbidden, distillSession: forbidden });
-    s.deps.buildPromptContext = async input => { expect(input.userMessage).toBe("Frage?"); return { fullPrompt: "voll", fallbackContext: context }; };
+    s.deps.buildPromptContext = async input => { events.push("context"); expect(input.userMessage).toBe("Frage?"); return { fullPrompt: "voll", fallbackContext: context }; };
     s.deps.runFallbackChain = async req => { request = req; return { text: "Ersatz", source: "openrouter", model: "ersatz-modell" }; };
     const answer = await s.turn(DM, undefined, { turnHint: "kurz antworten", onTools: value => { expect(value).toMatchObject({ uses: [], unknown: true }); events.push("tools"); },
       sink: { start: () => events.push("start"), finish: () => events.push("finish"), progress() {}, notice: text => s.notices.push(text) } });
@@ -1544,7 +1665,8 @@ describe("Stufe je Turn nach der Wechselregel", () => {
     expect(request.allowClaudeCli?.("claude-opus-5[1m]")).toBe(false);
     expect(calls).toHaveLength(0);
     expect(s.metas).toEqual([]);
-    expect(events).toEqual(["start", "finish", "tools"]);
+    // Issue #932: Der Kanal startet vor dem Kontextaufbau, auch ohne freien Motor
+    expect(events).toEqual(["start", "context", "finish", "tools"]);
     expect(s.infos).toEqual([{ agent: "general", model: "ersatz-modell", durationMs: 0 }]);
     expect(s.notices).toEqual(["Gerade ist kein Motor frei (Limit erreicht oder nicht bereit). Es antwortet ein Ersatzmodell mit eingeschränktem Werkzeugumfang. Frühestens wieder frei: "
       + formatSwitchTime(block("claude").until, process.env.USER_TIMEZONE || "UTC") + " Uhr."]);
@@ -1934,6 +2056,20 @@ describe("Stufe je Turn nach der Wechselregel", () => {
     });
   }
 
+  test("Motorwechsel im Turn: Kanal startet einmal vor dem Kontextaufbau und endet einmal (Issue #932)", async () => {
+    const s = readyTurn();
+    const events: string[] = [];
+    s.deps.buildPromptContext = async () => { events.push("context"); return { fullPrompt: "voller-prompt", fallbackContext: "kontext" }; };
+    replies.claude = [{ isError: true, text: "Limit", errorKind: "usage_limit" }];
+    expect(await s.turn(DM, undefined, { sink: { start: () => events.push("start"), finish: () => events.push("finish"),
+      progress: () => {}, notice: () => {} } })).toBe("antwort-codex");
+    expect(calls.map(c => c.engine)).toEqual(["claude", "codex"]);
+    expect(events[0]).toBe("start");
+    expect(events.filter(e => e === "start")).toHaveLength(1);
+    expect(events.filter(e => e === "finish")).toHaveLength(1);
+    expect(events.indexOf("context")).toBeGreaterThan(0);
+  });
+
   test("capacity: Codex übernimmt und der ausgefallene Motor pausiert zehn Minuten", async () => {
     const s = readyTurn();
     replies.claude = [{ isError: true, text: "überlastet", errorKind: "capacity" }];
@@ -1967,7 +2103,11 @@ describe("Stufe je Turn nach der Wechselregel", () => {
             { engine: "codex", model: "gpt-5.6-sol", origin: "chat", input_tokens: 30, cost_usd: null },
           ]);
         } finally { db.close(); }
-        expect(s.infos).toEqual([{ agent: "general", engine: "codex", model: "gpt-5.6-sol", stage: "codex", reason: "Claude Code: limit", durationMs: 0 }]);
+        // Auch Codex meldet seinen Verbrauch, ohne die Kosten der vorherigen Claude-Versuche.
+        expect(s.infos).toEqual([{
+          agent: "general", engine: "codex", model: "gpt-5.6-sol", stage: "codex", reason: "Claude Code: limit",
+          usage: { inputTokens: 30 }, durationMs: 0,
+        }]);
         expect(s.metas).toEqual([{ engine: "codex", model: "gpt-5.6-sol" }]);
         expect((await getSessionsForKey(sessionKeyFor(DM)))[0]).toMatchObject({ engine: "codex", model: "gpt-5.6-sol", engineSessionId: "codex-s1" });
         expect(s.distilled).toEqual([]);
@@ -2124,7 +2264,7 @@ describe("Stufe je Turn nach der Wechselregel", () => {
       resolutions++;
       const chosen = await resolve(...args);
       return { ...chosen, order: [{ engine: "claude" }, { engine: "opencode" }, { engine: "codex" }],
-        ready: { claude: { ready: true }, opencode: { ready: true }, codex: { ready: true }, api: { ready: false } } };
+        ready: { claude: { ready: true }, opencode: { ready: true }, codex: { ready: true }, api: { ready: false }, agy: { ready: false } } };
     };
     replies.claude = [{ isError: true, text: "Limit", errorKind: "usage_limit" }];
     expect(await s.turn(DM)).toBe("antwort-opencode");
@@ -2241,7 +2381,7 @@ describe("Stufe je Turn nach der Wechselregel", () => {
 describe("Vorgeschichte eines Übergabe-Turns (Issue #659)", () => {
   const FABLE = "claude-fable-5-2";
   const OPUS = "claude-opus-5-5";
-  const emptyUsage = async () => ({ claude: [], codex: [], opencode: [], api: [] });
+  const emptyUsage = async () => ({ claude: [], codex: [], opencode: [], api: [], agy: [] });
   const prior = (model = FABLE, tools?: EngineResult["tools"], engine: EngineId = "claude"): PriorAttempt => ({
     stage: { engine, model }, result: { engine, text: "Limit", isError: true, errorKind: "usage_limit" as const, tools },
   });
@@ -2428,5 +2568,25 @@ describe("Motor je Agent im Chat-Turn (M14-28)", () => {
     expect(calls[1].resumeSessionId).toBeUndefined();
     expect(calls[1].prompt).toContain("Erste Frage mit der Zahl 7319");
     expect(calls[1].prompt).toContain("Du übernimmst dieses Gespräch von Claude Code mit claude-agent-modell.");
+  });
+});
+
+describe("Kontextwechsel und Ersatzstufen (Issue #934)", () => {
+  for (const mode of ["streaming", "json"] as const) test(`${mode}: Neuaufbau im selben Turn wiederholt den Hinweis nicht`, async () => {
+    await putSettings({ engine: { default: "claude", backups: [{ engine: "codex" }] } });
+    const s = setup({ mode });
+    await recordSessionTurn(sessionKeyFor(DM), "general", AGENT_MODEL, "claude", "alt", undefined,
+      undefined, undefined, undefined, undefined, undefined, { lastRequestContextTokens: 210000 });
+    const old = (await getSessionsForKey(sessionKeyFor(DM)))[0];
+    const sources = handoverSources(DM, old.startedAt);
+    s.deps.buildPromptContext = opts => buildPromptContext(opts, sources);
+    replies.claude = [{ isError: true, errorKind: "capacity", text: "", sessionId: undefined }];
+    await s.turn(DM);
+    expect(calls.map(call => call.engine)).toEqual(["claude", "codex"]);
+    expect(calls.every(call => !call.resumeSessionId && call.prompt.includes("7319"))).toBe(true);
+    expect(s.distilled).toHaveLength(1);
+    expect(s.notices.filter(text => text === "Neue Session, die Übergabe aus der alten ist dabei.")).toHaveLength(1);
+    expect(s.notices.some(text => text.includes("Hier antwortet jetzt Codex"))).toBe(true);
+    expect(s.notices.join(" ")).not.toContain("Der Verlauf ist übergeben.");
   });
 });

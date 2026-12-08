@@ -25,6 +25,15 @@ import { ConversationStore } from "../src/web/store";
 import type { VoicePort } from "../src/web/voice";
 import { fakeClock, fakeLine, fakePort, fakeSocket, flush, gate } from "./call-fixture";
 
+/** Das clientseitige close kann vor dem Aufräumen im Server eintreffen. */
+async function waitForLineClosed(port: ReturnType<typeof fakePort>): Promise<void> {
+  const deadline = performance.now() + 5_000;
+  while (port.lines[0]?.closed !== 1) {
+    if (performance.now() > deadline) throw new Error("Telefonhörer im Server noch offen");
+    await Bun.sleep(5);
+  }
+}
+
 const READY: CallModelResolution = {
   spec: "claude:claude-sonnet-5-5",
   kind: "claude",
@@ -80,6 +89,8 @@ function botWorld(o: { rounds: string[][]; recognized?: string[]; intents?: BotC
   };
   const speech = createSpeech({ stt: [stt], tts: [], getSettings: () => ({}) as Settings, env: () => ({}), log: () => {}, readFile: async () => Buffer.alloc(0) });
   const deps: BotCallDeps = {
+    // Abläufe nach dem Abheben: ohne Begrüßung (die prüft tests/web-call-session.test.ts)
+    greeting: false,
     // Eigener, stummer Merker: ein spät endendes Gespräch schriebe sonst in den echten (call-recap) und landete im Turn-Test einer späteren Datei
     addRecap: () => {},
     userId: "4242",
@@ -477,6 +488,7 @@ describe("Freigaben im Gespräch", () => {
   }, 30_000);
 
   test("Server: offene Werkzeug-Freigabe des Gesprächs erscheint, ein gesprochenes „ja“ entscheidet sie nie", async () => {
+    const clock = fakeClock(Date.now());
     const dir = await mkdtemp(join(tmpdir(), "tybo-call-approval-"));
     dirs.push(dir);
     const store = new ConversationStore({ dir: join(dir, "web") });
@@ -517,7 +529,7 @@ describe("Freigaben im Gespräch", () => {
     };
     const server = await createWebServer(
       { host: "127.0.0.1", port: 0, password: "test-passwort-telefon", allowedHosts: [] },
-      { sessionFile: join(dir, "sessions.json"), conversationStore: store, voice, call: port.port, choices, log: () => {} }
+      { sessionFile: join(dir, "sessions.json"), conversationStore: store, voice, call: port.port, callClock: clock, choices, log: () => {} }
     );
     servers.push(server);
     const url = server.url;
@@ -539,6 +551,10 @@ describe("Freigaben im Gespräch", () => {
     ws.send(JSON.stringify({ type: "start", conversationId: conversation.id, tts: "browser" }));
     await waitFor(() => messages.some(m => m.type === "approval"));
     expect(messages.find(m => m.type === "approval")).toEqual({ type: "approval", choices: [{ id: "abc123", options: open.options }] });
+    await waitFor(() => messages.some(m => m.type === "state" && m.state === "hoert-zu"));
+    await clock.advance(CALL_QUIET_MS - 1);
+    expect(messages.filter(m => m.type === "sentence" && m.text === CALL_TEXT.approvalNeeded)).toHaveLength(0);
+    await clock.advance(1);
     await waitFor(() => messages.some(m => m.type === "sentence" && m.text === CALL_TEXT.approvalNeeded), 4000);
     for (const m of messages.filter(x => x.type === "sentence")) ws.send(JSON.stringify({ type: "played", id: m.id }));
     for (let i = 0; i < 25; i++) ws.send(new Uint8Array(640).fill(1));
@@ -550,11 +566,17 @@ describe("Freigaben im Gespräch", () => {
     // Per Knopf entschieden (Register meldet done): Zeile leer
     for (const l of listeners) l({ conversationId: conversation.id, choice: { ...open, state: "done", options: [] }, copyInDm: false });
     await waitFor(() => JSON.stringify(messages.filter(m => m.type === "approval").at(-1)) === JSON.stringify({ type: "approval", choices: [] }));
-    ws.close();
+    await new Promise<void>(resolve => {
+      ws.addEventListener("close", () => resolve(), { once: true });
+      ws.close();
+    });
+    await waitForLineClosed(port);
+    expect(clock.pending()).toBe(0);
   }, 15_000);
 
   for (const state of ["done", "expired"] as const) {
     test(`Server: verspäteter Schnappschuss nach ${state === "done" ? "Entscheidung" : "Ablauf"} öffnet die Freigabe nicht wieder`, async () => {
+      const clock = fakeClock(Date.now());
       const dir = await mkdtemp(join(tmpdir(), "tybo-call-approval-late-"));
       dirs.push(dir);
       const store = new ConversationStore({ dir: join(dir, "web") });
@@ -583,7 +605,7 @@ describe("Freigaben im Gespräch", () => {
       };
       const server = await createWebServer(
         { host: "127.0.0.1", port: 0, password: "test-passwort-telefon", allowedHosts: [] },
-        { sessionFile: join(dir, "sessions.json"), conversationStore: store, voice, call: port.port, choices, log: () => {} }
+        { sessionFile: join(dir, "sessions.json"), conversationStore: store, voice, call: port.port, callClock: clock, choices, log: () => {} }
       );
       servers.push(server);
       const url = server.url;
@@ -603,11 +625,17 @@ describe("Freigaben im Gespräch", () => {
       }
       for (const l of listeners) l({ conversationId: conversation.id, choice: { ...open, state, options: [] }, copyInDm: false });
       snapshot.open([open]);
+      await flush();
       // Länger als die ruhige Sekunde vor einer Ansage
-      await Bun.sleep(CALL_QUIET_MS + 400);
+      await clock.advance(CALL_QUIET_MS + 400);
       expect(messages.filter(m => m.type === "approval" && m.choices.length)).toEqual([]);
       expect(messages.filter(m => m.type === "sentence" && m.text === CALL_TEXT.approvalNeeded)).toEqual([]);
-      ws.close();
+      await new Promise<void>(resolve => {
+        ws.addEventListener("close", () => resolve(), { once: true });
+        ws.close();
+      });
+      await waitForLineClosed(port);
+      expect(clock.pending()).toBe(0);
     }, 15_000);
   }
 });

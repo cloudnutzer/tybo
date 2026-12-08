@@ -2,8 +2,10 @@
 
 Mit `SESSION_MODE=resume` führt tybo Gespräche pro Telegram-Topic,
 Direktchat oder Web-Gespräch als fortlaufende Session des gewählten Motors:
-Claude Code, Codex, OpenCode oder API. Der Code verweist auf die Abschnitte
-`F-1` bis `F-6`; die CLI-Beispiele unten zeigen den Weg über Claude Code.
+Claude Code, Codex, OpenCode, API und seit der Freigabe am 1.12.2026 auch
+agy. Der Code verweist auf die Abschnitte `F-1` bis `F-6`;
+die CLI-Beispiele (Command Line Interface, Kommandozeilenprogramm) unten
+zeigen den Weg über Claude Code.
 
 Einschalten: `tybo setup modelle` fragt „Fortlaufende Gespräche je Topic?“
 mit Vorschlag Ja und schreibt nach Bestätigung `SESSION_MODE=resume` in
@@ -86,6 +88,50 @@ Mit Sessions gilt:
 Daraus folgt die Topic-Isolation: eine Claude-Session pro Session-Schlüssel.
 Das Research-Topic hat seine Session, General seine eigene.
 
+## agy: Session-Bindung und Stop
+
+agy ist seit der Freigabe am 1.12.2026 mit `/motor agy` oder in der WebUI
+wählbar. Die folgenden Verträge sind mit dem Produktivadapter und
+Ersatzprozessen getestet; ein echter Kontolauf steht noch aus und folgt nach
+der ersten Anmeldung. Einrichtung und Anmeldearten:
+[agy: Anmeldung und Grenzen](einrichtung.md#agy-anmeldung-und-grenzen).
+
+Der Adapter rahmt den Auftrag zentral als JSON-Nutzernachricht auf stdin;
+Chat und Nebenpfade übergeben Klartext. Weder Prompt noch Schlüssel stehen
+in den Prozessargumenten. Erfolg verlangt Exit 0, ein vollständiges
+erfolgreiches `result` und nicht leeren Text. Ein erzwungen beendeter Nachlauf
+mit anderem Exitcode zählt als Abbruch. Die [Abnahme](webui/agy-abnahme.md)
+trennt diesen getesteten Vertrag von einem echten Schlüssel- oder Kontostart.
+
+Mit `SESSION_MODE=resume` gehört eine agy-Session zu Gespräch, Agent und
+Modell sowie zu einer zusätzlichen Hash-Bindung (einer kryptografischen
+Prüfsumme). `agySessionBinding` berücksichtigt die Anmeldeart, die
+normalisierte Solladresse `AGY_ACCOUNT_EMAIL`, die Benutzerkennung (`uid`)
+des Betriebssystems, `HOME`, den Schlüssel selbst und den Arbeitsordner.
+Ein neuer `GEMINI_API_KEY` im Schlüsselmodus, ein anderes `HOME` oder ein
+anderer Arbeitsordner verwerfen deshalb die bisherige Session-Zuordnung.
+Die Kennung enthält weder Schlüssel noch Adresse im Klartext. Ein laufender
+Aufruf behält seine beim Start erfasste Zuordnung samt Abrechnung.
+
+Fortgesetzt wird nur mit einer konkreten Kennung über `--conversation`, nie
+mit `--continue`. `/new`, ein Motor- oder Modellwechsel beginnen neu. Auch
+Rückfragen, Session-Rückblick und `/routine` müssen dieselbe Bindung tragen.
+Ein Wechsel gibt keine alte agy-Session an einen anderen Zugang weiter.
+Der Gesprächsverlauf bleibt für die begrenzte Übergabe an einen anderen
+Motor erhalten. Ein ausdrücklich gemeldeter Verlust einer Session darf
+nur vor Werkzeugwirkungen einen Neuversuch ohne Session auslösen; nach
+Werkzeugwirkungen erhält eine Ersatzstufe den Stand mit der Bitte, ihn vor
+einer Wiederholung zu prüfen. Das verhindert doppelte Wirkungen nicht sicher.
+
+`/stop` und der Stopp-Knopf beenden den ganzen Prozessbaum samt gestarteten
+Werkzeugen. Dasselbe gilt bei Zeitlimit und Kostenabbruch nach dem Start;
+sie lösen keinen Ersatzlauf aus. Eine abgebrochene Antwort schreibt keinen
+erfolgreichen Session-Fortschritt fort. Die Reservierung eines begonnenen
+Schlüssellaufs bleibt bei unvollständigen Kostendaten bestehen. Der
+Werkzeugverlauf kann bereits ausgeführte Wirkungen nennen; Stop macht sie
+nicht rückgängig. Eine leere Antwort trotz erfolgreichem Prozessende zählt
+als Fehler, nicht als Beleg für einen behobenen agy-Fehler.
+
 ## F-1: Session-Manager
 
 Session-Schlüssel (`sessionKeyFor()` in `src/lib/supabase.ts`):
@@ -111,6 +157,8 @@ Eine neue Session beginnt, wenn
 
 - noch keine Session-ID gespeichert ist,
 - die letzte Aktivität länger als `SESSION_IDLE_HOURS` (Standard 18) zurückliegt (F-4),
+- die letzte gemessene Claude-Hauptanfrage über `SESSION_MAX_CONTEXT_TOKENS`
+  liegt (Standard 200000, `0` aus; Zeitlimit-Ausnahme unten),
 - der Nutzer `/new` schickt,
 - das eingestellte Modell nicht mehr dem Modell der Session entspricht,
 - das Gespräch mit einem anderen Motor weiterläuft als die Session. Eine
@@ -118,7 +166,8 @@ Eine neue Session beginnt, wenn
   übergeben; der nächste Turn baut den vollen Prompt, das Gedächtnis bleibt.
 
 Bei einem Motor- oder Modellwechsel im Chat kommt seit M14-08 (Entscheidung
-0027) ein Übergabe-Verlauf dazu, auch nach `/motor` und „Auf Standard“ in den
+0027) ein Übergabe-Verlauf dazu, seit GR1-03 auch bei der Kontextgrenze.
+Das gilt ebenfalls nach `/motor` und „Auf Standard“ in den
 Einstellungen. Er beginnt bei der ersten Nutzernachricht der alten Session,
 einschließlich unmittelbar aufeinanderfolgender Nutzerbeiträge vor der ersten
 Antwort. Fünf Sekunden Toleranz gleichen kleine Unterschiede zwischen der
@@ -145,8 +194,9 @@ Weitere Wechsel ohne Nachricht dazwischen behalten den ursprünglichen Beginn.
 Die Notiz bleibt bis zum erfolgreichen Speichern der neuen Session, auch wenn
 zuvor ein Ersatzmodell antwortet oder der Nutzer abbricht. Nach der Ruhezeit
 verfällt sie. `/new`, der Session-Reset in der WebUI und das Löschen eines
-Topics oder Web-Gesprächs entfernen sie. Nach Ablauf einer alten Session und
-ohne Session-Modus gibt es keine Übergabe. Der Verlauf stammt aus tybos
+Topics oder Web-Gesprächs entfernen sie. Nach Ablauf der Leerlaufzeit und
+ohne Session-Modus gibt es keine Übergabe. Bei der Kontextgrenze entsteht
+sie dagegen mit dem Grund `context`. Der Verlauf stammt aus tybos
 Nachrichtenspeicher; für die Übergabe wird kein Motor zusätzlich aufgerufen.
 
 Destillat (F-4), `/routine` und Knopf-Antworten setzen eine Session immer
@@ -168,6 +218,72 @@ Angabe gelten als Claude mit dem jetzigen Modell des Agenten). Fehlt die ID,
 nimmt sie die Topic-Session desselben Motors und Modells. Als Turn der
 Topic-Session zählt die Antwort nur, wenn genau diese Session fortgesetzt
 wurde.
+
+### Kontextgrenze und Übergabe (GR1-03)
+
+`SESSION_MAX_CONTEXT_TOKENS` ist standardmäßig `200000`, auch ohne Eintrag.
+Erlaubt sind ganze Zahlen ab 0 ohne Tausendertrennzeichen. `0` schaltet nur
+die Kontextgrenze ab. Ein leerer Wert verwendet die Vorgabe; ungültige Werte
+wie negative Zahlen, Komma oder Text verwenden ebenfalls 200000 und erzeugen
+einmal je Prozess eine Warnung ohne den eingegebenen Wert. Die Auswertung
+liest die Prozessumgebung bei jedem Zugriff neu. Eine Änderung der `.env`
+wirkt wie die übrigen Umgebungsvariablen erst nach einem regulären Neustart;
+der Sessionwechsel selbst startet den Bot nicht neu.
+
+Claude liefert die Messung im letzten `assistant`-Ereignis der obersten
+Ebene: `message.usage.input_tokens + cache_read_input_tokens +
+cache_creation_input_tokens`. Ereignisse von Subagenten mit
+`parent_tool_use_id` zählen nicht. `result.usage` summiert dagegen mehrere
+Anfragen und ist keine Kontextgröße. Streaming und JSON-Ereignislisten mit
+Einzelwerten werden gleich ausgewertet; im Stream bleibt die letzte Messung
+auch ohne `result` nach einem Zeitlimit verfügbar. Codex, OpenCode, API und
+agy liefern hier bisher nur Turnverbrauch und lösen keinen Kontextwechsel aus.
+
+`lastRequestContextTokens` in `data/sessions.json` gehört zur Session-ID.
+Eine neue ID beginnt ohne den alten Wert. Bei gleicher Session ohne neue
+Einzelmessung, etwa nach einer Knopf-Antwort, `/routine` oder einem älteren
+JSON-Ergebnis, bleibt der letzte Stand erhalten. Gespeichert werden nur
+endliche Zahlen ab 0. Sinkt der gemessene Kontext durch die Verdichtung der
+CLI wieder unter die Grenze, wird die Session weitergeführt. Genau auf der
+Schwelle wird ebenfalls fortgesetzt.
+
+Geprüft wird vor dem nächsten Turn. Ein laufender Auftrag wird nicht mitten
+in seiner Werkzeugschleife getrennt. `/goal`-Schritte und `[INVOKE:]` sind
+jeweils eigene Turns; zwischen zwei solchen Schritten kann gewechselt werden.
+Nach einem Zeitlimit erhält die gespeicherte Session einen Aufschub für einen
+Fortsetzungsversuch, damit „weiter“ zunächst ihren Werkzeugstand behält.
+Der Aufschub übersteht einen Prozessneustart und wird beim Vorbereiten des
+nächsten Turns verbraucht, auch wenn dieser abgebrochen wird oder scheitert.
+Ein erneutes Zeitlimit gewährt wieder einen Versuch. Leerlauf, `/new` sowie
+Motor- und Modellwechsel gelten trotzdem wie bisher.
+
+Beim Entnehmen der zu großen Session erscheint genau einmal im Kanal:
+„Neue Session, die Übergabe aus der alten ist dabei.“ Die Übergabenotiz bleibt
+bis zum Speichern der neuen Session; nach Stopp, Ersatzantwort oder einem
+Neuversuch erzeugt dieselbe Notiz keinen weiteren Schwellenhinweis.
+Offene Knopffragen behalten ihre ursprüngliche Session. Ihre Antwort setzt
+diese fort, überschreibt aber nicht den neuen Gesprächszeiger. Laufende Jobs
+bleiben am Gespräch und behalten ihre eigenen Sessions.
+
+Die Übergabe ist der begrenzte Nachrichtenauszug aus F-1, kein Destillat und
+kein Werkzeugzustand. Ist der Verlauf nicht verfügbar, kann auch der neue
+Prompt ihn nicht enthalten. Das Destillat läuft daneben nach den bisherigen
+Regeln (F-4), ohne den neuen Turn aufzuhalten. Häufigere Wechsel können mehr
+Rückblicke mit Knöpfen erzeugen. Das Aux-Modell muss die große alte Session
+lesen; scheitert das, bleibt die Verlaufsübergabe davon unabhängig.
+
+Für die Abnahme nach einer Woche (GR1-02) schreibt der Chat-Kern je gemessenem
+Motorlauf `[session-context]` mit reinen Zahlen: `at` als Unix-Millisekunden,
+`first` und `last` als Kontext der ersten und letzten Anfrage, `resumed`
+als 0 oder 1, `attempt` ab 1 innerhalb des Turns und `max` als aktuelle
+Schwelle. Fehlende Messungen werden nicht als 0 erfunden. Für die erste
+Anfrage je Turn zählen Zeilen mit `attempt=1` und vorhandenem `first`;
+Neuversuche zählen separat. Jeder Kontextwechsel schreibt zusätzlich
+`[session-context-switch]` mit `at`, `last` und `max`. Es werden weder Inhalte
+noch Gesprächs- oder Sessionkennungen protokolliert. Das Ziel ist das
+90. Perzentil von `first` unter dem Anderthalbfachen der aktiven Schwelle,
+bei der Vorgabe unter 300000. Diese Betriebsabnahme lässt sich erst nach der
+Übernahme messen; ein Bau-Test belegt sie nicht.
 
 ## F-2: Topic-Isolation im Schema
 

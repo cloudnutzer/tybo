@@ -1,7 +1,11 @@
 /**
  * Gedächtnis-Kontext für den Prompt (Issue #311): Fakten und Ziele aus
  * einem MemoryStore als Markdown-Abschnitt, dazu das Delta für fortgesetzte
- * Sessions.
+ * Sessions. Der Prompt-Dienst reicht Fakten und Ziele aus seinem je Store
+ * höchstens fünf Minuten gültigen Speicher herein (#935); direkte Leser
+ * bleiben frisch. Rangfolge und Auswahl werden bei jedem Prompt neu bestimmt.
+ * Ein übergebener Suchvektor wird mit Nachrichten und Wissen geteilt, nie
+ * zusammen mit den Fakten über mehrere Turns hinweg aufbewahrt.
  *
  * Ziele kommen immer vollständig hinein. Fakten belasten ein Budget
  * (MEMORY_CONTEXT_CHARS, Standard 6000 Zeichen, beim Aufruf gelesen); liegen
@@ -237,6 +241,8 @@ export interface MemoryContextDeps {
   /** Suchvektor zur Nachricht; null: keiner möglich */
   embed?: (text: string) => Promise<ConfiguredEmbedding | null>;
   budget?: number;
+  /** Nur der Prompt-Dienst reicht den Store-gebundenen Speicher herein. */
+  readEntries?: () => Promise<[MemoryItem[], MemoryItem[]]>;
 }
 
 /**
@@ -269,7 +275,7 @@ export async function memoryContext(store: MemoryStore, userMessage?: string, de
 
 /** Wie memoryContext, nennt dazu die gezeigten Fakten */
 export async function memorySelection(store: MemoryStore, userMessage?: string, deps: MemoryContextDeps = {}): Promise<MemorySelection> {
-  const [facts, goals] = await Promise.all([store.facts(), store.activeGoals()]);
+  const [facts, goals] = await (deps.readEntries?.() ?? Promise.all([store.facts(), store.activeGoals()]));
   const budget = deps.budget ?? factCharBudget();
   const embed = deps.embed ?? (text => embedWithConfig(text));
   const ranked = userMessage && exceedsBudget(facts, budget) ? await orderByRelevance(store, facts, userMessage, embed) : facts;

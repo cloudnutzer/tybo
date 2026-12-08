@@ -27,7 +27,8 @@ const PUSH_OFF_PENDING_KEY = "tybo-push-off-pending";
 const PUSH_NAME_MAX = 40;
 
 const PUSH_TEXT = {
-  intro: "Meldet sich, wenn die App geschlossen ist. Gilt nur für dieses Gerät.",
+  intro: "Meldet sich, wenn die App geschlossen ist. Die Einstellungen gelten je Gerät.",
+  iosShell: "Mitteilungen laufen in der iPhone-App über Apple, sobald die App gekoppelt ist. Bis dahin erhältst du sie über Telegram.",
   insecure: "Benachrichtigungen gehen nur über https://… (Zugang von unterwegs) oder auf diesem Rechner über localhost. Über die Adresse im Heimnetz (http://…) lässt der Browser sie nicht zu.",
   get ios() { return "Auf dem iPhone und iPad erst " + window.TYBO_BRAND.name + " zum Home-Bildschirm hinzufügen (Teilen → Zum Home-Bildschirm), dann dort öffnen und hier einschalten. Ab iOS 16.4."; },
   unsupported: "Dieser Browser kann keine Benachrichtigungen empfangen.",
@@ -67,7 +68,8 @@ const PUSH_SETTINGS = [
 
 /** Was dieser Browser kann; wirft nie */
 function pushEnvironment(win) {
-  const env = { secure: false, supported: false, ios: false, standalone: false, permission: "default" };
+  const env = { shell: typeof isIosShell === "function" && isIosShell(win), secure: false, supported: false, ios: false, standalone: false, permission: "default" };
+  if (env.shell) return env;
   try {
     const nav = win.navigator || {};
     env.secure = !!win.isSecureContext;
@@ -83,11 +85,12 @@ function pushEnvironment(win) {
 }
 
 /**
- * Zustand des Abschnitts: server-off, insecure, ios-install, unsupported,
+ * Zustand des Abschnitts: ios-shell, server-off, insecure, ios-install, unsupported,
  * denied, on oder off. Reihenfolge wie im Browser: ohne sicheren Kontext gibt
  * es kein PushManager, auf dem iPhone erst nach dem Installieren.
  */
 function pushViewState(env, serverAvailable, subscribed) {
+  if (env.shell) return "ios-shell";
   if (!serverAvailable) return "server-off";
   if (!env.secure) return "insecure";
   if (env.ios && !env.standalone) return "ios-install";
@@ -146,6 +149,7 @@ function readPendingOff(storage) {
 
 /** Registrierung des Service Workers; null ohne (kein sicherer Kontext, keiner registriert) */
 async function pushRegistration(win) {
+  if (typeof isIosShell === "function" && isIosShell(win)) return null;
   try {
     const container = win.navigator && win.navigator.serviceWorker;
     if (!win.isSecureContext || !container) return null;
@@ -213,6 +217,7 @@ async function turnOffDevice(deps, id) {
  * "skipped" oder "failed". Wirft nie.
  */
 async function syncPushSubscription(deps) {
+  if (typeof isIosShell === "function" && isIosShell(deps.win)) return "skipped";
   const id = readDeviceId(deps.storage);
   if (!id) return "skipped";
   if (readPendingOff(deps.storage)) return (await turnOffDevice(deps, id)).done ? "off" : "failed";
@@ -230,6 +235,71 @@ async function syncPushSubscription(deps) {
   } catch {
     return "failed";
   }
+}
+
+/** Andere Geräte samt APNs-Schaltern und Rückfrage zum Entfernen. */
+function pushOtherDevicesNodes(h, state, { when, settingsNodes, removeOther, render }) {
+  const others = ((state.data && state.data.devices) || []).filter(d => d.id !== state.deviceId);
+  if (!others.length) return [h("p", { className: "actions-hint", text: PUSH_TEXT.noOthers })];
+  const list = h("ul", { className: "settings-devices" });
+  for (const d of others) {
+    const confirming = state.confirmRemove === d.id;
+    const row = h("li", { "data-device": d.id }, [
+      h("span", { className: "settings-device-name" }, [
+        h("span", { text: d.name }),
+        h("span", { className: "settings-device-meta", text: (d.kind === "apns" ? "iPhone-App · " : "") + when(d.lastOkAt) }),
+      ]),
+    ]);
+    if (confirming) {
+      const yes = h("button", { type: "button", className: "quiet-button settings-device-confirm", "data-focus-key": "push:remove-yes:" + d.id, disabled: !!state.busy, text: "Entfernen" });
+      yes.addEventListener("click", () => void removeOther(d.id));
+      const no = h("button", { type: "button", className: "quiet-button", "data-focus-key": "push:remove-no:" + d.id, disabled: !!state.busy, text: "Abbrechen" });
+      no.addEventListener("click", () => {
+        state.confirmRemove = null;
+        render();
+      });
+      row.appendChild(h("span", { className: "settings-device-actions" }, [h("span", { className: "actions-question", text: d.kind === "apns" ? "Mitteilungen entfernen?" : "Entfernen?" }), yes, no]));
+    } else {
+      const remove = h("button", { type: "button", className: "quiet-button", "data-focus-key": "push:remove:" + d.id, disabled: !!state.busy, text: "Entfernen" });
+      remove.addEventListener("click", () => {
+        state.confirmRemove = d.id;
+        render();
+        if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+          const target = document.querySelector('[data-focus-key="push:remove-no:' + d.id + '"]');
+          if (target && typeof target.focus === "function") target.focus();
+        }
+      });
+      row.appendChild(remove);
+    }
+    if (state.rowError && state.rowError.id === d.id) row.appendChild(h("p", { className: "actions-error", role: "alert", text: state.rowError.text }));
+    if (d.kind === "apns") row.appendChild(h("div", { className: "settings-device-options" }, [
+      h("p", { className: "actions-hint", text: "Entfernen beendet die Mitteilungen. Die App bleibt gekoppelt." }),
+      ...settingsNodes(h, d, !!state.busy),
+    ]));
+    list.appendChild(row);
+  }
+  return [list];
+}
+
+/** Die Hülle kennt kein eigenes Web-Push-Abo und ändert dessen Speicher nie. */
+function applyShellState(state, data) {
+  state.data = data;
+  state.deviceId = null;
+  state.pendingOff = false;
+  state.subscribed = false;
+  state.phase = "ready";
+}
+
+/** Hüllen-Hinweis auch während des Ladens und bei Ladefehlern anzeigen. */
+function pushLoadingNodes(deps, state, { shell, explainNodes, load }) {
+  const h = deps.h;
+  const shellNote = shell ? [deps.sectionNode("push-this", "Benachrichtigungen auf diesem Gerät", [], explainNodes(h, "ios-shell"))] : [];
+  if (state.phase === "failed") {
+    const retry = h("button", { type: "button", className: "quiet-button", text: "Erneut laden" });
+    retry.addEventListener("click", () => void load());
+    return [...shellNote, h("p", { className: "actions-error", role: "alert", text: state.error || PUSH_TEXT.loadFailed }), retry];
+  }
+  return [...shellNote, h("p", { className: "settings-empty", text: "Lädt …" })];
 }
 
 /**
@@ -287,6 +357,10 @@ function createPushSettings(deps) {
       render();
       return;
     }
+    if (typeof isIosShell === "function" && isIosShell(win)) {
+      applyShellState(state, res.data);
+      return render();
+    }
     const subscription = await currentSubscription(win);
     if (seq !== state.seq) return;
     state.data = res.data;
@@ -321,6 +395,7 @@ function createPushSettings(deps) {
   }
 
   async function enable() {
+    if (typeof isIosShell === "function" && isIosShell(win)) return;
     if (state.busy || !state.data || !state.data.publicKey) return;
     state.busy = "on";
     state.message = null;
@@ -479,18 +554,18 @@ function createPushSettings(deps) {
     }
   }
 
-  /** Einen Schalter dieses Geräts ändern; sofort gespeichert */
-  async function saveSetting(key, value) {
-    if (state.busy || !state.deviceId || !PUSH_SETTINGS.some(s => s.key === key)) return;
-    state.busy = "setting:" + key;
+  /** Einen Schalter des gewählten Geräts ändern; sofort gespeichert */
+  async function saveSetting(key, value, id = state.deviceId) {
+    if (state.busy || !id || !PUSH_SETTINGS.some(s => s.key === key)) return;
+    state.busy = "setting:" + id + ":" + key;
     state.settingError = null;
     render();
     try {
-      const res = await deps.api("PATCH", "/api/push/subscriptions/" + encodeURIComponent(state.deviceId), { settings: { [key]: value } });
+      const res = await deps.api("PATCH", "/api/push/subscriptions/" + encodeURIComponent(id), { settings: { [key]: value } });
       if (res.ok && res.data && res.data.device) upsertDevice(res.data.device);
-      else state.settingError = { key, text: errorOf(res, PUSH_TEXT.settingFailed) };
+      else state.settingError = { id, key, text: errorOf(res, PUSH_TEXT.settingFailed) };
     } catch {
-      state.settingError = { key, text: PUSH_TEXT.offline };
+      state.settingError = { id, key, text: PUSH_TEXT.offline };
     } finally {
       state.busy = null;
       render();
@@ -584,6 +659,7 @@ function createPushSettings(deps) {
 
   /** Erklärung statt totem Schalter */
   function explainNodes(h, view) {
+    if (view === "ios-shell") return [h("p", { className: "actions-hint", "data-push-state": view, text: PUSH_TEXT.iosShell })];
     if (view === "server-off") return [h("p", { className: "actions-hint", "data-push-state": view, text: String(state.data.reason || PUSH_TEXT.unsupported) })];
     if (view === "insecure") return [h("p", { className: "actions-hint", "data-push-state": view, text: PUSH_TEXT.insecure })];
     if (view === "ios-install") return [h("p", { className: "actions-hint", "data-push-state": view, text: PUSH_TEXT.ios })];
@@ -677,13 +753,14 @@ function createPushSettings(deps) {
   function settingsNodes(h, device, busy) {
     const settings = device.settings || {};
     const rows = PUSH_SETTINGS.map(s => {
-      const labelId = "push-setting-" + s.key;
-      const error = state.settingError && state.settingError.key === s.key ? state.settingError.text : null;
+      const suffix = device.kind === "apns" ? ":" + device.id : "";
+      const labelId = "push-setting-" + s.key + suffix;
+      const error = state.settingError && state.settingError.id === device.id && state.settingError.key === s.key ? state.settingError.text : null;
       return h("div", { className: "settings-field", "data-push-setting": s.key }, [
         h("p", { className: "settings-label", id: labelId, text: s.label }),
         h("div", { className: "settings-actions" }, [
-          segmentNode(h, labelId, "push-setting:" + s.key, settings[s.key] === true, busy, value => void saveSetting(s.key, value)),
-          state.busy === "setting:" + s.key ? h("p", { className: "settings-status", role: "status", text: "Einen Moment …" }) : null,
+          segmentNode(h, labelId, "push-setting:" + s.key + suffix, settings[s.key] === true, busy, value => void saveSetting(s.key, value, device.id)),
+          state.busy === "setting:" + device.id + ":" + s.key ? h("p", { className: "settings-status", role: "status", text: "Einen Moment …" }) : null,
         ]),
         h("p", { className: "actions-hint", text: s.hint }),
         error ? h("p", { className: "actions-error", role: "alert", text: error }) : null,
@@ -696,64 +773,20 @@ function createPushSettings(deps) {
     ];
   }
 
-  function othersNodes(h) {
-    const others = ((state.data && state.data.devices) || []).filter(d => d.id !== state.deviceId);
-    if (!others.length) return [h("p", { className: "actions-hint", text: PUSH_TEXT.noOthers })];
-    const list = h("ul", { className: "settings-devices" });
-    for (const d of others) {
-      const confirming = state.confirmRemove === d.id;
-      const row = h("li", { "data-device": d.id }, [
-        h("span", { className: "settings-device-name" }, [
-          h("span", { text: d.name }),
-          h("span", { className: "settings-device-meta", text: when(d.lastOkAt) }),
-        ]),
-      ]);
-      if (confirming) {
-        const yes = h("button", { type: "button", className: "quiet-button settings-device-confirm", "data-focus-key": "push:remove-yes:" + d.id, disabled: !!state.busy, text: "Entfernen" });
-        yes.addEventListener("click", () => void removeOther(d.id));
-        const no = h("button", { type: "button", className: "quiet-button", "data-focus-key": "push:remove-no:" + d.id, disabled: !!state.busy, text: "Abbrechen" });
-        no.addEventListener("click", () => {
-          state.confirmRemove = null;
-          render();
-        });
-        row.appendChild(h("span", { className: "settings-device-actions" }, [h("span", { className: "actions-question", text: "Entfernen?" }), yes, no]));
-      } else {
-        const remove = h("button", { type: "button", className: "quiet-button", "data-focus-key": "push:remove:" + d.id, disabled: !!state.busy, text: "Entfernen" });
-        remove.addEventListener("click", () => {
-          state.confirmRemove = d.id;
-          render();
-          if (typeof document !== "undefined" && typeof document.querySelector === "function") {
-            const target = document.querySelector('[data-focus-key="push:remove-no:' + d.id + '"]');
-            if (target && typeof target.focus === "function") target.focus();
-          }
-        });
-        row.appendChild(remove);
-      }
-      if (state.rowError && state.rowError.id === d.id) row.appendChild(h("p", { className: "actions-error", role: "alert", text: state.rowError.text }));
-      list.appendChild(row);
-    }
-    return [list];
-  }
-
   function nodes() {
     const h = deps.h;
-    if (!state.data) {
-      if (state.phase === "failed") {
-        const retry = h("button", { type: "button", className: "quiet-button", text: "Erneut laden" });
-        retry.addEventListener("click", () => void load());
-        return [h("p", { className: "actions-error", role: "alert", text: state.error || PUSH_TEXT.loadFailed }), retry];
-      }
-      return [h("p", { className: "settings-empty", text: "Lädt …" })];
-    }
     const env = pushEnvironment(win);
+    if (!state.data) return pushLoadingNodes(deps, state, { shell: env.shell, explainNodes, load });
     const view = pushViewState(env, !!state.data.available, state.subscribed && !!state.deviceId);
     const own = view === "on" || view === "off" ? thisDeviceNodes(h, view) : explainNodes(h, view);
     const out = [
       h("p", { className: "settings-intro", text: PUSH_TEXT.intro }),
       state.error ? h("p", { className: "actions-error", role: "alert", text: state.error }) : null,
-      deps.sectionNode("push-this", "Benachrichtigungen auf diesem Gerät", [], [...own, messageNode(h)]),
+      deps.sectionNode("push-this", "Benachrichtigungen auf diesem Gerät", [], [...own, env.shell ? null : messageNode(h)]),
     ];
-    if (state.data.available) out.push(deps.sectionNode("push-others", PUSH_TEXT.otherDevices, [], othersNodes(h)));
+    if (env.shell || state.data.available || state.data.devices?.length) out.push(deps.sectionNode(
+      "push-others", PUSH_TEXT.otherDevices, [], pushOtherDevicesNodes(h, state, { when, settingsNodes, removeOther, render }),
+    ));
     return out.filter(Boolean);
   }
 

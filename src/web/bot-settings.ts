@@ -14,7 +14,7 @@ import { listAgentNames } from "../agents/catalog";
 import { addAgentOverride, AgentOverridesChanged, clearAgentOverrides, getAgentOverrides, removeLastAgentOverride } from "../lib/agent-overrides";
 import { describeAux } from "../lib/aux-model";
 import { defaultEffort } from "../lib/claude";
-import { defaultEngineSetting, engineLabel } from "../lib/engine-choice";
+import { defaultEngineSetting, engineLabel, TOOL_STATUS_ENGINES } from "../lib/engine-choice";
 import { describeFallback } from "../lib/fallback/chain";
 import {
   CODEX_EFFORT_LEVELS,
@@ -25,12 +25,14 @@ import {
   getSettings,
   getSettingsPath,
   OPENCODE_PERMISSION_LEVELS,
-  SELECTABLE_ENGINES,
   settingsSchema,
   withSettingsLock,
   writeSettings,
   type Settings,
 } from "../lib/settings";
+import { resolveAgyAuth } from "../lib/engines/agy-auth";
+import { AGY_RELEASE, agyRightsProblem } from "../lib/engines/agy-release";
+import { agyModelCatalog, requireAgyModel, AgyModelError } from "../lib/engines/agy-models";
 import { getSpeech } from "../lib/speech";
 import { describeThreadsSettings } from "../lib/threads/config";
 import { proactiveConfig } from "../lib/proactive/config";
@@ -51,6 +53,7 @@ import {
 function issueMessage(issue: { code: string; message: string } & Record<string, unknown>): string {
   switch (issue.code) {
     case "invalid_enum_value":
+      // Die Freigabe einzelner Motoren wird unabhängig von der Kennung geprüft.
       return `erlaubt: ${(issue.options as unknown[]).map(String).join(", ")}`;
     case "custom":
     case "too_small":
@@ -138,6 +141,23 @@ async function readForWrite(): Promise<SettingsData> {
   return checked.value;
 }
 
+/** Nur Modell/Effort und die vorhandene Rechtebindung, ohne neue Browser-Rechte. */
+export function validateAgySettings(settings: SettingsData): string | undefined {
+  const agy = settings.engine?.agy;
+  const rights = agyRightsProblem(agy?.sandbox);
+  if (rights) return rights;
+  try { requireAgyModel({ model: agy?.model ?? "gemini-4-neon", effort: agy?.effort ?? "medium" }, agyModelCatalog()); }
+  catch (error) { return error instanceof AgyModelError ? error.message : "agy: Modellkatalog nicht prüfbar."; }
+}
+
+/** Lokaler Katalog, bei jedem Abruf an die aktuelle Anmeldung gebunden. */
+export function agyWebModels() {
+  const catalog = agyModelCatalog();
+  return { auth: catalog.auth, models: catalog.models.filter(model => {
+    try { requireAgyModel({ model: model.id }, catalog); return true; } catch { return false; }
+  }).map(model => ({ id: model.id, efforts: [...model.efforts] })) };
+}
+
 export const botSettings: SettingsPort = {
   // Getter: aktive Agenten aus dem Katalog bei jedem Zugriff (Issue #49)
   get agents() {
@@ -150,14 +170,16 @@ export const botSettings: SettingsPort = {
   write: value => writeSettings(value as Settings),
   lock: withSettingsLock,
   effective: effectiveSettings,
-  engineOptions: {
-    engines: SELECTABLE_ENGINES.map(id => ({ id, label: engineLabel(id) })),
+  validateAgy: validateAgySettings,
+  get engineOptions() { const auth = resolveAgyAuth().mode; return {
+    agy: { auth, released: !!auth && AGY_RELEASE[auth] },
+    engines: TOOL_STATUS_ENGINES.map(id => ({ id, label: engineLabel(id) })),
     codexEffortLevels: CODEX_EFFORT_LEVELS,
     codexSandboxLevels: CODEX_SANDBOX_LEVELS,
     codexDefaultSandbox: DEFAULT_CODEX_SANDBOX,
     opencodePermissionLevels: OPENCODE_PERMISSION_LEVELS,
     opencodeDefaultPermission: DEFAULT_OPENCODE_PERMISSION,
-  },
+  }; },
   // Verfügbarkeit bei jeder Anfrage frisch (Dateien, PATH, Schlüssel; kein Modellstart)
   speechOptions: () => getSpeech().options(),
 };

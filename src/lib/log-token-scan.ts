@@ -1,5 +1,7 @@
 /**
- * Nachtcheck (Issue #526): sucht in logs/ nach Telegram-Bot-Tokens.
+ * Nachtcheck (Issue #526): sucht in logs/ nach Telegram-Bot-Tokens, seit
+ * Issue #948 nach allen Geheimnissen, die auch die Log-Maske kennt
+ * (logSecretsFromEnv, TOKEN_PATTERN).
  *
  * Geprüft wird jede Datei unter logs/, in Unterordnern jeder Tiefe, auch
  * die .gz-Archive der Logrotation. Erkannt wird das Muster eines Bot-Tokens
@@ -188,21 +190,25 @@ export async function scanLogsForTokens(logsDir: string, tokens: readonly string
 }
 
 export interface TokenScanCheck {
-  status: "ok" | "warn" | "na";
+  status: "ok" | "warn" | "fail" | "na";
   detail: string;
   hint?: string;
 }
 
-/** Ergebnis für den Nachtcheck: nur Fundort und Anzahl */
+/**
+ * Ergebnis für den Nachtcheck: nur Fundort und Anzahl. Ein Fund ist seit
+ * Issue #948 ein Problem (❌, oben im Bericht), keine Warnung: Er steht
+ * jede Nacht im Bericht an den Nutzer, bis keine Fundstelle mehr da ist.
+ */
 export function evaluateTokenScan(scan: TokenScanResult): TokenScanCheck {
   if (scan.missing) return { status: "na", detail: "kein Ordner logs/" };
   const skipped = scan.skipped.length ? `; nicht geprüft: ${scan.skipped.map(s => `${s.file} (${s.reason})`).join(", ")}` : "";
   if (scan.hits.length) {
     const total = scan.hits.reduce((sum, h) => sum + h.count, 0);
     return {
-      status: "warn",
+      status: "fail",
       detail: `${total} Fundstelle(n) in ${scan.hits.map(h => `${h.file} (${h.count}x)`).join(", ")}${skipped}`,
-      hint: "Token in den genannten Dateien maskieren oder die Dateien löschen; im Zweifel das Token bei @BotFather erneuern",
+      hint: "Fundstellen in den genannten Dateien entfernen und das Geheimnis erneuern (Telegram-Token bei @BotFather, Schlüssel beim Anbieter); die Meldung kommt jede Nacht, bis keine Fundstelle mehr da ist",
     };
   }
   if (scan.skipped.length) return { status: "warn", detail: `keine Fundstelle in ${scan.scanned} Datei(en)${skipped}` };

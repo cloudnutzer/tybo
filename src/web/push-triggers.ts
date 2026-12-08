@@ -39,6 +39,7 @@ import { stripControlTags } from "./markdown";
 import type { PushMessage, PushUrgency } from "./push";
 import type { DeliveryResult, SendPushOptions } from "./push-api";
 import type { PushDevice, PushDeviceSettings } from "./push-store";
+import type { ApnsDevice } from "./apns-store";
 
 export type PushCategory = "reply" | "choice" | "notice";
 /** Woher die Nachricht kam, auf die ein Turn antwortet */
@@ -124,6 +125,7 @@ export interface ChoiceEvent {
   conversationId: string;
   choiceId: string;
   kind?: ChoiceKindName;
+  options?: { key: string; label: string }[];
 }
 
 export interface NoticeEvent {
@@ -137,15 +139,20 @@ export interface NoticeEvent {
 
 /** Was im Service Worker zu einer Benachrichtigung bekannt ist (Issue #226) */
 export interface TriggerMessage extends PushMessage {
+  body: string;
+  tag: string;
+  url: string;
   category: PushCategory;
   conversationId: string;
   choiceId?: string;
+  buttons?: { key: string; label: string }[];
+  requiresUnlock?: boolean;
 }
 
 export interface PushNotifierDeps {
-  devices(): PushDevice[];
+  devices(): NotificationDevice[];
   /** Versand samt Log-Zeile (Kategorie in label, Gerät, Ergebnis) */
-  send(device: PushDevice, message: TriggerMessage, options: SendPushOptions): Promise<DeliveryResult>;
+  send(device: NotificationDevice, message: TriggerMessage, options: SendPushOptions): Promise<DeliveryResult>;
   /** Ist das Gespräch gerade auf einem Tab sichtbar offen? */
   isVisible(conversationId: string): boolean;
   /** Titel des Gesprächs für die Benachrichtigung */
@@ -153,6 +160,7 @@ export interface PushNotifierDeps {
   now?: () => number;
   log?: (message: string) => void;
 }
+export type NotificationDevice = PushDevice | ApnsDevice;
 
 export interface PushNotifier {
   reply(event: ReplyEvent): Promise<void>;
@@ -213,7 +221,7 @@ export function createPushNotifier(deps: PushNotifierDeps): PushNotifier {
   async function deliver(
     category: PushCategory,
     conversationId: string,
-    build: (settings: PushDeviceSettings) => TriggerMessage,
+    build: (settings: PushDeviceSettings, kind: NotificationDevice["kind"]) => TriggerMessage,
     options: { urgency?: PushUrgency; throttle?: boolean } = {}
   ): Promise<void> {
     if (deps.isVisible(conversationId)) return;
@@ -221,11 +229,11 @@ export function createPushNotifier(deps: PushNotifierDeps): PushNotifier {
     const t = now();
     const targets = devices.filter(d => {
       if (!options.throttle) return true;
-      const last = lastReply.get(`${d.id} ${conversationId}`);
+      const last = lastReply.get(`${d.kind}:${d.id} ${conversationId}`);
       return last === undefined || t - last >= REPLY_THROTTLE_MS;
     });
     if (options.throttle) {
-      for (const d of targets) lastReply.set(`${d.id} ${conversationId}`, t);
+      for (const d of targets) lastReply.set(`${d.kind}:${d.id} ${conversationId}`, t);
       if (lastReply.size > 1000) {
         for (const [key, at] of lastReply) if (t - at >= REPLY_THROTTLE_MS) lastReply.delete(key);
       }
@@ -234,10 +242,11 @@ export function createPushNotifier(deps: PushNotifierDeps): PushNotifier {
       targets.map(async device => {
         const label = PUSH_TRIGGER_TEXT.categories[category];
         try {
-          await deps.send(device, build(device.settings), { urgency: options.urgency ?? "normal", label });
+          await deps.send(device, build(device.settings, device.kind), { urgency: options.urgency ?? "normal", label });
         } catch (e) {
           // Der Versand selbst ist abgebrochen, er hat also nichts geloggt
-          log(`Push (${label}) an „${device.name}": Fehler (${e instanceof Error ? e.name : typeof e})`);
+          if (device.kind === "apns") log(`APNs (${label}): Versand fehlgeschlagen`);
+          else log(`Push (${label}) an „${device.name}": Fehler (${e instanceof Error ? e.name : typeof e})`);
         }
       })
     );
@@ -280,10 +289,15 @@ export function createPushNotifier(deps: PushNotifierDeps): PushNotifier {
         await deliver(
           "choice",
           event.conversationId,
-          () => ({
+          (settings, deviceKind) => ({
             category: "choice",
             conversationId: event.conversationId,
             choiceId: event.choiceId,
+            ...(deviceKind === "apns" ? {
+              requiresUnlock: true,
+              ...(settings.preview && event.options?.length && event.options.length <= 4
+                ? { buttons: event.options.map(option => ({ key: option.key, label: plainPreview(option.label, 60) })) } : {}),
+            } : {}),
             title: PUSH_TRIGGER_TEXT.choiceTitle,
             body: kind ? `${kind} · ${title}` : title,
             tag: CONVERSATION_TAG_PREFIX + event.conversationId,

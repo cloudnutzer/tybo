@@ -32,6 +32,9 @@
  * bericht.md ab, der Wächter kopiert ihn nach dem Ende in den Job-Ordner.
  */
 
+import { waitForJobSlot, queuePosition, type GrantedJobSlot } from "./queue";
+import type { HeavySlot, SlotProcesses } from "../heavy-slot";
+export { STARTING_GRACE_MS } from "./queue-settings";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, stat, writeFile } from "node:fs/promises";
@@ -48,6 +51,7 @@ import { deliverNotice, logSafe, settleAndDeliver, type NoticeDeps } from "./not
 import { descendantsOf, ownProcessRef, processGone, terminateGroup, type ProcInfo, type ProcessOps } from "./process";
 import { PRINT_MODE_DISALLOWED_TOOLS } from "../subprocess-env";
 import { jobSessionPresent } from "./session";
+import { combinedJobOrigin, createJobOrigin } from "./origin";
 import { MAX_JOB_QUESTIONS, questionInstruction, readJobQuestion } from "./question-file";
 import { claimQuestion } from "./question-state";
 import {
@@ -78,8 +82,6 @@ export { EFFORT_LEVELS as EFFORTS } from "../settings";
 export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:\-\[\]]{0,79}$/;
 /** Bis dahin muss der Wächter den Job als laufend eingetragen haben */
 export const START_CONFIRM_MS = 15_000;
-/** Ein Job ohne Wächter-Eintrag gilt erst danach als verwaist (Starter könnte noch dabei sein) */
-export const STARTING_GRACE_MS = 60_000;
 
 /** Bericht eines Jobs mit eigenem Arbeitsordner, dort abgelegt */
 export const WORKDIR_REPORT = "bericht.md";
@@ -151,7 +153,7 @@ export interface ClaudeCommandOptions {
 export const TOOL_RULE_PATTERN = /^[A-Za-z][A-Za-z0-9_]*(\([^\s,()]{1,200}\))?$/;
 
 export function claudeCommand(o: ClaudeCommandOptions): string[] {
-  const args = ["-p", "--output-format", "text", "--model", o.model];
+  const args = ["-p", "--output-format", "stream-json", "--verbose", "--model", o.model];
   if (o.resume && !o.sessionId) throw new Error("Fortsetzen ohne gespeicherte Claude-Session ist nicht möglich.");
   if (o.sessionId) args.push(o.resume ? "--resume" : "--session-id", o.sessionId);
   if (o.effort) args.push("--effort", o.effort);
@@ -186,7 +188,7 @@ export interface CodexCommandOptions {
 
 /** Codex ohne Rückfragen, Auftrag über stdin; eingeschränkt nur Dateien schreiben. */
 export function codexCommand(o: CodexCommandOptions): string[] {
-  const args = ["exec", "-C", o.root, ...CODEX_PROJECT_DOC_ARGS];
+  const args = ["exec", "-C", o.root, "--json", ...CODEX_PROJECT_DOC_ARGS];
   if (o.model) args.push("-m", o.model);
   if (o.effort) args.push("-c", `model_reasoning_effort=${o.effort}`);
   args.push(...codexSandboxArgs(o.fullAccess ? "full" : "workspace-write", false));
@@ -213,10 +215,15 @@ export interface ClaudeSpawnSpec {
   env: Record<string, string>;
   /** Geht über stdin, danach wird stdin geschlossen */
   prompt: string;
-  /** stdout und stderr hängen hier an */
+  /** Lesbarer Motor-Text und stderr hängen hier maskiert an. */
   logPath: string;
+  /** Ereignisformat von stdout; ohne Angabe wird Text erwartet. */
+  outputFormat?: JobEngine;
   /** Zusätzliche Werte nur im Speicher, niemals in Status oder Startdateien. */
   secrets?: readonly string[];
+  /** Rohdaten nur im Speicher zur Herkunftsprüfung, vor der Log-Maskierung. */
+  onStdout?(text: string): void;
+  onStdoutEnd?(ok: boolean): void;
 }
 
 export interface SpawnedClaude {
@@ -228,7 +235,7 @@ export interface SpawnedClaude {
   release(): void;
   /** Startsperre schließen, ohne den Motor zu starten; der Startprozess endet */
   cancel(): void;
-  /** Alles aus stdout/stderr ist (maskiert) im Log; fehlt bei Attrappen, die direkt schreiben */
+  /** Lesbarer Motor-Text und stderr sind maskiert im Log; fehlt bei direkt schreibenden Attrappen. */
   drained?: Promise<void>;
 }
 
@@ -255,6 +262,11 @@ export interface JobDeps extends NoticeDeps {
   platform: NodeJS.Platform;
   newId(): string;
   startConfirmMs?: number;
+  /** Bei Prozessstart aufgelöst, gilt auch für Fortsetzungen und Entwürfe. */
+  jobsMax?: number;
+  queuePollMs?: number;
+  simulatorLockFile?: string | null;
+  simulatorProcesses?: SlotProcesses;
   /** Nur für Tests: Zeitüberschreitung in ms statt maxHours */
   timeoutMsFor?(status: JobStatus, remainingMs: number): number;
   /** Nur für Tests: Takt der Prozess-Momentaufnahmen statt TRACK_INTERVAL_MS */
@@ -272,6 +284,8 @@ export interface StartInput {
   fullAccess: boolean;
   /** Auch starten, wenn ein Job mit gleichem Titel oder Auftrag läuft */
   allowDuplicate?: boolean;
+  immediate?: boolean;
+  slot?: "simulator";
   returnToChat?: boolean;
   jobChain?: number;
   /** Wie ClaudeCommandOptions.allowedTools; nur aus dem Programm, nicht über die Befehlszeile */
@@ -286,7 +300,7 @@ export interface StartInput {
 }
 
 export type StartResult =
-  | { ok: true; id: string; status: JobStatus; confirmed: boolean }
+  | { ok: true; id: string; status: JobStatus; confirmed: boolean; queuePosition?: number }
   | { ok: false; id?: string; error: string; duplicateOf?: string };
 
 const normTitle = (title: string) => title.replace(/\s+/g, " ").trim().toLowerCase();
@@ -390,7 +404,10 @@ export async function startJob(input: StartInput, deps: JobDeps): Promise<StartR
     createdAt,
     run: 1,
     runCreatedAt: createdAt,
-    phase: "starting",
+    phase: "queued",
+    activeMs: 0,
+    ...(input.immediate ? { immediate: true } : {}),
+    ...(input.slot ? { slot: input.slot } : {}),
     maxHours: input.maxHours,
     engine: input.engine ?? "claude",
     ...(input.engine === "codex"
@@ -454,7 +471,7 @@ export async function launchWatcher(status: JobStatus, deps: JobDeps): Promise<S
   // Der Wächter trägt sich selbst ein; hier nur, falls er es noch nicht getan hat
   if (watcher) {
     const ref = watcher;
-    await updateStatus(deps.root, id, s => (s.phase === "starting" && (s.run ?? 1) === run && !s.watcher ? { ...s, watcher: ref } : null));
+    await updateStatus(deps.root, id, s => ((s.phase === "starting" || s.phase === "queued") && (s.run ?? 1) === run && !s.watcher ? { ...s, watcher: ref } : null));
   }
 
   const until = Date.now() + (deps.startConfirmMs ?? START_CONFIRM_MS);
@@ -474,7 +491,10 @@ export async function launchWatcher(status: JobStatus, deps: JobDeps): Promise<S
       if (await finish(id, "start_failed", { detail, expectedRun: run }, deps)) return { ok: false, id, error: detail };
       continue;
     }
-    if (Date.now() >= until) return { ok: true, id, status: current, confirmed: false };
+    if ((current.phase === "queued" && current.queueReason) || Date.now() >= until) {
+      return { ok: true, id, status: current, confirmed: false,
+        ...(current.phase === "queued" ? { queuePosition: queuePosition(current, await readAllStatuses(deps.root)) } : {}) };
+    }
     await deps.sleep(100);
   }
 }
@@ -523,11 +543,11 @@ export async function runWatcher(id: string, deps: JobDeps, expectedRun?: number
     // Ohne eigene Startzeit hielte das Aufräumen beim Bot-Start den Wächter für tot
     const current = await readStatus(deps.root, id);
     if (!current) return 1;
-    if (current.phase === "starting") await finish(id, "start_failed", { detail: "Der Wächter konnte seine Prozessidentität nicht ermitteln.", expectedRun: expectedRun ?? current.run ?? 1 }, deps);
+    if (current.phase === "starting" || current.phase === "queued") await finish(id, "start_failed", { detail: "Der Wächter konnte seine Prozessidentität nicht ermitteln.", expectedRun: expectedRun ?? current.run ?? 1 }, deps);
     return 0;
   }
   const entered = await updateStatus(deps.root, id, async s => {
-    if (s.phase !== "starting" || (expectedRun !== undefined && (s.run ?? 1) !== expectedRun) || (s.watcher && s.watcher.pid !== me.pid)) return null;
+    if ((s.phase !== "starting" && s.phase !== "queued") || (expectedRun !== undefined && (s.run ?? 1) !== expectedRun) || (s.watcher && s.watcher.pid !== me.pid)) return null;
     // Auch nach einem Abbruch darf eine alte Datei keine neue Frage auslösen.
     await rename(jobFile(deps.root, id, "question"), join(jobDir(deps.root, id), `frage-vor-lauf-${s.run ?? 1}.json`))
       .catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") throw e; });
@@ -542,8 +562,22 @@ export async function runWatcher(id: string, deps: JobDeps, expectedRun?: number
     logSafe(deps, `[job] ${id}: Job ist ${entered.status.phase}, Wächter endet`);
     return 0;
   }
-  const status = entered.status;
-  const run = status.run ?? 1;
+  const run = entered.status.run ?? 1;
+  let granted: GrantedJobSlot | null;
+  try { granted = await waitForJobSlot(entered.status, deps); }
+  catch {
+    await finish(id, "start_failed", { detail: "Der Job-Platz konnte nicht sicher vergeben werden.", expectedRun: run }, deps);
+    return 0;
+  }
+  if (!granted) return 0;
+  try { return await runAdmittedWatcher(granted.status, deps, granted.simulator); }
+  finally { await granted.simulator?.release(); }
+}
+
+/** Erst nach der atomaren Zuteilung dürfen Motor und Arbeitszeit beginnen. */
+async function runAdmittedWatcher(status: JobStatus, deps: JobDeps, simulator?: HeavySlot): Promise<number> {
+  const id = status.id, run = status.run ?? 1;
+  const me = ownProcessRef(deps.proc);
   const baseDeps = deps;
   deps = { ...deps, secrets: () => mergeSecretValues(baseDeps.secrets(), status.sessionId ? [status.sessionId] : []) };
   const finishRun = (outcome: JobOutcome, extra: ClaimExtra) => finish(id, outcome, { ...extra, expectedRun: run }, deps);
@@ -562,6 +596,7 @@ export async function runWatcher(id: string, deps: JobDeps, expectedRun?: number
 
   const codex = status.engine === "codex";
   const motor = codex ? "Codex" : "Claude";
+  const origin = createJobOrigin(status.engine ?? "claude", deps.root, status.workDir ?? deps.root, status.sessionId);
   let child: SpawnedClaude;
   try {
     if (codex) await deps.checkCodex();
@@ -621,6 +656,9 @@ export async function runWatcher(id: string, deps: JobDeps, expectedRun?: number
       env,
       prompt: run > 1 ? resumePrompt(deps.root, status) : jobPrompt(deps.root, id, brief, status.workDir, claudeNotes, status),
       logPath: jobFile(deps.root, id, "log"),
+      outputFormat: codex ? "codex" : "claude",
+      onStdout: origin.push,
+      onStdoutEnd: origin.end,
       ...((mcpSecrets.length || status.sessionId) ? { secrets: mergeSecretValues(mcpSecrets, status.sessionId ? [status.sessionId] : []) } : {}),
     });
   } catch (e) {
@@ -636,9 +674,22 @@ export async function runWatcher(id: string, deps: JobDeps, expectedRun?: number
     return 0;
   }
   const claude: ProcRef = { pid: child.pid, identity };
+  try {
+    if (simulator) {
+      const slotIdentity = deps.simulatorProcesses ? deps.simulatorProcesses.identity?.(child.pid) : identity;
+      if (!slotIdentity) throw new Error("Motoridentität des Simulator-Platzes fehlt.");
+      await simulator.attach({ pid: child.pid, identity: slotIdentity });
+    }
+  }
+  catch {
+    child.cancel();
+    await child.exited;
+    await finishRun("start_failed", { detail: "Simulator-Platz nicht gesichert; Motor nicht gestartet." });
+    return 0;
+  }
 
   const running = await updateStatus(deps.root, id, s =>
-    s.phase === "starting" && (s.run ?? 1) === run ? { ...s, phase: "running", startedAt: deps.now().toISOString(), claude } : null,
+    s.phase === "starting" && (s.run ?? 1) === run ? { ...s, phase: "running", startedAt: deps.now().toISOString(), claude, foreignContent: true } : null,
   );
   if (!running.changed) {
     // In der Zwischenzeit gestoppt: den Motor gar nicht erst starten, gemeldet hat der Stopp
@@ -680,6 +731,12 @@ export async function runWatcher(id: string, deps: JobDeps, expectedRun?: number
   const terminated = await terminateGroup(claude, deps.proc, { graceMs: 2_000 }).catch(() => "unverified" as const);
   // Rest der Ausgabe ins Log, damit der Log-Auszug vollständig ist
   if (child.drained) await Promise.race([child.drained, deps.sleep(DRAIN_WAIT_MS)]);
+
+  // Vor Abschluss, Rückfrage und Zustellung sichern. Bis zum vollständigen
+  // Nachweis bleibt ein laufender oder abgestürzter Job vorsichtshalber fremd.
+  await updateStatus(deps.root, id, s => (s.run ?? 1) === run ? { ...s,
+    foreignContent: combinedJobOrigin(status.foreignContent, run, exit.code !== 0 || origin.foreignContent()),
+  } : null);
 
   if (status.workDir !== undefined) await copyWorkReport(status.workDir, deps.root, id);
   const question = await readJobQuestion(deps.root, status, deps.secrets());

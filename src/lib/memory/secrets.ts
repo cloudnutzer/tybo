@@ -111,6 +111,9 @@ interface ValueContext extends MatchGroups {
 const WORD_PART = "[A-Za-z0-9_-]";
 const TOKEN_START = `(?<!${WORD_PART})`;
 const TOKEN_END = `(?!${WORD_PART})`;
+// Base64url-Unterstriche können wie Hervorhebungen aussehen. Geräte zusätzlich
+// vor stripDecoration erkennen, damit dabei kein Zeichen der festen Länge fehlt.
+const DEVICE_TOKEN_PATTERN = new RegExp(`${TOKEN_START}_*tybo_dev_[A-Za-z0-9_-]{43,}${TOKEN_END}`, "g");
 
 /** Anfänge von Schlüsseln bekannter Anbieter, jeweils mit der kürzesten üblichen Länge */
 const KNOWN_PREFIXES = [
@@ -126,6 +129,7 @@ const KNOWN_PREFIXES = [
   "(?:AKIA|ASIA)[0-9A-Z]{16}",
   "AIza[A-Za-z0-9_-]{30,}",
   "sbp_[A-Za-z0-9]{20,}",
+  "tybo_dev_[A-Za-z0-9_-]{43,}",
   "sb_secret_[A-Za-z0-9_-]{16,}",
   "gsk_[A-Za-z0-9]{20,}",
   "hf_[A-Za-z0-9]{20,}",
@@ -756,7 +760,7 @@ interface TokenPattern {
 /** Werte, die sich auch ohne Bezeichnung als Geheimnis verraten */
 const TOKEN_PATTERNS: readonly TokenPattern[] = [
   { kind: "schluessel", regex: /-----BEGIN(?: [A-Z0-9]+)* PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END(?: [A-Z0-9]+)* PRIVATE KEY(?: BLOCK)?-----|$)/g },
-  { kind: "schluessel", regex: new RegExp(`${TOKEN_START}(?<value>(?:${KNOWN_PREFIXES.join("|")}))${TOKEN_END}`, "g"), accept: looksRandom },
+  { kind: "schluessel", regex: new RegExp(`${TOKEN_START}(?<value>(?:${KNOWN_PREFIXES.join("|")}))${TOKEN_END}`, "g"), accept: value => value.startsWith("tybo_dev_") || looksRandom(value) },
   { kind: "schluessel", regex: /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/:@]{0,200}:(?<value>[^\s/@]{1,200})(?=@)/gi, accept: value => !isPlaceholder(value) },
   // Lange Zufallskette: Hashes in Hex fallen heraus, gleich in welcher Schreibung, Pfade über ihre Trenner
   {
@@ -1579,6 +1583,9 @@ export function findSecrets(text: string): SecretSpan[] {
   const spans = [...tokenSpans(plain), ...labeled, ...tableSpans(plain, search)]
     .filter(span => span.end > span.start)
     .map(span => ({ kind: span.kind, ...toSource(span.start, span.end) }));
+  for (const match of text.matchAll(DEVICE_TOKEN_PATTERN)) {
+    spans.push({ kind: "schluessel", start: match.index, end: match.index + match[0].length });
+  }
   spans.sort((a, b) => a.start - b.start);
   const merged: SecretSpan[] = [];
   for (const span of spans) {

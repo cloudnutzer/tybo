@@ -10,7 +10,8 @@
  */
 
 import { getTopicConfigChatIds, getTopicMappingForChat } from "../agents/base";
-import { storeOr } from "../lib/store";
+import { getStore, storeOr } from "../lib/store";
+import { messageDisplayId } from "../lib/message-display-id";
 import { onMessageSaved, type MessageSavedListener, type SavedMessageEvent } from "../lib/store/events";
 import { sessionKeyFor } from "../lib/store/message-rules";
 import type {
@@ -19,11 +20,15 @@ import type {
   DisplayOnlyRow,
   HistoryOptions,
   HistoryRow,
+  FilePageOptions,
+  FileRow,
   TopicActivity,
   TopicActivityChanges,
 } from "../lib/store/types";
 import { dmChatId, telegramConfigured } from "../lib/channels";
 import { getTopicNames } from "../lib/topic-names";
+import { resolveGroupId } from "../lib/telegram-group";
+export { resolveGroupId } from "../lib/telegram-group";
 import { TopicStateStore, type TopicStateEntry } from "../lib/topic-state";
 import { pickApiAttachments } from "./attachments";
 import { toApiMessage } from "./chat";
@@ -32,7 +37,6 @@ import { isDisplayOnlyMetadata, pickNotice } from "./notice";
 import { isChoiceId, pickReplyInfo } from "./store";
 import {
   TELEGRAM_HISTORY_LIMIT,
-  isWebMessageId,
   parseTelegramConversationId,
   telegramTopicConversationId,
   type TelegramApiMessage,
@@ -60,12 +64,12 @@ export const GENERAL_TOPIC_ID = 1;
 const WEB_CHANNEL = "web";
 
 const AGENT_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
-const GROUP_ID_PATTERN = /^-\d{1,20}$/;
 /** Chat des Direktchats: Telegram-Nutzer-ID oder, ohne Telegram, "web" (WEB_DM_CHAT_ID, Issue #227) */
 const USER_ID_PATTERN = /^(\d{1,20}|web)$/;
 const TOPIC_KEY_PATTERN = /^[1-9]\d{0,9}$/;
 
 export interface BotTelegramDeps {
+  stableHistory?: boolean;
   /**
    * Chat des Direktchats: TELEGRAM_USER_ID, ohne Telegram "web" (Issue #227,
    * dmChatId aus src/lib/channels.ts); ohne gültige ID gibt es keinen Direktchat
@@ -78,6 +82,7 @@ export interface BotTelegramDeps {
   /** Topic-ID → Agent für die Gruppe (config/topics.json) */
   topicMapping(chatId: string): Record<string, string>;
   history(chatId: string, topicId: number | null, options: HistoryOptions): Promise<HistoryRow[]>;
+  filePage?(chatId: string, topicId: number | null, options: FilePageOptions): Promise<FileRow[]>;
   activity(chatId: string, sinceDays: number): Promise<TopicActivity[]>;
   /**
    * Aktivität ab einem Zeitpunkt, wirft bei Fehlern (Issue #684). Mit ihr
@@ -96,16 +101,6 @@ export interface BotTelegramDeps {
   topicState?(chatId: string): Promise<Map<number, TopicStateEntry>>;
   /** Nie Nachrichtentexte oder Zugangsdaten übergeben */
   log?(message: string): void;
-}
-
-/**
- * Forum-Gruppe: TELEGRAM_GROUP_ID, sonst die erste Chat-ID aus
- * config/topics.json, die mit "-" beginnt; sonst null (nur Direktchat).
- */
-export function resolveGroupId(env: Env, configuredChatIds: string[]): string | null {
-  const fromEnv = env.TELEGRAM_GROUP_ID?.trim();
-  if (fromEnv && GROUP_ID_PATTERN.test(fromEnv)) return fromEnv;
-  return configuredChatIds.find(id => GROUP_ID_PATTERN.test(id)) ?? null;
 }
 
 /**
@@ -137,8 +132,6 @@ function compareTopics(a: TelegramConversation, b: TelegramConversation): number
   return a.title.localeCompare(b.title, "de") || a.id.localeCompare(b.id);
 }
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
 /**
  * ID aus metadata.msgId: Telegram-Nachrichten-ID (Vertrag aus Issue #17),
  * web-<uuid> für im Browser geschriebene Nachrichten (Issue #19, dieselbe ID
@@ -146,12 +139,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
  * Nachricht gibt (dieselbe ID in SSE und Verlauf); sonst null
  */
 function telegramMessageId(metadata: Record<string, unknown> | null): string | null {
-  const v = metadata?.msgId;
-  if (typeof v === "number" && Number.isSafeInteger(v) && v > 0) return String(v);
-  if (typeof v === "string" && /^\d{1,20}$/.test(v)) return v;
-  if (isWebMessageId(v)) return v;
-  if (typeof v === "string" && UUID_PATTERN.test(v)) return v;
-  return null;
+  return messageDisplayId(metadata);
 }
 
 /**
@@ -188,8 +176,9 @@ export function toTelegramApiMessage(row: HistoryRow, seen: Set<string> = new Se
   const speech = metadata?.speech === true ? { speech: true as const } : {};
   // Telefonhörer (Issue #260): metadata.call markiert Äußerung und gesprochene Antwort
   const call = metadata?.call === true ? { call: true as const } : {};
+  const via = row.role === "user" && metadata?.via === "app" ? { via: "app" as const } : {};
   // Agent, Modell und Dauer (Issue #22) nur bei Antworten und nur geprüft; ältere Zeilen haben sie nicht
-  return toApiMessage({ id, role: row.role, text: row.content, createdAt, ...speech, ...call, ...(row.role === "assistant" ? { ...pickReplyInfo(metadata), ...choice } : {}) });
+  return toApiMessage({ id, role: row.role, text: row.content, createdAt, ...speech, ...call, ...via, ...(row.role === "assistant" ? { ...pickReplyInfo(metadata), ...choice } : {}) });
 }
 
 export function createTelegramSource(deps: BotTelegramDeps): TelegramSource {
@@ -223,11 +212,12 @@ export function createTelegramSource(deps: BotTelegramDeps): TelegramSource {
    * Bestand mit letzter Aktivität. fresh nennt die Teile, deren Aktivität
    * vorher aufgefrischt wird; für die anderen gilt der bekannte Stand ohne Abfrage.
    */
-  async function conversations(fresh: { dm: boolean; topics: boolean }): Promise<TelegramConversationList> {
+  async function conversations(fresh: { dm: boolean; topics: boolean }, strict = false): Promise<TelegramConversationList> {
     let groupId: string | null = null;
     try {
       groupId = deps.groupId();
-    } catch {
+    } catch (error) {
+      if (strict) throw error;
       log("Telegram-Gruppe nicht ermittelbar, nur Direktchat");
     }
 
@@ -235,6 +225,7 @@ export function createTelegramSource(deps: BotTelegramDeps): TelegramSource {
       try {
         return await fn();
       } catch (e) {
+        if (strict) throw e;
         log(`Telegram-${what} nicht lesbar (${e instanceof Error ? e.name : typeof e})`);
         return fallback;
       }
@@ -267,6 +258,7 @@ export function createTelegramSource(deps: BotTelegramDeps): TelegramSource {
       try {
         states = await deps.topicState(groupId);
       } catch (e) {
+        if (strict) throw e;
         statesUnreadable = true;
         log(`Topic-Zustand nicht lesbar (${e instanceof Error ? e.name : typeof e}), nur General`);
       }
@@ -318,7 +310,7 @@ export function createTelegramSource(deps: BotTelegramDeps): TelegramSource {
     const ref = parseTelegramConversationId(id);
     if (!ref) return null;
     const wanted = lookup.activity !== false;
-    const list = await conversations({ dm: wanted && ref.kind === "dm", topics: wanted && ref.kind === "topic" });
+    const list = await conversations({ dm: wanted && ref.kind === "dm", topics: wanted && ref.kind === "topic" }, lookup.strict);
     return ref.kind === "dm" ? list.dm : (list.topics.find(t => t.id === id) ?? null);
   }
 
@@ -326,6 +318,17 @@ export function createTelegramSource(deps: BotTelegramDeps): TelegramSource {
     listConversations,
     groupChatId: () => deps.groupId(),
     getConversation,
+    async filePage(id, options) {
+      const ref = parseTelegramConversationId(id);
+      if (!ref || !(await getConversation(id, { activity: false, strict: true }))) return null;
+      const chatId = ref.kind === "dm" ? userId : deps.groupId();
+      if (!chatId) return null;
+      if (!deps.filePage) throw new Error("Dateiverzeichnis nicht eingerichtet");
+      const topicId = ref.kind === "topic" && ref.topicId !== GENERAL_TOPIC_ID ? ref.topicId : null;
+      const rows = await deps.filePage(chatId, topicId, options);
+      return rows.map(row => ({ id: String(row.id), messageId: messageDisplayId(row.metadata) ?? `db-${row.id}`,
+        createdAt: row.created_at, role: row.role, metadata: row.metadata }));
+    },
     async history(id: string, before?: string) {
       const ref = parseTelegramConversationId(id);
       // Nur: gibt es das Gespräch? Die letzte Aktivität braucht der Verlauf nicht
@@ -346,7 +349,9 @@ export function createTelegramSource(deps: BotTelegramDeps): TelegramSource {
       if (!chatId) return null;
       // Eine Zeile mehr lesen: zeigt, ob es noch ältere gibt. Lesefehler wirft
       // weiter statt leerer Liste: der Server meldet 503, Browser und tybo versuchen es erneut
-      const rows = await deps.history(chatId, topicId, { limit: TELEGRAM_HISTORY_LIMIT + 1, before });
+      const [beforeAt, beforeId] = before?.split("|") ?? [];
+      const rows = await deps.history(chatId, topicId, { limit: TELEGRAM_HISTORY_LIMIT + 1, before: beforeAt,
+        ...(beforeId ? { beforeId } : {}), ...(deps.stableHistory ? { stable: true } : {}) });
       const hasMore = rows.length > TELEGRAM_HISTORY_LIMIT;
       const seen = new Set<string>();
       const messages = rows
@@ -822,11 +827,13 @@ export function createBotTelegramLive(env: Env, log?: (message: string) => void)
 /** Echte Quelle für src/bot.ts: Nachrichten aus dem Store (src/lib/store), Namen und Zuordnung aus data/ und config/. */
 export function createBotTelegram(env: Env, log?: (message: string) => void): TelegramSource {
   return createTelegramSource({
+    stableHistory: true,
     userId: dmChatId(env),
     groupId: () => botGroupId(env),
     topicNames: getTopicNames,
     topicMapping: getTopicMappingForChat,
     history: (chatId, topicId, options) => storeOr([], store => store.messages.history(chatId, topicId, options)),
+    filePage: (chatId, topicId, options) => getStore().messages.filePage(chatId, topicId, options),
     activity: (chatId, sinceDays) => storeOr([], store => store.messages.topicActivity(chatId, sinceDays)),
     activitySince: (chatId, since) => storeOr({ activity: [], truncated: false }, store => store.messages.topicActivitySince(chatId, since)),
     topicState: chatId => botTopicState.forChat(chatId),

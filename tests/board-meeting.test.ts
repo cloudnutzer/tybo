@@ -16,6 +16,7 @@ import {
   requestBoardStop,
   runBoardMeeting,
   type BoardCallResult,
+  type BoardContribution,
   type BoardDeps,
 } from "../src/lib/board-meeting";
 import { EARLIER_EXCERPT_CHARS } from "../src/lib/board/prompts";
@@ -194,6 +195,18 @@ describe("Speichern: jeder Beitrag einzeln, kein Sammeltext", () => {
     await runBoardMeeting(h.deps, { sessionKey: KEY, topicId: 7 }, telegramOutput(h));
     expect(h.saved.map(m => m.metadata.engine)).toEqual(["codex", "codex"]);
     expect(h.saved[0].metadata).toMatchObject({ engine: "codex", model: "gpt-5.6-sol" });
+  });
+
+  test("Anmeldeart bleibt je Beitrag und Zusammenfassung an den gemeldeten Lauf gebunden", async () => {
+    const h = harness(["research"]);
+    h.answer = async agent => ({ text: agent, engine: "agy", model: "gemini-4-neon",
+      accounting: agent === "general" ? { auth: "apiKey", billing: "usage" } : { auth: "account", billing: "subscription" } });
+    const delivered: BoardContribution[] = [];
+    await runBoardMeeting(h.deps, { sessionKey: KEY, topicId: 7 }, {
+      ...telegramOutput(h), contribution: async c => { delivered.push(c); },
+    });
+    expect(h.saved.map(m => m.metadata.accounting)).toEqual(["subscription", "usage"]);
+    expect(delivered.map(c => c.accounting?.billing)).toEqual(["subscription", "usage"]);
   });
 
   test("ohne Dauer vom Turn misst der Kern selbst; Direktchat mit topicId null", async () => {

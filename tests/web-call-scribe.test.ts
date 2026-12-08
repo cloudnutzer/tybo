@@ -120,6 +120,8 @@ function world(o: { settings?: Settings; env?: Record<string, string | undefined
   };
   const port = createBotCall({
     userId: "123456789",
+    // Abläufe nach dem Abheben: ohne Begrüßung (die prüft tests/web-call-session.test.ts)
+    greeting: false,
     groupId: () => null,
     agentForTopic: () => "general",
     speech: () => speech,

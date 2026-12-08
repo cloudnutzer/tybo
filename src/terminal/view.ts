@@ -109,7 +109,7 @@ function durationText(ms: unknown): string {
 }
 
 /** Motoren, die im Kopf einer Antwort genannt werden (Issue #125); Claude bleibt ungenannt */
-const ENGINE_NAMES: Record<string, string> = { codex: "Codex", opencode: "OpenCode" };
+const ENGINE_NAMES: Record<string, string> = { codex: "Codex", opencode: "OpenCode", agy: "Google Antigravity" };
 
 /** Eine Nachricht als Textblock: Kopf (wer, wann) und Inhalt */
 export function formatMessage(m: Message, style: Style, fallbackAgent = ""): string {

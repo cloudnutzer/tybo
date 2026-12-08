@@ -80,15 +80,55 @@ erledigten Zielen steht der verwendete Suchtext, kein vollständiger alter
 Eintrag. Nach einem Telefonat steht das Ergebnis in der Zusammenfassung.
 
 Hat ein Gespräch fremde Inhalte gesehen, etwa eine Webseite, Mail, ein Foto
-oder einen Upload, bleiben alle späteren Merk-Tags dieses Gesprächs Vorschläge
-mit Knöpfen. Das gilt auch, wenn die nächste Antwort kein Werkzeug benutzt
+oder einen Upload, bleiben alle späteren Merk-Tags dieses Gesprächs Vorschläge.
+Das gilt auch, wenn die nächste Antwort kein Werkzeug benutzt
 oder ein anderer Motor übernimmt. Der Vorschlag nennt den Grund und den
 Befehl `/new`: Damit beginnt im aktuellen Topic ein neues Gespräch ohne das
 Kennzeichen. Auch der Session-Leerlauf beendet es. Lokale Dateien allein
-lösen es nicht aus. Nicht einsehbare Werkzeugaufrufe und Skriptaufrufe, die
-unbemerkt Netz oder Mail lesen könnten, werden vorsichtig als fremd behandelt.
+lösen es nicht aus. Bestimmte eigene Projektbefehle, etwa die Typprüfung,
+gelten als eigene Inhalte. Andere Skripte und nicht einsehbare
+Werkzeugaufrufe bleiben vorsichtshalber fremd. Ein Job-Bericht zählt nur
+dann als eigener Inhalt, wenn alle seine Läufe nachweislich ausschließlich
+eigene Inhalte gelesen haben. Bei alten oder unvollständig erfassten Jobs
+bleibt eine Prüfung nötig.
 
-Erst „Übernehmen“ speichert einen Vorschlag. Ein frisches Gespräch ist trotzdem
+Normale Vorschläge sammelt tybo bis **19:00 Uhr** in deiner Zeitzone
+(`USER_TIMEZONE`, sonst UTC). Pro Gespräch kommt höchstens eine Sammelfrage
+am Tag; ohne Vorschläge kommt keine. War der Bot zur Uhrzeit aus, holt er
+die Frage nach dem Start einmal nach. Spätere Vorschläge warten auf die
+nächste Sammelfrage. Du hast drei Möglichkeiten:
+
+- **Alle übernehmen** speichert alle enthaltenen Vorschläge in ihrem jeweiligen
+  Gespräch. Die Ergebnismeldung nennt auch mögliche Teilfehler.
+- **Alle verwerfen** verwirft alle enthaltenen Vorschläge.
+- **Einzeln ansehen** öffnet für jeden Vorschlag die Knöpfe „Übernehmen“ und
+  „Verwerfen“. Dabei stehen der vorgeschlagene Inhalt, seine Herkunft und
+  eine Empfehlung mit Grund. Die Herkunft stammt aus den benutzten Werkzeugen;
+  „Prüfen“ bedeutet, dass der Ursprung der konkreten Aussage nicht belegt ist.
+
+Verwirf, was nicht stimmt, nur ein Arbeitsstand ist oder später nicht hilft.
+Job-IDs, vorübergehende Pfade und Zwischenergebnisse des Assistenten gehören
+nicht ins Gedächtnis. Ein wichtiger Zwischenstand aus deinem Leben darf mit
+Datum bleiben, etwa der Stand einer Reparatur.
+
+**Erinnerungen haben Vorrang:** Enthält ein Vorschlag eine gültige Erinnerung,
+erscheint der ganze Vorschlag sofort, auch mit weiteren Merk-Einträgen darin.
+„In zwei Stunden“ zählt ab dem Ablegen des Vorschlags, nicht ab deinem späteren
+Klick. Eine Sammelfrage läuft mit ihrem ältesten Eintrag ab, spätestens nach
+sieben Tagen. Session-Rückblicke, Routine-Angebote und bereits gestellte
+Einzelfragen bleiben getrennt und erscheinen nicht noch einmal darin.
+
+Uhrzeit und eigene GitHub-Konten lassen sich in `config/settings.json`
+einstellen, zum Beispiel mit `"memoryReview": { "dailyAt": "19:00",
+"trustedGithubOwners": ["mein-konto", "meine-organisation"] }`.
+Die Liste enthält Kontonamen ohne `/*` und überschreibt
+`TYBO_TRUSTED_GITHUB_OWNERS`; eine leere Liste vertraut keinem Konto.
+Ohne Einstellung gilt die vorhandene Umgebungsvariable, sonst keine Freigabe.
+Bei `gh` ohne Repository-Angabe muss das Repository des Arbeitsordners
+eindeutig einem freigegebenen Konto zuzuordnen sein. Unklare Zuordnungen
+bleiben fremd. Änderungen an diesen Einstellungen gelten ohne Neustart.
+
+Erst „Übernehmen“ oder „Alle übernehmen“ speichert einen Vorschlag. Ein frisches Gespräch ist trotzdem
 kein vollständiger Schutz vor Anweisungen in fremden Texten: Älterer Verlauf,
 Suchtreffer und Rückblicke können weiterhin in seinen Kontext gelangen.
 

@@ -43,6 +43,8 @@ export interface FakeLineOptions {
   adopt?: (result: CallRecognition) => string | undefined;
   turn?: (o: { userText: string; signal: AbortSignal; context?: string; deepTask?: boolean }) => AsyncIterable<CallTurnEvent>;
   speak?: ((text: string, signal: AbortSignal) => AsyncIterable<Uint8Array | import("../src/web/call-protocol").CallSpeakEvent>) | null;
+  /** Begrüßung beim Abheben; fehlt: gleich zuhören */
+  greeting?: string;
 }
 
 /** Standard-Turn: zwei Abschnitte, dann fertig */
@@ -63,6 +65,7 @@ export function fakeLine(o: FakeLineOptions = {}): FakeLineControl {
   const speak = o.speak === null ? undefined : o.speak ?? twoChunks;
   ctl.line = {
     info: { ...LINE_INFO, ...(speak ? {} : { tts: "browser" as const }), ...o.info },
+    ...(o.greeting ? { greeting: o.greeting } : {}),
     recognize: async (pcm, signal) => {
       ctl.recognized.push(pcm);
       return o.recognize ? o.recognize(pcm, signal) : { ok: true, text: "Wie geht es dir heute?" };

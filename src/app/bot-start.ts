@@ -35,6 +35,7 @@ import type { PostWeb } from "../lib/review-choices";
 import type { TelegramChoices } from "../lib/telegram-choices";
 import type { Choice } from "../lib/choices";
 import { conversationGoneCheck, startThreadReminders, type ThreadReminderTimer } from "../lib/threads/remind";
+import { remindRecheck } from "../lib/threads/recheck";
 import { isConversationListed } from "../web/store";
 import { probeSchema, schemaGapNotice, type SchemaProbeResult } from "../lib/schema-probe";
 import { botTopicState } from "../web/bot-telegram";
@@ -49,6 +50,11 @@ import { setSwitchNotifier, startSwitchWatch } from "../lib/engine-switch-notify
 import { engineMeasurements } from "../lib/engine-check-now";
 import { measureClaudeUsage, requestClaudeUsageAfterChat, setClaudeUsageAfterChat, startClaudeUsageWatch } from "../lib/engines/claude-usage";
 import { startIdleSessionDistiller } from "../lib/session-idle-distill";
+import { startReviewBatchScheduler } from "../lib/review-batches";
+import { agyUsageService } from "../lib/engines/agy-usage-service";
+import { installAgyUsageTriggers } from "../lib/engines/agy-usage-hooks";
+import { AGY_USAGE_TIMEOUT_MS } from "../lib/engines/agy-usage-runner";
+import { createToolParityInput, createToolParitySnapshot } from "../lib/engines/tool-parity";
 
 type Env = Record<string, string | undefined>;
 
@@ -117,7 +123,7 @@ export interface BackgroundDeps {
 }
 
 /** Keine Anmeldung beim Import: nur der laufende Bot aktiviert diese Quelle. */
-export function installClaudeUsageMeasurement(measure = measureClaudeUsage, afterChat = requestClaudeUsageAfterChat): () => void {
+export function installClaudeUsageMeasurement(measure = measureClaudeUsage, afterChat: typeof requestClaudeUsageAfterChat = requestClaudeUsageAfterChat): () => void {
   const source = { timeoutMs: 30_000, measure: (signal: AbortSignal) => measure({ signal, evaluate: false }) };
   engineMeasurements.claude.push(source);
   setClaudeUsageAfterChat(afterChat);
@@ -125,6 +131,18 @@ export function installClaudeUsageMeasurement(measure = measureClaudeUsage, afte
     const index = engineMeasurements.claude.indexOf(source);
     if (index >= 0) engineMeasurements.claude.splice(index, 1);
     setClaudeUsageAfterChat(null);
+  };
+}
+
+/** Nur dieser Bot-Lebenszyklus aktiviert Konto-Messungen; Entfernen löscht auch alle Auslöser. */
+export function installAgyUsageMeasurement(service = agyUsageService): () => void {
+  const source = { timeoutMs: AGY_USAGE_TIMEOUT_MS, measure: (signal: AbortSignal) => service.measure({ signal, evaluate: false }) };
+  engineMeasurements.agy.push(source);
+  const removeTriggers = installAgyUsageTriggers(service);
+  return () => {
+    const index = engineMeasurements.agy.indexOf(source);
+    if (index >= 0) engineMeasurements.agy.splice(index, 1);
+    removeTriggers();
   };
 }
 
@@ -147,6 +165,7 @@ export const BACKGROUND_SERVICES = {
   installCodexUsageReader: setCodexUsageReader,
   syncCodexSkills: syncCodexSkillLinks,
   getSettings,
+  toolParity: createToolParitySnapshot,
   checkEmbedding: checkEmbeddingAtStartup,
   drainEmbeddings: drainEmbeddingQueue,
   syncChunks: () => syncMessageChunks(),
@@ -155,12 +174,17 @@ export const BACKGROUND_SERVICES = {
   watchDeps: defaultWatchDeps,
   startRoutineWatch,
   startThreadReminders,
+  /** Prüfung vor einer Erinnerung an einen offenen Faden (Nebenmodell, Zweck threads) */
+  threadRecheck: remindRecheck(),
   startIdleSessionDistiller,
+  startReviewBatchScheduler,
   startReminderPlanner,
   setSwitchNotifier,
   startSwitchWatch,
   installClaudeUsageMeasurement,
   startClaudeUsageWatch,
+  installAgyUsageMeasurement,
+  startAgyUsageWatch: agyUsageService.startWatch,
   webConversationExists: isConversationListed,
   topicDeleted: async (chatId: string, topicId: number) => (await botTopicState.get(chatId, topicId)).deleted === true,
   /** Wiederholung ohne den Prozess am Leben zu halten */
@@ -199,6 +223,11 @@ const errorName = (e: unknown) => (e instanceof Error ? e.name : "Fehler");
 export function startBackground(deps: BackgroundDeps): Background {
   const { env } = deps;
   const svc = { ...BACKGROUND_SERVICES, ...deps.services };
+  // Rein lesend, ohne Modell oder dauerhaften Snapshot. Statusabrufe lesen später neu.
+  try {
+    const inventory = svc.toolParity(createToolParityInput(deps.root, env, svc.getSettings())).inventory("agy");
+    svc.log(`[agy] Werkzeugbestand: ${inventory.mcp.length} MCP-Server, ${inventory.skills.length} Skills; ${inventory.state === "ok" ? "lesbar" : "unvollständig lesbar"}. Keine Verfügbarkeitszusage.`);
+  } catch { svc.warn("[agy] Werkzeugbestand nicht ermittelbar; Start läuft weiter."); }
   const stopMessageRecovery = selectBackend(env) === "supabase" ? svc.startMessageRecovery() : () => {};
 
   // Nur hier, nach acquireLockOrExit. Adapterwahl, Sprach-Brücke und CLI übernehmen nie selbst.
@@ -295,6 +324,8 @@ export function startBackground(deps: BackgroundDeps): Background {
     refresh,
     // Weg nur bei gelöschtem Web-Gespräch oder Topic mit Merker deleted; unlesbare Liste heißt unbekannt
     conversationGone: conversationGoneCheck({ webConversationExists: svc.webConversationExists, topicDeleted: svc.topicDeleted }),
+    // Vor jeder Erinnerung: ist die Sache anderswo erledigt? Dann still schließen
+    recheck: svc.threadRecheck,
   });
 
   const idleDistiller = svc.startIdleSessionDistiller({
@@ -302,6 +333,7 @@ export function startBackground(deps: BackgroundDeps): Background {
     conversationGone: conversationGoneCheck({ webConversationExists: svc.webConversationExists, topicDeleted: svc.topicDeleted }),
     log: svc.log,
   });
+  const reviewBatches = svc.startReviewBatchScheduler({ now: () => Date.now(), env: () => env, log: svc.log });
 
   // Erinnerungen (Issue #322): fällige alle 30 Sekunden genau einmal zustellen
   let planner: ReminderPlannerTimer | undefined;
@@ -324,9 +356,13 @@ export function startBackground(deps: BackgroundDeps): Background {
   const stopSwitchWatch = svc.startSwitchWatch();
   const removeClaudeMeasurement = svc.installClaudeUsageMeasurement();
   const stopClaudeUsageWatch = svc.startClaudeUsageWatch();
+  const removeAgyMeasurement = svc.installAgyUsageMeasurement();
+  const stopAgyUsageWatch = svc.startAgyUsageWatch();
   const stopSwitchNotices = () => {
     idleDistiller.stop();
+    reviewBatches.stop();
     stopMessageRecovery();
+    stopAgyUsageWatch(); removeAgyMeasurement();
     stopClaudeUsageWatch(); removeClaudeMeasurement(); stopSwitchWatch(); svc.setSwitchNotifier(null);
   };
 

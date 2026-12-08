@@ -132,7 +132,10 @@ export function domError(name: string) {
 export class FakeTrack {
   enabled = true;
   stopped = false;
+  /** Vom System stumm geschaltet (Telefonhörer-Wächter, Hotfix #1031) */
+  muted = false;
   onended: (() => void) | null = null;
+  onmute: (() => void) | null = null;
   stop() {
     this.stopped = true;
   }

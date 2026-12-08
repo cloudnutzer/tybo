@@ -13,6 +13,8 @@ export interface JobReportInput {
   run: number;
   chain: number;
   text: string;
+  /** Nur ausdrücklich false belegt eigene Werkzeuge in allen Läufen. */
+  foreignContent?: boolean;
 }
 export interface JobReportTurn extends JobReportInput {
   /** Erst unter der Gesprächssperre und vor dem Modellaufruf übernehmen. */
@@ -34,7 +36,12 @@ export async function jobReportInput(root: string, status: JobStatus, secrets: r
   // Vor dem Kürzen maskieren, damit auch ein Geheimnis an der Schnittkante verschwindet.
   const report = clip(escapeXml(maskSecrets(raw.trim(), values)), JOB_REPORT_MAX_CHARS);
   return { id: status.id, run: status.run ?? 1, chain: status.jobChain ?? 1,
+    foreignContent: status.foreignContent !== false,
     text: `<job-bericht id="${status.id}" titel="${title}">\n${report}\n</job-bericht>` };
+}
+
+export function jobReportForeignInput(input: JobReportInput): string | undefined {
+  return input.foreignContent === false ? undefined : "Job-Bericht";
 }
 
 export const jobReportMetadata = (input: Pick<JobReportInput, "id" | "run">) => ({

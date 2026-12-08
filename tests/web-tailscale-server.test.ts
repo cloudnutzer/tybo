@@ -279,7 +279,7 @@ describe("über Tailscale", () => {
     const ctx = await start();
     const res = await login(ctx, viaTailscale({ "cf-connecting-ip": "203.0.113.7", "cf-access-jwt-assertion": "irgendwas" }));
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: ACCESS_DENIED_TEXT });
+    expect(await res.json()).toEqual({ error: ACCESS_DENIED_TEXT, reason: "nicht-eingerichtet" });
   });
 });
 
@@ -334,7 +334,7 @@ describe("kein Access-Bypass bei Cloudflare", () => {
     };
     const res = await login(ctx, headers);
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: ACCESS_DENIED_TEXT });
+    expect(await res.json()).toEqual({ error: ACCESS_DENIED_TEXT, reason: "fehlt" });
     expect((await fetch(`${ctx.url}/`, { headers, redirect: "manual" })).status).toBe(403);
   });
 

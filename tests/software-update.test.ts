@@ -97,10 +97,10 @@ describe("runUpdates --apply", () => {
       "brew --version": [{ stdout: "Homebrew 5.0.1" }],
       "brew update --quiet": [{}],
       "brew outdated --quiet": [{ stdout: "ffmpeg" }, { stdout: "" }],
-      "brew upgrade": [{}],
+      "brew upgrade ffmpeg": [{}],
     });
     const envs: Array<Record<string, string | undefined> | undefined> = [];
-    const spy: Runner = async (cmd, o) => (cmd.join(" ") === "brew upgrade" && envs.push(o?.env), runner(cmd, o));
+    const spy: Runner = async (cmd, o) => (cmd.join(" ") === "brew upgrade ffmpeg" && envs.push(o?.env), runner(cmd, o));
     const state = await runUpdates("apply", { runner: spy, env: {}, now: () => new Date(NOW), smoke: async () => [{ name: "Selbsttests", ok: true, detail: "60 bestanden" }] });
     expect(state.mode).toBe("apply");
     expect(state.steps).toEqual([
@@ -117,9 +117,33 @@ describe("runUpdates --apply", () => {
       "brew --version": [{ stdout: "Homebrew 5.0.1" }],
       "brew update --quiet": [{}],
       "brew outdated --quiet": [{ stdout: "ffmpeg\nsome-cask" }, { stdout: "some-cask" }],
-      "brew upgrade": [{ code: 1, stderr: "sudo: a terminal is required" }],
+      "brew upgrade ffmpeg some-cask": [{ code: 1, stderr: "sudo: a terminal is required" }],
     });
     expect(await updateBrew(runner)).toEqual({ name: "brew", status: "fail", detail: "1 aktualisiert (ffmpeg), 1 offen (some-cask)" });
+  });
+
+  // M16-01: agy (Cask antigravity-cli) nie über Homebrew, sonst liefe eine ungeprüfte Fassung
+  test("brew: antigravity-cli bleibt ausgenommen, auch wenn es veraltet ist", async () => {
+    const { runner, calls } = fakeRunner({
+      "brew --version": [{ stdout: "Homebrew 5.0.1" }],
+      "brew update --quiet": [{}],
+      "brew outdated --quiet": [{ stdout: "ffmpeg\nantigravity-cli" }, { stdout: "antigravity-cli" }],
+      "brew upgrade ffmpeg": [{}],
+    });
+    expect(await updateBrew(runner)).toEqual({ name: "brew", status: "updated", detail: "1 aktualisiert (ffmpeg), antigravity-cli ausgenommen (Fassung gibt tybo frei)" });
+    const upgrades = calls.filter(c => c.startsWith("brew upgrade"));
+    expect(upgrades).toEqual(["brew upgrade ffmpeg"]);
+    expect(upgrades.some(c => c.includes("antigravity-cli"))).toBe(false);
+  });
+
+  test("brew: nur antigravity-cli veraltet → kein upgrade", async () => {
+    const { runner, calls } = fakeRunner({
+      "brew --version": [{ stdout: "Homebrew 5.0.1" }],
+      "brew update --quiet": [{}],
+      "brew outdated --quiet": [{ stdout: "antigravity-cli" }],
+    });
+    expect(await updateBrew(runner)).toEqual({ name: "brew", status: "current", detail: "alle Pakete aktuell, antigravity-cli ausgenommen (Fassung gibt tybo frei)" });
+    expect(calls.some(c => c.startsWith("brew upgrade"))).toBe(false);
   });
 
   test("brew: nichts veraltet → kein upgrade", async () => {

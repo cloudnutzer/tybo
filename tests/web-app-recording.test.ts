@@ -93,6 +93,13 @@ function domError(name: string) {
 }
 
 interface Options {
+  hash?: string;
+  telegram?: boolean;
+  empty?: boolean;
+  hidden?: boolean;
+  running?: string;
+  gate?: { path: string; promise: Promise<void> };
+  unauthorized?: string;
   narrow?: boolean;
   secure?: boolean;
   /** false: navigator.mediaDevices fehlt */
@@ -122,7 +129,10 @@ function setup(options: Options = {}) {
   FakeEventSource.all = [];
   const elements: Record<string, Node> = {};
   const created: Node[] = [];
+  const docListeners: Record<string, ((e: any) => void)[]> = {};
   const document = {
+    visibilityState: options.hidden ? "hidden" : "visible",
+    addEventListener(type: string, fn: (e: any) => void) { (docListeners[type] ??= []).push(fn); },
     activeElement: null as Node | null,
     getElementById(id: string) { return (elements[id] ??= node()); },
     createElement(tag: string) {
@@ -230,7 +240,8 @@ function setup(options: Options = {}) {
     matchMedia: (query: string) => ({ matches: !!options.narrow && query === "(max-width: 55.99rem)" }),
     getComputedStyle: () => ({ lineHeight: "22", paddingTop: "0", paddingBottom: "0", borderTopWidth: "0", borderBottomWidth: "0" }),
     addEventListener(type: string, fn: (e: any) => void) { (windowListeners[type] ??= []).push(fn); },
-    location: { href: "/", hash: "" },
+    location: { href: "/", hash: options.hash ?? "", pathname: "/", search: "" },
+    history: { replaceState(_state: unknown, _title: string, url: string) { window.location.hash = new URL(url, "https://tybo.example").hash; } },
   };
 
   const topics = [
@@ -238,6 +249,7 @@ function setup(options: Options = {}) {
     { id: "topic-9", title: "Strategie", agent: "strategy", lastActivity: new Date(START).toISOString() },
   ];
   const server = {
+    running: options.running,
     requests: [] as Request[],
     uploads: () => server.requests.filter(r => r.method === "POST" && r.path.endsWith("/attachments")),
     posts: () => server.requests.filter(r => r.method === "POST" && r.path.endsWith("/messages")),
@@ -248,8 +260,17 @@ function setup(options: Options = {}) {
     if (path === "/api/presence") return { ok: true, status: 204, json: async () => ({}) } as any;
     const method = init?.method ?? "GET";
     server.requests.push({ method, path, headers: init?.headers ?? {}, body: init?.body });
+    if (options.gate?.path === path) await options.gate.promise;
+    if (options.unauthorized === path) return Response.json({}, { status: 401 });
     if (path === "/api/conversations" && method === "GET") {
-      return Response.json({ conversations: [{ id: WEB, agent: "general", title: "Betrieb" }], telegram: { dm: null, topics } });
+      return Response.json({
+        telegramConfigured: options.telegram === true,
+        conversations: options.empty ? [] : [{ id: WEB, agent: "general", title: "Betrieb" }],
+        telegram: {
+          dm: options.telegram && !options.empty ? { id: "dm", agent: "general", title: "Direktchat" } : null,
+          topics: options.empty || options.telegram === false ? [] : topics,
+        },
+      });
     }
     if (path === "/api/me") return Response.json({ authenticated: true });
     if (path === "/api/commands") return Response.json({ commands: [] });
@@ -263,7 +284,7 @@ function setup(options: Options = {}) {
       const body = JSON.parse(init!.body as string);
       return Response.json({ message: { id: `u${++counter}`, role: "user", text: body.text, createdAt: new Date().toISOString() } }, { status: 202 });
     }
-    if (m) return Response.json({ messages: [], hasMore: false, running: false });
+    if (m) return Response.json({ messages: [], hasMore: false, running: server.running === m[1] });
     return Response.json({ error: "unbekannt" }, { status: 404 });
   };
 
@@ -295,6 +316,11 @@ function setup(options: Options = {}) {
   const submit = () => elements["composer"].dispatch("submit", { preventDefault() {} });
   const enter = () => input.dispatch("keydown", { key: "Enter", shiftKey: false, isComposing: false, keyCode: 13, preventDefault() {}, stopPropagation() {} });
   return {
+    window, document, store, docListeners,
+    hashChange(hash: string) {
+      window.location.hash = hash;
+      for (const fn of windowListeners.hashchange ?? []) fn({});
+    },
     elements, input, record, chips, note, entry, recorderShown, time, type, submit, enter, server, streams, recorders, microphoneCalls,
     urls, created, windowListeners, advance, timers,
     tapRecord: () => record.dispatch("click"),
@@ -314,6 +340,254 @@ function find(n: Node, cls: string): Node | undefined {
   return all(n).find(c => String(c.className).split(" ").includes(cls));
 }
 const allStopped = (streams: FakeStream[]) => streams.every(s => s.tracks.every(t => t.stopped));
+
+describe("Aufnahme per Direktlink (Issue #886)", () => {
+  test("#/aufnahme öffnet beim Laden und per hashchange den Direktchat, stoppt nur zum Chip und sendet nichts", async () => {
+    for (const initially of [true, false]) {
+      const app = setup({ telegram: true, ...(initially ? { hash: "#/aufnahme" } : {}) });
+      await settle();
+      if (!initially) { app.hashChange("#/aufnahme"); await settle(); }
+      expect(app.store["tybo-last-conversation"]).toBe("dm");
+      expect(app.recorders).toHaveLength(1);
+      expect(app.recorders[0].state).toBe("recording");
+      expect(app.recorderShown()).toBe(true);
+      expect(app.window.location.hash).toBe("");
+      app.advance(2000);
+      expect(app.time()).toBe("00:02");
+      app.tapStop();
+      app.recorders[0].deliver(WEBM);
+      await settle();
+      expect(app.chips()).toHaveLength(1);
+      expect(allStopped(app.streams)).toBe(true);
+      expect(app.server.uploads()).toHaveLength(0);
+      expect(app.server.posts()).toHaveLength(0);
+    }
+  });
+
+  test("ohne Telegram wählt #/aufnahme das erste vorhandene Web-Gespräch; ohne Gespräch nur eine Meldung", async () => {
+    const app = setup({ telegram: false, hash: "#/aufnahme" });
+    await settle();
+    expect(app.store["tybo-last-conversation"]).toBe(WEB);
+    expect(app.recorders).toHaveLength(1);
+    const empty = setup({ telegram: false, empty: true, hash: "#/aufnahme" });
+    await settle();
+    expect(empty.note()).toContain("Es gibt noch kein Gespräch");
+    expect(empty.streams).toHaveLength(0);
+    expect(empty.server.requests.some(r => r.method !== "GET")).toBe(false);
+    empty.hashChange("#/aufnahme");
+    await settle();
+    expect(empty.note()).toContain("Es gibt noch kein Gespräch");
+    expect(empty.window.location.hash).toBe("");
+    expect(empty.server.requests.some(r => r.method !== "GET")).toBe(false);
+  });
+
+  test("kodiertes Topic, UUID und bereits offenes Gespräch starten jeweils im Ziel", async () => {
+    for (const id of ["topic-8", "topic-9", WEB]) {
+      const app = setup();
+      await settle();
+      app.hashChange(`#/gespraech/${id.replaceAll("-", "%2D")}/aufnahme`);
+      await settle();
+      expect(app.store["tybo-last-conversation"]).toBe(id);
+      expect(app.recorders).toHaveLength(1);
+      expect(app.recorderShown()).toBe(true);
+      expect(app.window.location.hash).toBe("");
+    }
+  });
+
+  test("unbekannte und kaputte Kennungen behalten den Rückfall aus #226, mit Hinweis und ohne Aufnahme oder Anlegen", async () => {
+    for (const id of ["topic-999999", "99999999-9999-4999-8999-999999999999", "web", "..%2Fx", "%E0%A4%A"]) {
+      for (const initially of [true, false]) {
+        const hash = `#/gespraech/${id}/aufnahme`;
+        const app = setup({ telegram: true, ...(initially ? { hash } : {}) });
+        await settle();
+        if (!initially) { app.hashChange(hash); await settle(); }
+        expect(app.store["tybo-last-conversation"]).toBe("dm");
+        expect(app.elements["connection"].hidden).toBe(false);
+        expect(app.elements["connection"].textContent).toContain("Dieses Gespräch gibt es nicht mehr");
+        expect(app.streams).toHaveLength(0);
+        expect(app.recorders).toHaveLength(0);
+        expect(app.server.requests.some(r => r.method !== "GET")).toBe(false);
+        expect(app.server.requests.some(r => r.path === `/api/conversations/${id}/messages`)).toBe(false);
+        expect(app.window.location.hash).toBe("");
+      }
+    }
+  });
+
+  test("Aufnahme und ausstehende Mikrofonfreigabe bleiben auch bei einem Link auf ein anderes Gespräch erhalten", async () => {
+    for (const microphone of ["grant", "manual"] as const) {
+      for (const target of ["topic-8", "topic-9"]) {
+        const app = setup({ microphone });
+        await settle();
+        app.tapRecord();
+        await settle();
+        app.hashChange(`#/gespraech/${target}/aufnahme`);
+        await settle();
+        expect(app.store["tybo-last-conversation"]).toBe("topic-8");
+        expect(app.note()).toContain("Eine Aufnahme läuft bereits");
+        expect(app.streams).toHaveLength(1);
+        expect(allStopped(app.streams)).toBe(false);
+        expect(app.window.location.hash).toBe("");
+        if (microphone === "manual") { app.microphoneCalls[0].resolve(app.streams[0]); await settle(); }
+        expect(app.recorders[0].state).toBe("recording");
+      }
+    }
+  });
+
+  test("laufende Antwort im Ziel wird erst nach dessen Abgleich abgewiesen, auch beim ersten Laden", async () => {
+    for (const initially of [true, false]) {
+      const app = setup({ running: "topic-9", ...(initially ? { hash: "#/gespraech/topic-9/aufnahme" } : {}) });
+      await settle();
+      if (!initially) { app.hashChange("#/gespraech/topic-9/aufnahme"); await settle(); }
+      expect(app.store["tybo-last-conversation"]).toBe("topic-9");
+      expect(app.note()).toContain("läuft gerade eine Antwort");
+      expect(app.streams).toHaveLength(0);
+      expect(app.window.location.hash).toBe("");
+    }
+  });
+
+  test("Senden blockiert einen Aufnahmelink vor dem Gesprächswechsel", async () => {
+    const sent = deferred<void>();
+    const app = setup({ gate: { path: "/api/conversations/topic-8/messages", promise: sent.promise } });
+    await settle();
+    app.type("Hallo");
+    app.submit();
+    app.hashChange("#/gespraech/topic-9/aufnahme");
+    await settle();
+    expect(app.store["tybo-last-conversation"]).toBe("topic-8");
+    expect(app.note()).toContain("Nachricht wird gerade gesendet");
+    expect(app.streams).toHaveLength(0);
+    sent.resolve();
+    await settle();
+  });
+
+  test("fehlende Unterstützung, verweigerte Freigabe, geschlossenes Topic und unsichtbare Seite melden sich", async () => {
+    for (const [options, message] of [
+      [{ secure: false }, "kann hier keine Sprache aufnehmen"],
+      [{ devices: false }, "kann hier keine Sprache aufnehmen"],
+      [{ recorder: false }, "kann hier keine Sprache aufnehmen"],
+      [{ microphone: "deny" }, "Kein Zugriff auf das Mikrofon"],
+      [{ closedTopic: true }, "geschlossen"],
+      [{ hidden: true }, "Vordergrund"],
+    ] as [Options, string][]) {
+      const app = setup({ ...options, hash: "#/gespraech/topic-8/aufnahme" });
+      await settle();
+      expect(app.note()).toContain(message);
+      expect(app.recorders).toHaveLength(0);
+      expect(app.server.posts()).toHaveLength(0);
+      expect(app.window.location.hash).toBe("");
+    }
+  });
+
+  test("Neuladen nach dem Start übernimmt nur das Gespräch, eine neue gleiche Adresse darf wieder aufnehmen", async () => {
+    const app = setup({ telegram: true, hash: "#/aufnahme" });
+    await settle();
+    expect(app.recorders).toHaveLength(1);
+    const hash = app.window.location.hash;
+    expect(hash).toBe("");
+    for (const fn of app.windowListeners.pagehide ?? []) fn({});
+    const reload = setup({ telegram: true, hash, stored: app.store["tybo-last-conversation"] });
+    await settle();
+    expect(reload.store["tybo-last-conversation"]).toBe("dm");
+    expect(reload.streams).toHaveLength(0);
+    reload.hashChange("#/aufnahme");
+    await settle();
+    expect(reload.recorders).toHaveLength(1);
+    reload.tapDiscard();
+    reload.hashChange("#/aufnahme");
+    await settle();
+    expect(reload.recorders).toHaveLength(2);
+  });
+
+  test("Adresse wird vor Liste und Verlauf geleert; hashchange während start verfällt auch beim Neuladen", async () => {
+    for (const path of ["/api/conversations", "/api/conversations/topic-8/messages"]) {
+      const ready = deferred<void>();
+      const app = setup({ hash: "#/gespraech/topic-8/aufnahme", gate: { path, promise: ready.promise } });
+      expect(app.window.location.hash).toBe("");
+      await settle();
+      expect(app.streams).toHaveLength(0);
+      app.hashChange("#/gespraech/topic-9/aufnahme");
+      expect(app.window.location.hash).toBe("");
+      expect(app.note()).toContain("Die Seite lädt noch");
+      ready.resolve();
+      await settle();
+      expect(app.store["tybo-last-conversation"]).toBe("topic-8");
+      expect(app.recorders).toHaveLength(1);
+      expect(app.note()).toContain("Die Seite lädt noch");
+      const reload = setup({ hash: app.window.location.hash, stored: app.store["tybo-last-conversation"] });
+      await settle();
+      expect(reload.streams).toHaveLength(0);
+    }
+  });
+
+  test("Link während normalem Seitenstart wird verbraucht, mit Hinweis und ohne spätere Aufnahme", async () => {
+    const ready = deferred<void>();
+    const app = setup({ gate: { path: "/api/conversations", promise: ready.promise } });
+    app.hashChange("#/aufnahme");
+    expect(app.window.location.hash).toBe("");
+    ready.resolve();
+    await settle();
+    expect(app.note()).toContain("Die Seite lädt noch");
+    expect(app.recorders).toHaveLength(0);
+  });
+
+  test("einfacher Gesprächslink während des Seitenstarts wird weiterhin nach #226 übernommen", async () => {
+    const ready = deferred<void>();
+    const app = setup({ gate: { path: "/api/conversations", promise: ready.promise } });
+    app.hashChange("#/gespraech/topic-9");
+    ready.resolve();
+    await settle();
+    expect(app.store["tybo-last-conversation"]).toBe("topic-9");
+    expect(app.window.location.hash).toBe("");
+    expect(app.recorders).toHaveLength(0);
+  });
+
+  test("später Verlauf nach Gesprächswechsel oder Verlassen startet keine Aufnahme", async () => {
+    for (const leave of [false, true]) {
+      const ready = deferred<void>();
+      const app = setup({ gate: { path: "/api/conversations/topic-9/messages", promise: ready.promise } });
+      await settle();
+      app.hashChange("#/gespraech/topic-9/aufnahme");
+      await settle();
+      if (leave) for (const fn of app.windowListeners.pagehide ?? []) fn({});
+      else app.entry("topic-8").dispatch("click");
+      ready.resolve();
+      await settle();
+      expect(app.recorders).toHaveLength(0);
+      expect(app.streams).toHaveLength(0);
+      expect(app.window.location.hash).toBe("");
+    }
+  });
+
+  test("Seite während Mikrofonfreigabe verborgen: verspätete Freigabe startet nichts und gibt Spuren frei", async () => {
+    const app = setup({ microphone: "manual", hash: "#/gespraech/topic-8/aufnahme" });
+    await settle();
+    expect(app.microphoneCalls).toHaveLength(1);
+    app.document.visibilityState = "hidden";
+    for (const fn of app.docListeners.visibilitychange ?? []) fn({});
+    app.microphoneCalls[0].resolve(app.streams[0]);
+    await settle();
+    expect(app.recorders).toHaveLength(0);
+    expect(allStopped(app.streams)).toBe(true);
+    expect(app.note()).toContain("Vordergrund");
+  });
+
+  test("Anmeldung behält nur das Gespräch, nie den Aufnahmeauftrag, auch bei späterem 401", async () => {
+    for (const hash of ["#/aufnahme", "#/gespraech/topic-9/aufnahme"]) {
+      const app = setup({ hash, unauthorized: "/api/conversations" });
+      await settle();
+      expect(app.window.location.href).toBe(hash === "#/aufnahme" ? "/login" : "/login#/gespraech/topic-9");
+      expect(app.window.location.hash).toBe("");
+      expect(app.recorders).toHaveLength(0);
+    }
+    const app = setup({ unauthorized: "/api/conversations/topic-9/messages" });
+    await settle();
+    app.hashChange("#/gespraech/topic-9/aufnahme");
+    await settle();
+    expect(app.window.location.href).toBe("/login#/gespraech/topic-9");
+    expect(app.window.location.hash).toBe("");
+    expect(app.recorders).toHaveLength(0);
+  });
+});
 
 describe("Knopf nur im sicheren Kontext (Issue #109, Schritt 1)", () => {
   test("HTTPS mit Mikrofon und MediaRecorder: Knopf im Telegram-Gespräch und (Issue #112) im reinen Web-Gespräch", async () => {

@@ -1,8 +1,8 @@
 /**
  * Claude Code als Motor: reicht die Anfrage an callClaude (JSON) bzw.
  * callClaudeStreaming (stream-json) aus src/lib/claude.ts weiter.
- * Argumente, Parser und Fehlererkennung bleiben dort unverändert; hier werden
- * nur die Optionen so gebaut, wie der Chat-Kern sie vorher selbst gebaut hat.
+ * Parser und Fehlererkennung liegen dort; hier kommen die Chat-Optionen
+ * einschließlich der optionalen eigenen MCP-Liste zusammen.
  */
 
 import {
@@ -13,6 +13,7 @@ import {
 } from "../claude";
 import type { Engine, EngineRequest, EngineResult } from "./types";
 import { recordUsage } from "./usage";
+import { readClaudeChatMcp } from "../claude/mcp-config";
 
 export interface ClaudeEngineDeps {
   callClaude: typeof callClaudeSubprocess;
@@ -22,6 +23,7 @@ export interface ClaudeEngineDeps {
 
 /** Optionen für callClaude/callClaudeStreaming; nur gesetzte Felder, wie vorher im Chat-Kern */
 export function claudeOptionsFor(req: EngineRequest): ClaudeStreamOptions {
+  const mcpServers = readClaudeChatMcp(req.cwd);
   const common: ClaudeOptions = {
     prompt: req.prompt,
     ...(req.streaming ? {} : { outputFormat: "json" as const }),
@@ -33,6 +35,7 @@ export function claudeOptionsFor(req: EngineRequest): ClaudeStreamOptions {
     ...(req.abortKey ? { abortKey: req.abortKey } : {}),
     ...(req.maxTurns !== undefined ? { maxTurns: String(req.maxTurns) } : {}),
     timeoutMs: req.timeoutMs,
+    ...(mcpServers !== undefined ? { mcpServers } : {}),
   };
   if (!req.streaming) return common;
   return {

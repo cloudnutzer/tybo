@@ -32,6 +32,7 @@ import type { AgentConfig } from "./types";
 import { AGENT_ALIASES, AGENT_ID_PATTERN } from "./names";
 import { atomicWriteFile } from "../lib/atomic-file";
 import { readTopicsStrict, reassignTopicMappings, TOPICS_CONFIG_PATH, type TopicRef } from "../lib/topic-setup";
+import { normalizeTopicEntry } from "../lib/topic-config";
 
 export type { TopicRef } from "../lib/topic-setup";
 
@@ -360,9 +361,10 @@ export async function listTopicUsage(): Promise<TopicUsage[]> {
   const out: TopicUsage[] = [];
   for (const [chatId, chat] of Object.entries(config)) {
     if (!chat || typeof chat !== "object" || Array.isArray(chat)) continue;
-    for (const [topicKey, agent] of Object.entries(chat as Record<string, unknown>)) {
-      if (typeof agent !== "string") continue;
-      const lower = agent.toLowerCase();
+    for (const [topicKey, value] of Object.entries(chat as Record<string, unknown>)) {
+      const entry = normalizeTopicEntry(value);
+      if (!entry) continue;
+      const lower = entry.agent.toLowerCase();
       out.push({ chatId, topicId: Number(topicKey), agent: AGENT_ALIASES[lower] ?? lower });
     }
   }
@@ -465,10 +467,10 @@ function withJobAvailability(prompt: string): string {
   return withoutJobRule(prompt);
 }
 
-/** Erkennt beide Code-Fassungen (vor und seit --zurueck), mit beliebigen Minutenwerten. */
+/** Erkennt die Code-Fassungen vor und seit --zurueck und Job-Plätzen, mit beliebigen Minutenwerten. */
 function staleLongTaskRules(rules: string): RegExp {
-  const { JOB_RULES, LEGACY_JOB_RULES } = require("./prompt-parts") as typeof import("./prompt-parts");
-  const variants = [rules, rules.replace(JOB_RULES, LEGACY_JOB_RULES)];
+  const { JOB_RULES, LEGACY_JOB_RULES, PRE_SLOT_JOB_RULES } = require("./prompt-parts") as typeof import("./prompt-parts");
+  const variants = [rules, rules.replace(JOB_RULES, PRE_SLOT_JOB_RULES), rules.replace(JOB_RULES, LEGACY_JOB_RULES)];
   return new RegExp(variants.map(text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
     .replace(/\d+/g, "\\d+(?:\\.\\d+)?")).join("|"));
 }

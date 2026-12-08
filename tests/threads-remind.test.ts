@@ -17,9 +17,11 @@ import {
 import { sendAndRecord, type OutboxDeps, type SendAndRecordInput, type SendAndRecordResult } from "../src/lib/outbox";
 import type { Message } from "../src/lib/store/types";
 import { createThreadChoices, installThreadChoiceExpiry, THREAD_OPTIONS } from "../src/lib/thread-choices";
-import { createThreadReminders, startThreadReminders, type RemindDeps } from "../src/lib/threads/remind";
+import { createThreadReminders, REMIND_RECHECK_MAX, startThreadReminders, type RecheckVerdict, type RemindDeps } from "../src/lib/threads/remind";
+import { remindRecheck, type ThreadRecheckDeps } from "../src/lib/threads/recheck";
+import { fakeClock, gate } from "./call-fixture";
 import { nextReminderTime } from "../src/lib/threads/schedule";
-import { closeThreads, createThread, getThread, setThreadsFileForTests, updateThreads, type Thread } from "../src/lib/threads/store";
+import { CLOSED_REASON, closeThreads, createThread, getThread, setThreadsFileForTests, updateThreads, type Thread } from "../src/lib/threads/store";
 
 // Issue #292, Aufgabe 6: Zeitgeber der Erinnerungen mit fester Uhr, Attrappen
 // für Senden und Gesprächsprüfung, echtem Register und echter Ablage im Temp-Ordner.
@@ -499,6 +501,181 @@ describe("Nebenläufigkeit", () => {
     const open = (await threadChoices(t.id)).filter(c => c.state === "open");
     expect(open.length).toBe(1);
     expect(open[0].id).toBe(sent[0].choiceId);
+  });
+});
+
+describe("Prüfung vor der Erinnerung (anderswo erledigt)", () => {
+  /** Prüfung als Attrappe; zählt die Aufrufe und führt vorher optional etwas aus */
+  function recheckFake(verdict: RecheckVerdict | (() => Promise<RecheckVerdict>), before?: (t: Thread) => Promise<void>) {
+    const seen: Thread[] = [];
+    const fn = async (t: Thread) => {
+      seen.push(t);
+      if (before) await before(t);
+      return typeof verdict === "string" ? verdict : verdict();
+    };
+    return { fn, seen };
+  }
+
+  test("erledigt: still geschlossen mit „anderswo erledigt“, nichts gesendet, keine Rückfrage, Log nur mit ID", async () => {
+    const t = await due("Soll die Umstellung auf Opus 5.5 high später erneut angesagt werden?");
+    const check = recheckFake("done");
+    const r = await reminders({ recheck: check.fn }).tick();
+    expect(r).toMatchObject({ sent: 0, closed: 1 });
+    expect(sent.length).toBe(0);
+    expect(check.seen.map(x => x.id)).toEqual([t.id]);
+    const after = (await getThread(t.id))!;
+    expect(after).toMatchObject({ state: "closed", closedReason: CLOSED_REASON.doneElsewhere, closedAt: clock, reminders: 0 });
+    expect(CLOSED_REASON.doneElsewhere).toBe("anderswo erledigt");
+    expect(await threadChoices(t.id)).toEqual([]);
+    expect(logs).toContain(`[faeden] Faden ${t.id} still geschlossen (anderswo erledigt)`);
+    expect(logs.join("\n")).not.toContain("Opus");
+  });
+
+  test("offen: Erinnerung wie bisher", async () => {
+    const t = await due();
+    const check = recheckFake("open");
+    const r = await reminders({ recheck: check.fn }).tick();
+    expect(r.sent).toBe(1);
+    expect(check.seen.length).toBe(1);
+    expect((await getThread(t.id))!).toMatchObject({ state: "open", reminders: 1, hintPending: true });
+  });
+
+  test("Prüfung wirft: Erinnerung wie bisher, eine Log-Zeile mit ID", async () => {
+    const t = await due();
+    const r = await reminders({ recheck: async () => { throw new Error("Hamburg oder München?"); } }).tick();
+    expect(r.sent).toBe(1);
+    expect(logs).toContain(`[faeden] Faden ${t.id}: Prüfung vor der Erinnerung gescheitert, wird erinnert`);
+    expect(logs.join("\n")).not.toContain("Hamburg");
+  });
+
+  // Der echte Weg über recheckThread mit Attrappen für callAux und Belege
+  const realCheck = (reply: () => Promise<{ text: string; isError: boolean; disabled?: true }>, timeoutMs = 1_000, setTimer?: ThreadRecheckDeps["setTimer"]) =>
+    remindRecheck({
+      callAux: async () => reply(),
+      // createdAt setzt die Ablage nach der echten Uhr, also auch der Beleg
+      messagesSince: async () => [{ at: new Date(Date.now() + 1_000).toISOString(), role: "user", place: "Topic 12", text: "Hamburg, gebucht." }],
+      memorySince: async () => ({ facts: [], goals: [] }),
+      jobsSince: async () => [],
+      searchSince: async () => ({ facts: [], messages: [] }),
+      now: () => new Date(clock),
+      timeZone: () => "UTC",
+      timeoutMs,
+      setTimer,
+      log: line => logs.push(line),
+    });
+
+  test("über recheckThread: Modell sagt erledigt, geschlossen", async () => {
+    const t = await due();
+    clock += 60_000;
+    await reminders({ recheck: realCheck(async () => ({ text: JSON.stringify({ open: false, evidence: "In Topic 12 gebucht." }), isError: false })) }).tick();
+    expect(sent.length).toBe(0);
+    expect((await getThread(t.id))!.closedReason).toBe(CLOSED_REASON.doneElsewhere);
+  });
+
+  for (const [name, reply, timeoutMs] of [
+    ["Fehler", async () => ({ text: "", isError: true }), 1_000],
+    ["Ausnahme", async () => { throw new Error("x"); }, 1_000],
+    ["ungültiges JSON", async () => ({ text: "erledigt", isError: false }), 1_000],
+    ["abgeschaltetes Nebenmodell", async () => ({ text: "", isError: true, disabled: true as const }), 1_000],
+    ["Zeitüberschreitung", () => new Promise<never>(() => {}), 1],
+  ] as const) {
+    test(`über recheckThread: ${name} erinnert wie bisher`, async () => {
+      const t = await due();
+      clock += 60_000;
+      const timers = fakeClock();
+      const scheduled = gate<number>();
+      const pending = reminders({ recheck: realCheck(reply as never, timeoutMs, (fn, ms) => {
+        const timer = timers.setTimeout(fn, ms);
+        scheduled.open(ms);
+        return () => timers.clearTimeout(timer);
+      }) }).tick();
+      if (name === "Zeitüberschreitung") {
+        expect(await scheduled.promise).toBe(5_001);
+        await timers.advance(5_000);
+        expect(sent).toHaveLength(0);
+        await timers.advance(1);
+      }
+      const r = await pending;
+      expect(timers.pending()).toBe(0);
+      expect(r.sent).toBe(1);
+      expect((await getThread(t.id))!).toMatchObject({ state: "open", reminders: 1 });
+    }, 15_000);
+  }
+
+  test("Faden während der Prüfung beantwortet: bleibt mit seinem Grund geschlossen, nichts gesendet", async () => {
+    const t = await due();
+    const check = recheckFake("done", async () => {
+      await closeThreads(TOPIC, [t.nr], CLOSED_REASON.answered);
+    });
+    const r = await reminders({ recheck: check.fn }).tick();
+    expect(r.sent).toBe(0);
+    expect((await getThread(t.id))!).toMatchObject({ state: "closed", closedReason: CLOSED_REASON.answered });
+    expect(sent.length).toBe(0);
+  });
+
+  test("Auftrag in „sending“ während der Prüfung (zweiter Durchgang): nichts überschrieben, nicht geschlossen", async () => {
+    const t = await due();
+    const sending = { step: 1 as const, choiceId: "Fremd123", attempts: 1, state: "sending" as const, since: clock };
+    const check = recheckFake("done", async () => setFields(t.id, { reminder: sending }));
+    await reminders({ recheck: check.fn }).tick();
+    const after = (await getThread(t.id))!;
+    expect(after.state).toBe("open");
+    expect(after.reminder).toEqual(sending);
+    expect(sent.length).toBe(0);
+    expect(logs).toContain(`[faeden] Faden ${t.id}: während der Prüfung geändert, nichts überschrieben`);
+  });
+
+  test("„Später“ während der Prüfung: neuer Termin bleibt, nicht geschlossen", async () => {
+    const t = await due();
+    const later = clock + 86_400_000;
+    const check = recheckFake("done", async () => setFields(t.id, { nextReminderAt: later }));
+    await reminders({ recheck: check.fn }).tick();
+    expect((await getThread(t.id))!).toMatchObject({ state: "open", nextReminderAt: later });
+    expect(sent.length).toBe(0);
+  });
+
+  test("keine Prüfung, wo keine Erinnerung ansteht: zwei Erinnerungen schon raus, Stufe begonnen, Telegram fehlt", async () => {
+    const check = recheckFake("done");
+    const noAnswer = await due("Zwei schon?", TOPIC, { reminders: 2 });
+    const resumed = await due("Begonnen?", TOPIC, { reminder: { step: 1, attempts: 1, state: "ready", since: clock - 1 } });
+    const deferred = await due("Ohne Telegram?", DM);
+    await reminders({ recheck: check.fn, telegram: () => false }).tick();
+    expect(check.seen).toEqual([]);
+    // Geschlossene Fäden mit closedAt nach der Testuhr räumt die Ablage sofort ab: das Log zeigt den Grund
+    expect(logs.some(l => l.startsWith(`[faeden] Faden ${noAnswer.id} still geschlossen (keine Antwort`))).toBe(true);
+    expect((await getThread(resumed.id))!.state).toBe("open");
+    expect((await getThread(deferred.id))!.state).toBe("open");
+  });
+
+  test("Ruhezeit: keine Prüfung", async () => {
+    await due();
+    clock = Date.parse("2026-10-15T22:00:00Z");
+    const check = recheckFake("done");
+    await reminders({ recheck: check.fn }).tick();
+    expect(check.seen).toEqual([]);
+  });
+
+  test(`höchstens ${REMIND_RECHECK_MAX} Prüfungen je Durchgang, der Rest im nächsten`, async () => {
+    for (let i = 0; i < REMIND_RECHECK_MAX + 3; i++) await due(`P${i}?`);
+    const check = recheckFake("done");
+    const r = reminders({ recheck: check.fn });
+    expect((await r.tick()).closed).toBe(REMIND_RECHECK_MAX);
+    expect(check.seen.length).toBe(REMIND_RECHECK_MAX);
+    expect((await r.tick()).closed).toBe(3);
+    expect(sent.length).toBe(0);
+  });
+
+  test("nach „offen“ geprüft, zweite Stufe wird erneut geprüft", async () => {
+    const t = await due();
+    const check = recheckFake("open");
+    const r = reminders({ recheck: check.fn });
+    await r.tick();
+    clock = (await getThread(t.id))!.nextReminderAt!;
+    const done = recheckFake("done");
+    await reminders({ recheck: done.fn }).tick();
+    expect(sent.length).toBe(1);
+    expect(done.seen.length).toBe(1);
+    expect((await getThread(t.id))!).toMatchObject({ state: "closed", closedReason: CLOSED_REASON.doneElsewhere, reminders: 1 });
   });
 });
 

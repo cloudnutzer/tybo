@@ -6,7 +6,9 @@
  *
  *   bun run scripts/web-browser-check.ts
  *   bun run scripts/web-browser-check.ts --screenshots   # zusätzlich nach docs/webui/screenshots/
+ *   bun run scripts/web-browser-check.ts --nur sitzungen --screenshots   # Bild nach tmp/browser-check/
  *   bun run scripts/web-browser-check.ts --nur erinnerungen,einstellungen   # nur diese Abschnitte (ONLY_SECTIONS)
+ *   bun run scripts/web-browser-check.ts --agy --screenshots   # gegen laufenden web:dev, Port 3199; Konto mit --account
  *
  * Startet einen eigenen Web-Server mit Attrappe auf einem freien Port in
  * einem temporären Verzeichnis. Importiert src/bot.ts nicht.
@@ -23,7 +25,7 @@
  * Offline-Emulation trennt eine schon offene SSE-Verbindung nicht.
  */
 
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createConnection, createServer, type Socket } from "node:net";
@@ -64,17 +66,25 @@ import { createApprovalTurns, createBotChat } from "../src/web/bot-turn";
 import { CLAUDE_MODELS } from "../src/web/models";
 import { stripControlTags } from "../src/web/markdown";
 import { createWebServer } from "../src/web/server";
+import { SessionStore } from "../src/web/auth";
 import { accessIssuer } from "../src/web/access";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { ConversationStore } from "../src/web/store";
 import { DOCUMENTS } from "../tests/document-fixture";
 import { createRememberedNavigation, createTurnHold, isRecentSidebarMeta, sidebarMetaExpression, waitUntil, type SidebarMeta } from "./web-check-shared";
 
+// agy prüft ausschließlich den laufenden web:dev, bevor eigene Server entstehen.
+if (process.argv.includes("--agy")) {
+  await import(new URL("./web-agy-check.mjs", import.meta.url).href);
+  process.exit(0);
+}
+
 /**
  * --nur <abschnitt,...> (Issue #323): nur Abschnitte, die ihren eigenen
  * Demo-Server starten; der übrige Durchlauf entfällt
  */
 const ONLY_SECTIONS: Record<string, () => Promise<void>> = {
+  dateien: () => conversationFileChecks(),
   anhaenge: () => attachmentChecks(),
   titel: () => titleChecks(),
   topics: () => topicChecks(),
@@ -83,9 +93,11 @@ const ONLY_SECTIONS: Record<string, () => Promise<void>> = {
   einstellungen: () => settingsChecks(),
   seitenleiste: () => sidebarChecks(),
   geraet: () => deviceChecks(),
+  benachrichtigungen: () => pushChecks(),
   agenten: () => agentsManageChecks(),
   status: () => modelsStatusChecks(),
   abmelden: () => logoutChecks(),
+  sitzungen: () => sessionChecks(),
   motor: () => engineChecks(),
   schluessel: () => keysChecks(),
   routinen: () => routinesChecks(),
@@ -483,7 +495,7 @@ async function telegramChecks() {
       (await js<boolean>(`${shown("dm-group")} && ${shown("topic-group")} && ${shown("web-group")}`)) &&
       (await entryCount("dm-list")) === 1 && (await entryCount("conversation-list")) === 2);
     check(`${label}: aktuelle Topics oben, ältere eingeklappt`,
-      JSON.stringify(await entryTitles("topic-list")) === JSON.stringify(["Recherche", "Pipeline", "Finanzen", "Strategie"]) &&
+      JSON.stringify(await entryTitles("topic-list")) === JSON.stringify(["Recherche", "Pipeline", "Dateiablage", "Finanzen", "Strategie"]) &&
       (await js<string>(`document.getElementById("older-label").textContent`)) === "Ältere Topics (2)" &&
       (await js<string>(`document.getElementById("older-toggle").getAttribute("aria-expanded")`)) === "false" &&
       !(await js<boolean>(shown("older-list"))), (await entryTitles("topic-list")).join(", "));
@@ -2306,13 +2318,13 @@ async function engineChecks() {
         const url = `${d.server.url}/`;
         // --- Einstellungen: Abschnitt „Motor" ---
         await goto(`${url}#/einstellungen/modelle`);
-        await waitFor(`!!document.getElementById("settings-g-engine-default") && document.querySelectorAll(".settings-engine-overrides li").length === 2 && document.querySelectorAll("#settings-panel .settings-engines li").length === 4 && !!document.getElementById("settings-g-engine-opencodeModel")`);
+        await waitFor(`!!document.getElementById("settings-g-engine-default") && document.querySelectorAll(".settings-engine-overrides li").length === 2 && document.querySelectorAll("#settings-panel .settings-engines li").length === 5 && !!document.getElementById("settings-g-engine-opencodeModel")`);
         check(`${label}: Abschnitt „Motor" ganz oben im Reiter Modelle`,
           await js<boolean>(`(() => { const h = document.querySelector("#settings-panel h3"); const list = document.getElementById("settings-g-title-defaults");
             return h && h.textContent === "Motor" && !!list && (h.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING) > 0; })()`));
         check(`${label}: Verfügbarkeit je Motor aus der Attrappe`,
           JSON.stringify(await js<string[]>(`[...document.querySelectorAll("#settings-panel .settings-engines .settings-key-state")].map(e => e.textContent)`)) ===
-            JSON.stringify(["angemeldet, Version 2.1.281", "angemeldet, Version 0.155.1", "nicht installiert", "angemeldet"]));
+            JSON.stringify(["angemeldet, Version 2.1.281", "angemeldet, Version 0.155.1", "nicht installiert", "angemeldet", "bereit; Schlüssel, bezahlt je Verbrauch"]));
         check(`${label}: Standard-Motor, Codex-Modell mit Platzhalter, Rechte „Voller Zugriff (Standard)"`,
           (await js<string>(`document.getElementById("settings-g-engine-default").options[0].textContent`)) === "Standard (Claude Code, Voreinstellung)" &&
             (await js<string>(`document.getElementById("settings-g-engine-codexModel").placeholder`)) === "Standard aus der Codex-Konfiguration" &&
@@ -2327,7 +2339,7 @@ async function engineChecks() {
         // --- Gruppe „OpenCode" (Issue #129) ---
         check(`${label}: OpenCode im Standard-Motor wählbar`,
           JSON.stringify(await js<string[]>(`[...document.getElementById("settings-g-engine-default").options].slice(1).map(o => o.textContent)`)) ===
-            JSON.stringify(["Claude Code", "Codex", "OpenCode", "Anthropic API"]));
+            JSON.stringify(["Claude Code", "Codex", "OpenCode", "Anthropic API", "Google Antigravity; Schlüssel, bezahlt je Verbrauch"]));
         check(`${label}: OpenCode-Modell aus der Attrappe, OpenRouter zuerst, Standard bleibt gewählt`,
           JSON.stringify(await js<string[]>(`[...document.getElementById("settings-g-engine-opencodeModel").options].map(o => o.textContent)`)) ===
             JSON.stringify(["Standard aus der OpenCode-Konfiguration", "openrouter/anthropic/claude-opus-5.5", "openrouter/moonshotai/kimi-k2", "openrouter/openai/gpt-5.5", "openai/gpt-5.5", "Eigenes Modell …"]) &&
@@ -2968,6 +2980,15 @@ async function modelsStatusChecks() {
               // Motoren (Issue #126) stehen in derselben Listenform, aber mit eigenem Zustand
               (await count(".settings-keys:not(.settings-engines) li")) > 10 && (await noHorizontalScroll(size.width)));
           await shoot(`einstellungen-status-${size.width}${suffix}`);
+          const permissionSection = '[aria-labelledby="settings-g-title-claude-permissions"]';
+          await js(`document.querySelector(${JSON.stringify(permissionSection)}).scrollIntoView({ block: "start" })`);
+          check(`${label}: Claude-Dateirechte mit Warnungen, Listenstand und ohne seitliches Scrollen`, await js<boolean>(`(() => {
+            const section = document.querySelector(${JSON.stringify(permissionSection)});
+            return section.querySelectorAll(".settings-permission-warning").length === 2 &&
+              ["Pauschal erlaubt", "Verbot ohne Wirkung", "2026-11-29", "von Hand"].every(text => section.textContent.includes(text)) &&
+              section.scrollWidth <= section.clientWidth;
+          })()`) && await noHorizontalScroll(size.width));
+          await shoot(`issue-946-claude-dateirechte-${size.width}${suffix}`);
           // Werkzeuge (Issue #667): Demo-Werte, Tastatur, Aktualisieren und lange Namen.
           const engineSection = '[aria-labelledby="settings-g-title-engines"]';
           const codexDetails = '.settings-status-engines [data-engine="codex"] details';
@@ -2996,10 +3017,10 @@ async function modelsStatusChecks() {
             }
           };
           await js(`document.querySelector(${JSON.stringify(engineSection)}).scrollIntoView({ block: "start" })`);
-          check(`${label}: vier Motorzeilen mit Werkzeugen, Maßstab, Notizen-Lücken und Hinweis`, await js<boolean>(`(() => {
+          check(`${label}: fünf Motorzeilen mit Werkzeugen, Maßstab, Notizen-Lücken und Hinweis`, await js<boolean>(`(() => {
             const list = document.querySelector(".settings-status-engines");
             const text = engine => list.querySelector('[data-engine="' + engine + '"] .settings-engine-tools-summary').textContent;
-            return list.children.length === 4 && list.querySelectorAll(".settings-engine-tools-label").length === 4 &&
+            return list.children.length === 5 && list.querySelectorAll(".settings-engine-tools-label").length === 5 &&
               text("claude") === "2 MCP-Server, 1 Skill, Notizen · Maßstab" &&
               text("codex").includes("1 Hinweis") && text("opencode").includes("Fehlt: 1 MCP-Server, Notizen") &&
               text("api").includes("Fehlt: 1 MCP-Server, Notizen") &&
@@ -3012,6 +3033,15 @@ async function modelsStatusChecks() {
             });
           })()`));
           await shootTools(`einstellungen-status-werkzeuge-${size.width}${suffix}`, false);
+          const agyDetails = '.settings-status-engines [data-engine="agy"] details';
+          await js(`document.querySelector(${JSON.stringify(agyDetails)}).open = true`);
+          check(`${label}: agy mit Testfreigabe, native Quellen, Skill-Status, Konflikt und Kontogrenzen sichtbar`, await js<boolean>(`(() => {
+            const row = document.querySelector('.settings-status-engines [data-engine="agy"]');
+            const text = row.textContent;
+            return ["bereit; Schlüssel, bezahlt je Verbrauch", "nativ in agy", "Version für Skills nicht geprüft", "Regelkonflikt", "Konto-Konnektoren", "nicht freigegeben"].every(t => text.includes(t));
+          })()`) && await toolsFit());
+          await shootTools(`issue-857-agy-werkzeuge-${size.width}${suffix}`, false);
+          await js(`document.querySelector(${JSON.stringify(agyDetails)}).open = false`);
           await js(`document.querySelector(${JSON.stringify(codexSummary)}).focus()`);
           await pressKey("Enter", "Enter", 13, "\r");
           check(`${label}: Einzelheiten per Enter geöffnet, Fokusring sichtbar`,
@@ -3072,6 +3102,43 @@ async function modelsStatusChecks() {
   }
 }
 
+/** Issue #950: Sitzungsliste und Einzelabmeldung mit ausschließlich erfundenen Daten. */
+async function sessionChecks() {
+  const dataDir = join(dir, "session-list");
+  const sessionFile = join(dataDir, "sessions.json");
+  const sessions = new SessionStore({ file: sessionFile, password: PASSWORD });
+  for (const origin of ["heimnetz", "tunnel", "werkzeug", "unbekannt"] as const) await sessions.create(origin);
+  const s = await createWebServer({ host: "127.0.0.1", port: 0, password: PASSWORD, allowedHosts: [] }, {
+    sessionFile, dataDir: join(dataDir, "web"), settings: createDemoSettings(), status: createDemoStatus(), log: () => {},
+  });
+  const list = `document.querySelector('ul[aria-label="Browser-Sitzungen"]')`;
+  try {
+    await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+    await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 1100, mobile: true, deviceScaleFactor: 1 });
+    await goto(s.url + "/login");
+    await js(`fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: ${JSON.stringify(PASSWORD)} }) })`);
+    await goto(s.url + "/#/einstellungen/status");
+    check("Sitzungen: fünf Herkünfte und eigener Browser", await waitFor(`${list}?.children.length === 5 && ${list}.textContent.includes("Dieser Browser")`));
+    check("Sitzungen: Zeiten, Kennung und alle Herkünfte", await js<boolean>(`["Angelegt", "Zuletzt benutzt", "Kennung", "Loopback", "Tunnel", "Heimnetz", "Werkzeug", "Unbekannt"].every(t => ${list}.textContent.includes(t))`));
+    await js(`${list}.previousElementSibling.scrollIntoView({ block: "start" })`);
+    check("Sitzungen: 390 px ohne seitliches Scrollen", await noHorizontalScroll(390));
+    check("Sitzungen: Abmelden mindestens 44 px", await js<boolean>(`[...${list}.querySelectorAll("button")].every(b => b.getBoundingClientRect().height >= 44)`));
+    if (process.argv.includes("--screenshots")) {
+      const { data } = await cdp("Page.captureScreenshot", { format: "png" });
+      const out = join(import.meta.dir, "..", "tmp", "browser-check");
+      await mkdir(out, { recursive: true });
+      await Bun.write(join(out, "sitzungen-390-hell.png"), Buffer.from(data, "base64"));
+      console.log("Bild tmp/browser-check/sitzungen-390-hell.png");
+    }
+    await js(`${list}.children[1].querySelector("button").click()`);
+    check("Sitzungen: Fokus auf Abbrechen", await waitFor(`document.activeElement?.textContent === "Abbrechen"`));
+    await js(`${list}.querySelector('[data-focus-key^="session-confirm-"]').click()`);
+    check("Sitzungen: einzelne Abmeldung erhält eigene Sitzung", await waitFor(`${list}.children.length === 4 && ${list}.textContent.includes("Dieser Browser")`));
+    await js(`${list}.children[0].querySelector("button").click(); ${list}.querySelector('[data-focus-key^="session-confirm-"]').click()`);
+    check("Sitzungen: eigene Abmeldung führt zur Anmeldung", await waitFor(`location.pathname === "/login"`));
+  } finally { await s.stop(); }
+}
+
 /** Issue #584: echte Browser-Anmeldung, Rückfrage und Umleitung nach fremdem Widerruf. */
 async function logoutChecks() {
   const shots = process.argv.includes("--screenshots");
@@ -3103,6 +3170,33 @@ async function logoutChecks() {
       try {
         await loginBrowser();
         const other = await loginOther();
+        // Issue #634: Tokens bleiben im Prüfprozess, die Oberfläche bekommt nur die Liste.
+        const apps = [];
+        for (const name of ["Test-App", "L".repeat(40)]) {
+          const res = await fetch(s.url + "/api/devices", { method: "POST", headers: { cookie: other, origin: s.url }, body: JSON.stringify({ name }) });
+          check(`${label}: App per API gekoppelt`, res.status === 201);
+          apps.push(await res.json() as { id: string; token: string });
+        }
+        check(`${label}: App genutzt`, (await fetch(s.url + "/api/me", { headers: { authorization: `Bearer ${apps[0].token}` } })).status === 200);
+        await js(`${focus("app-devices-refresh")}.click()`);
+        const appList = `document.querySelector('ul[aria-label="Gekoppelte Apps"]')`;
+        check(`${label}: Apps mit Datum und Nutzung sichtbar`, await waitFor(`${appList} && ${appList}.children.length === 2 && ${appList}.textContent.includes("Zuletzt genutzt") && ${appList}.textContent.includes("Noch nie genutzt") && ${appList}.textContent.includes("Gekoppelt am")`));
+        await js(`${appList}.scrollIntoView({ block: "center" })`);
+        check(`${label}: App-Liste ohne seitliches Scrollen`, await noHorizontalScroll(size.width));
+        if (size.mobile) check(`${label}: Widerrufen mindestens 44 px`, await js<boolean>(`Array.from(${appList}.querySelectorAll("button")).every(e => e.getBoundingClientRect().height >= 44)`));
+        if (shots) {
+          const { data } = await cdp("Page.captureScreenshot", { format: "png" });
+          const name = `einstellungen-apps-${size.width}${scheme === "dark" ? "-dunkel" : ""}.png`;
+          await Bun.write(join(out, name), Buffer.from(data, "base64"));
+          console.log(`Bild ${name}`);
+        }
+        await js(`${focus("app-device-revoke-" + apps[0].id)}.click()`);
+        check(`${label}: App-Widerruf fragt nach, Fokus auf Abbrechen`, await waitFor(`document.activeElement === ${focus("app-device-cancel-" + apps[0].id)}`));
+        await js(`${focus("app-device-cancel-" + apps[0].id)}.click()`);
+        check(`${label}: Abbrechen erhält App-Zugang`, (await fetch(s.url + "/api/me", { headers: { authorization: `Bearer ${apps[0].token}` } })).status === 200);
+        await js(`${focus("app-device-revoke-" + apps[0].id)}.click(); ${focus("app-device-confirm-" + apps[0].id)}.click()`);
+        check(`${label}: bestätigter Widerruf entfernt genau die App`, await waitFor(`${appList}.children.length === 1`));
+        check(`${label}: widerrufene App bekommt 401`, (await fetch(s.url + "/api/me", { headers: { authorization: `Bearer ${apps[0].token}` } })).status === 401);
         await js(`${focus("status-logout-all")}.click()`);
         check(`${label}: Rückfrage, Abbrechen fokussiert und eigene Sitzung vorausgewählt`,
           await waitFor(`document.activeElement === ${focus("status-logout-no")} && ${focus("status-logout-current")}.value === "keep"`));
@@ -3120,7 +3214,9 @@ async function logoutChecks() {
         check(`${label}: Abbrechen lässt das andere Gerät angemeldet`,
           (await fetch(s.url + "/api/me", { headers: { cookie: other } })).status === 200);
         await js(`${focus("status-logout-all")}.click(); ${focus("status-logout-yes")}.click()`);
-        check(`${label}: Erfolg sichtbar, eigene Sitzung bleibt`, await waitFor(`document.querySelector("#settings-panel").textContent.includes("Die anderen Geräte sind abgemeldet")`));
+        check(`${label}: Erfolg sichtbar, eigene Sitzung bleibt`, await waitFor(`document.querySelector("#settings-panel").textContent.includes("alle gekoppelten Apps widerrufen")`));
+        check(`${label}: alle Apps auch in der Liste entfernt`, await waitFor(`${appList}.children.length === 0`));
+        check(`${label}: zweite App ebenfalls widerrufen`, (await fetch(s.url + "/api/me", { headers: { authorization: `Bearer ${apps[1].token}` } })).status === 401);
         check(`${label}: anderes Gerät ungültig`, (await fetch(s.url + "/api/me", { headers: { cookie: other } })).status === 401);
         await js(`${focus("status-logout-all")}.click(); const select = ${focus("status-logout-current")}; select.value = "logout"; select.dispatchEvent(new Event("change")); ${focus("status-logout-yes")}.click()`);
         check(`${label}: eigene Sitzung auf Wunsch beendet, Login sichtbar`, await waitFor(`location.pathname === "/login"`));
@@ -4345,7 +4441,7 @@ async function jobViewChecks() {
   const out = join(import.meta.dir, "..", "docs", "webui", "screenshots");
   const selected = (id: string) => `document.querySelector('[data-job-id="${id}"]')`;
   const action = (id: string, name: string) => `${selected(id)}.querySelector('[data-job-action="${id}:${name}"]')`;
-  const ready = `document.getElementById("main").dataset.view === "jobs" && document.querySelectorAll("#jobs-body .job-item").length === 3`;
+  const ready = `document.getElementById("main").dataset.view === "jobs" && document.querySelectorAll("#jobs-body .job-item").length === 5`;
   for (const scheme of shots ? ["light", "dark"] : ["light"]) {
     await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] });
     for (const size of [{ width: 1280, height: 900, mobile: false }, { width: 390, height: 844, mobile: true }]) {
@@ -4372,7 +4468,8 @@ async function jobViewChecks() {
         await js(`document.getElementById("open-jobs").click()`);
         await waitFor(ready);
         check(`${label}: Liste, Reihenfolge, Fokus und Adresse`, await js<boolean>(`location.hash === "#/jobs" && document.activeElement.id === "jobs-title" && document.querySelector("#jobs-body .job-item").dataset.phase === "waiting" && document.getElementById("open-jobs").getAttribute("aria-current") === "page"`));
-        check(`${label}: alle Status, Arbeitszeit, Lauf und Gespräch`, await js<boolean>(`["wartet auf dich", "läuft", "abgebrochen", "Arbeitszeit", "Lauf 1", "Strategie"].every(t => document.getElementById("jobs-body").textContent.includes(t))`));
+        check(`${label}: alle Status, Arbeitszeit, Lauf und Gespräch`, await js<boolean>(`["wartet auf dich", "wartet auf Platz", "Position 1", "Position 2", "Simulator-Platz", "Dringend (--sofort)", "läuft", "abgebrochen", "Arbeitszeit", "Lauf 1", "Strategie"].every(t => document.getElementById("jobs-body").textContent.includes(t))`));
+        check(`${label}: Platzreihenfolge`, await js<boolean>(`JSON.stringify([...document.querySelectorAll('[data-phase="queued"]')].map(j => j.dataset.jobId)) === JSON.stringify(["${DEMO_JOB_IDS.queued}", "${DEMO_JOB_IDS.queuedSecond}"])`));
         check(`${label}: kein seitliches Scrollen`, await noHorizontalScroll(size.width));
         await shoot("liste");
         await js(`${selected(DEMO_JOB_IDS.waiting)}.querySelector("summary").click()`);
@@ -4405,7 +4502,10 @@ async function jobViewChecks() {
         check(`${label}: Fortsetzen, neuer Lauf ohne alten Bericht`, await js<boolean>(`!${action(DEMO_JOB_IDS.aborted, "report")} && ${selected(DEMO_JOB_IDS.aborted)}.dataset.phase === "running"`));
         await js(`${selected(DEMO_JOB_IDS.waiting)}.querySelector("summary").click(); ${selected(DEMO_JOB_IDS.waiting)}.querySelector('[data-key="a1"]').click()`);
         await waitFor(`${selected(DEMO_JOB_IDS.waiting)}.dataset.phase === "running"`);
-        check(`${label}: Antwort gilt auch in Telegram und Pille zählt laufende`, (await choices.decideInTelegram(DEMO_JOB_CHOICE, "a2")).status === "already" && await js<boolean>(`document.getElementById("jobs-count").textContent === "2" && document.getElementById("jobs-count").dataset.waiting === "false"`));
+        check(`${label}: Antwort gilt auch in Telegram und Pille zählt laufende und platzwartende`, (await choices.decideInTelegram(DEMO_JOB_CHOICE, "a2")).status === "already" && await js<boolean>(`document.getElementById("jobs-count").textContent === "4" && document.getElementById("jobs-count").dataset.waiting === "false" && document.getElementById("jobs-count").getAttribute("aria-label") === "2 Jobs laufen, 2 warten auf Platz"`));
+        await js(`${action(DEMO_JOB_IDS.queued, "stop")}.click(); ${action(DEMO_JOB_IDS.queued, "confirm")}.click()`);
+        await waitFor(`${selected(DEMO_JOB_IDS.queued)}.dataset.phase === "ended"`);
+        check(`${label}: Stoppen in der Schlange rückt Position nach`, await js<boolean>(`${selected(DEMO_JOB_IDS.queuedSecond)}.textContent.includes("Position 1") && !${action(DEMO_JOB_IDS.queued, "resume")}`));
         if (size.width === 1280 && scheme === "light") {
           await jobs.act(DEMO_JOB_IDS.waiting, "stop", "browser-poll-00000001", 2);
           await waitFor(`${selected(DEMO_JOB_IDS.waiting)}.dataset.phase === "ended"`, 13_000);
@@ -5557,6 +5657,30 @@ async function pushChecks() {
       (await pushState()) === "server-off" && !(await js<boolean>(`!!document.querySelector("#settings [role=radiogroup][aria-labelledby=push-switch-label]")`))
         && !(await panelText()).includes("Andere Geräte"), await panelText());
     await shootAll("nicht-eingerichtet", demo.server.url.replace(/\/$/, ""), `document.querySelector("#settings [data-push-state]")`);
+
+    // APNs in derselben Liste, auch ohne Web-Push-Schlüssel und ohne PushManager.
+    const app = await js<{ id: string; token: string }>(`fetch("/api/devices", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Demo-App" }) }).then(r => r.json())`);
+    const address = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("hex");
+    const registered = await fetch(demo.server.url + "/api/push/apns", { method: "POST", headers: { authorization: `Bearer ${app.token}` },
+      body: JSON.stringify({ token: address, name: "Demo-App", appVersion: "1.0", environment: "sandbox" }) });
+    check("APNs: Anmeldung in der lokalen Demo ohne Apple-Schlüssel", registered.status === 201);
+    await openPush(demo.server.url);
+    check("APNs: iPhone-App mit vier Schaltern trotz fehlender Web-Push-Schlüssel",
+      await waitFor(`document.querySelectorAll("#settings [data-device='${app.id}'] [data-push-setting]").length === 4`)
+        && (await panelText()).includes("iPhone-App") && !(await panelText()).includes("Test senden"));
+    await js(`[...document.querySelectorAll("#settings [data-push-setting=preview] button")].find(b => b.textContent === "An").click()`);
+    check("APNs: Inhalt zeigen speichert am App-Gerät", await waitFor(`document.querySelector("#settings [data-push-setting=preview] [aria-checked=true]")?.textContent === "An"`)
+      && (await serverPush()).devices.find((d: any) => d.id === app.id)?.settings.preview === true);
+    await shootAll("iphone-app", demo.server.url, `document.querySelectorAll("#settings [data-push-setting]").length === 4`,
+      () => js(`document.querySelector("#settings [data-device='${app.id}']").scrollIntoView({ block: "start" })`));
+    await openPush(demo.server.url);
+    await waitFor(`document.querySelector("#settings [data-device='${app.id}']")`);
+    await clickText("Entfernen");
+    check("APNs: Entfernen erklärt verbleibende Kopplung", (await panelText()).includes("Die App bleibt gekoppelt.") && (await panelText()).includes("Mitteilungen entfernen?"));
+    await js(`document.querySelector("#settings .settings-device-confirm").click()`);
+    check("APNs: entfernt, Geräte-Bearer bleibt gültig", await waitFor(`!document.querySelector("#settings [data-device='${app.id}']")`)
+      && (await fetch(demo.server.url + "/api/me", { headers: { authorization: `Bearer ${app.token}` } })).status === 200);
+    await fetch(demo.server.url + `/api/devices/${app.id}`, { method: "DELETE", headers: { authorization: `Bearer ${app.token}` } });
     await unmock(id);
 
     // --- Erklärungen statt Schalter ---------------------------------------------
@@ -5983,6 +6107,7 @@ try {
   await choiceChecks();
   await jobViewChecks();
   await pipelineViewChecks();
+  await conversationFileChecks();
   await jobResumeChoiceChecks();
   await jobQuestionChecks();
   await jobReturnChecks();
@@ -6058,6 +6183,120 @@ try {
 
 console.log(failures ? `\n${failures} Prüfung(en) fehlgeschlagen` : "\nAlle Prüfungen bestanden");
 process.exit(failures ? 1 : 0);
+
+/** Dateiverzeichnis mit 222 Dateien, echten Karten und Sprung über mehrere Verlaufsseiten. */
+async function conversationFileChecks() {
+  const shots = process.argv.includes("--screenshots");
+  const out = join(import.meta.dir, "..", "docs", "webui", "screenshots");
+  const dialog = "document.querySelector('.conversation-files-dialog')";
+  const items = "document.querySelectorAll('.conversation-file-item')";
+  for (const scheme of ["light", "dark"] as const) {
+    await emulateScheme(scheme);
+    for (const width of [390, 1280]) {
+      const label = `Dateien ${width} px ${scheme}`;
+      await cdp("Emulation.setDeviceMetricsOverride", { width, height: 900, mobile: width === 390, deviceScaleFactor: 1 });
+      await cdp("Emulation.setTouchEmulationEnabled", { enabled: width === 390, maxTouchPoints: 1 });
+      const d = await startDemoServer({ host: "127.0.0.1", port: 0, password: PASSWORD, allowedHosts: [] }, { log() {} });
+      const shoot = async (part: string) => {
+        if (!shots) return;
+        const { data } = await cdp("Page.captureScreenshot", { format: "png" });
+        const name = `dateien-${part}-${width}-${scheme === "dark" ? "dunkel" : "hell"}.png`;
+        await Bun.write(join(out, name), Buffer.from(data, "base64"));
+        console.log(`Bild ${name}`);
+      };
+      try {
+        await goto(d.server.url + "/");
+        await gotoRemembered(d.server.url + "/", "topic-927");
+        await js(`window.WebTheme.choose("system")`);
+        check(`${label}: Zähler 222 im Gespräch`, await waitFor(`document.getElementById("conversation-files-count").textContent === "222"`));
+        check(`${label}: richtige Darstellung`, await bodyBg() === (scheme === "dark" ? DARK_BG : LIGHT_BG));
+        check(`${label}: Kopfzeile ohne Überlappung`, await js<boolean>(`(() => {
+          const ids = ['menu','chat-title','conversation-files','conversation-menu'];
+          const rects = ids.map(id => document.getElementById(id)).filter(e => e.getClientRects().length).map(e => e.getBoundingClientRect());
+          return rects.every((r,i) => r.left >= 0 && r.right <= innerWidth && (!i || r.left >= rects[i-1].right - 1));
+        })()`));
+        await js(`window.__fileRequests = []; window.__fileFetch = window.fetch;
+          window.fetch = (...args) => { const url = String(args[0]); if (url.includes('/files') || url.includes('/messages?before=')) window.__fileRequests.push(url); return window.__fileFetch(...args); };
+          window.__fileStarted = performance.now(); document.getElementById('conversation-files').click();`);
+        const loaded = await waitFor(`${items}.length === 51`);
+        const elapsed = await js<number>(`performance.now() - window.__fileStarted`);
+        check(`${label}: erste Seite unter 1 s`, loaded && elapsed < 1000, `${Math.round(elapsed)} ms, 222 Einträge`);
+        check(`${label}: eine Listenanfrage`, await js<boolean>(`window.__fileRequests.filter(url => url.includes('/files')).length === 1`));
+        check(`${label}: Fokus und Dateikarten`, await js<boolean>(`${dialog}.open && document.activeElement.textContent === 'Schließen'
+          && [...${items}].every(item => item.querySelector('.file-card') && item.querySelector('.file-size') && item.querySelector('.conversation-file-jump'))`));
+        check(`${label}: kein Querscroll`, await noHorizontalScroll(width) && await js<boolean>(`${dialog}.scrollWidth <= ${dialog}.clientWidth`));
+        if (width === 390) {
+          const small = await js<string[]>(`[document.getElementById('conversation-files'), ...${dialog}.querySelectorAll('button,a,input')]
+            .filter(e => e.getClientRects().length && !e.hidden).filter(e => { const r=e.getBoundingClientRect();return r.width<44 || r.height<44; }).map(e=>e.textContent || e.tagName)`);
+          check(`${label}: alle Trefferflächen mindestens 44 px`, small.length === 0, small.join(", "));
+        }
+        await shoot("liste");
+        await js(`Array.from(${dialog}.querySelectorAll('button')).find(b => b.textContent === 'Weitere Dateien laden').click()`);
+        check(`${label}: nächste Seite ohne doppelte Einträge`, await waitFor(`${items}.length === 101 && new Set([...${items}].map(item => item.dataset.fileKey)).size === 101`));
+        await js(`${dialog}.querySelector('[data-filter="image"]').click()`);
+        check(`${label}: Bilder aus beiden Quellen`, await waitFor(`${items}.length === 2 && ${dialog}.querySelectorAll('.file-preview').length === 2`));
+        await js(`${dialog}.querySelector('[data-filter="media"]').click()`);
+        check(`${label}: Audio und abgelaufenes Video`, await waitFor(`${items}.length === 2 && ${dialog}.textContent.includes('Datei abgelaufen')`));
+        check(`${label}: abgelaufene Datei ohne Download`, await js<boolean>(`!${dialog}.querySelector('.file-expired').closest('.file').querySelector('.file-download')`));
+        await shoot("medien");
+        await js(`${dialog}.querySelector('[data-filter="uploaded"]').click()`);
+        check(`${label}: eigene Web-Uploads`, await waitFor(`${items}.length === 2 && [...${items}].every(item => item.querySelector('.conversation-file-meta').textContent.includes('Du'))`));
+        check(`${label}: eigene Downloads funktionieren`, await js<boolean>(`Promise.all([...${dialog}.querySelectorAll('a.file-download')].map(a=>fetch(a.href).then(r=>r.ok))).then(values=>values.length===2 && values.every(Boolean))`));
+        const uploadId = await js<string>(`${dialog}.querySelector('.file-preview').closest('.conversation-file-item').dataset.fileKey.slice('upload:'.length)`);
+        await rm(join(d.dir, "uploads", "topic-927", uploadId), { recursive: true, force: true });
+        await js(`${dialog}.querySelector('[data-filter="uploaded"]').click()`);
+        check(`${label}: gelöschter Upload ohne defekte Vorschau oder Download`, await waitFor(`${dialog}.querySelector('.file-expired')
+          && !${dialog}.querySelector('.file-expired').closest('.file').querySelector('.file-preview,.file-download')`));
+        await js(`(() => { ${dialog}.querySelector('[data-filter="document"]').click(); const search = ${dialog}.querySelector('input'); search.value='startnotiz'; search.dispatchEvent(new Event('input')); })()`);
+        check(`${label}: Suche findet alte Datei`, await waitFor(`${items}.length === 1 && ${dialog}.textContent.includes('Startnotiz.md')`));
+        check(`${label}: Sprungziel fehlt auf erster Verlaufsseite`, await js<boolean>(`!document.querySelector('[data-message-id="datei-000"]')`));
+        await js(`${dialog}.querySelector('.conversation-file-jump').click()`);
+        check(`${label}: ältere Seiten geladen und Ziel hervorgehoben`, await waitFor(`document.querySelector('[data-message-id="datei-000"][data-file-target]') && document.activeElement.getAttribute('data-message-id') === 'datei-000'`));
+        const pages = await js<number>(`window.__fileRequests.filter(url => url.includes('/messages?before=')).length`);
+        check(`${label}: Sprung hat mehr als eine Seite geladen`, pages >= 2 && pages <= 20, `${pages} Seiten`);
+        check(`${label}: Ziel sichtbar im Verlauf`, await js<boolean>(`(() => { const r=document.querySelector('[data-file-target]')?.getBoundingClientRect();const log=document.getElementById('chat-log').getBoundingClientRect();return !!r && r.bottom>log.top && r.top<log.bottom; })()`));
+        await shoot("verlauf");
+        await js(`document.getElementById('conversation-files').click()`);
+        await waitFor(`${items}.length === 1`);
+        await js(`${dialog}.querySelector('input').value='nicht-vorhanden'; ${dialog}.querySelector('input').dispatchEvent(new Event('input'));`);
+        check(`${label}: leerer Suchtreffer erklärt`, await waitFor(`${dialog}.textContent.includes('Keine Dateien passen zur Auswahl.') && ${items}.length === 0`));
+        await pressKey("Escape", "Escape", 27);
+        check(`${label}: Escape schließt, Fokus zurück`, await waitFor(`!${dialog} && document.activeElement.id === 'conversation-files'`));
+        // Textmeldungen und wiederholte Ablage-IDs dürfen keine neuen Dateien zählen.
+        const firstFile = (await (await fetch(`${d.server.url}/api/conversations/topic-927/files`)).json()).files.find((entry: { uploaded: boolean }) => !entry.uploaded).file;
+        d.receiveNotice("topic-927", "datei", "Datei nochmals geteilt", firstFile);
+        d.receiveNotice("topic-927", "watchdog", "Alles ruhig");
+        await waitFor(`document.getElementById('chat-log').textContent.includes('Alles ruhig')`);
+        check(`${label}: gleiche Datei und Text ändern Anzahl nicht`, await js<boolean>(`document.getElementById('conversation-files-count').textContent === '222'`));
+        const fresh = { id: crypto.randomUUID(), name: "Neue Datei.txt", size: 12, mime: "text/plain" };
+        const beforeLive = await js<number>(`window.__fileRequests.length`);
+        d.receiveNotice("topic-927", "datei", "Neue Datei", fresh);
+        check(`${label}: Live-Datei erhöht Anzahl ohne Abfrage`, await waitFor(`document.getElementById('conversation-files-count').textContent === '223'`) && await js<boolean>(`window.__fileRequests.length === ${beforeLive}`));
+        await js(`window.fetch = (...args) => String(args[0]).includes('/files?') && !String(args[0]).includes('count=1')
+          ? Promise.resolve(new Response(JSON.stringify({error:'Dateien gerade nicht lesbar.'}), {status:503})) : window.__fileFetch(...args);
+          document.getElementById('conversation-files').click();`);
+        check(`${label}: Lesefehler statt leerer Liste`, await waitFor(`${dialog}.querySelector('.actions-error')?.textContent.includes('nicht lesbar')`));
+        await js(`window.fetch=window.__fileFetch; [...${dialog}.querySelectorAll('button')].find(b=>b.textContent==='Erneut laden').click();`);
+        check(`${label}: Wiederholen erholt sich`, await waitFor(`${dialog}.textContent.includes('Keine Dateien passen zur Auswahl.')`));
+        // Eine verspätete Liste darf eine inzwischen per Live-Ereignis gezählte Datei nicht zurücknehmen.
+        await js(`${dialog}.close(); window.__releaseFiles = null;
+          window.fetch = async (...args) => { const response = await window.__fileFetch(...args);
+            if (!String(args[0]).includes('/files?')) return response;
+            const body = await response.text(); return new Promise(resolve => { window.__releaseFiles = () => resolve(new Response(body, { status: response.status })); }); };
+          document.getElementById('conversation-files').click();`);
+        if (!(await waitFor(`typeof window.__releaseFiles === 'function'`))) throw new Error("Verzögerte Dateiliste fehlt");
+        d.receiveNotice("topic-927", "datei", "Datei während des Ladens", { ...fresh, id: crypto.randomUUID() });
+        await waitFor(`document.getElementById('conversation-files-count').textContent === '224'`);
+        await js(`window.__releaseFiles(); window.fetch = window.__fileFetch;`);
+        check(`${label}: Live-Zähler übersteht verspätete Listenantwort`, await waitFor(`${dialog}.textContent.includes('Neue Dateien im Gespräch.')
+          && ![...${dialog}.querySelectorAll('button')].find(b => b.textContent === 'Erneut laden').hidden
+          && ![...${dialog}.querySelectorAll('button')].find(b => b.textContent === 'Weitere Dateien laden').disabled
+          && document.getElementById('conversation-files-count').textContent === '224'`));
+      } finally { await d.stop(); }
+    }
+  }
+  await cdp("Emulation.setTouchEmulationEnabled", { enabled: false });
+}
 
 /** Pipeline-Ansicht mit vier Zuständen; WEB_PIPELINES_URL liefert Fotos aus web:dev. */
 async function pipelineViewChecks() {

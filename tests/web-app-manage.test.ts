@@ -64,7 +64,9 @@ interface Options {
   /** Antwort auf GET /api/agents; null: Fehler 500 */
   agents?: { name: string; label: string }[] | null;
   telegram?: { dm: any; topics: any[] };
+  telegramConfigured?: boolean;
   stored?: string;
+  hash?: string;
   /** Status für DELETE, Standard 200 */
   deleteStatus?: number;
   /** Antwort auf POST /api/conversations (Issue #29: Topic oder Fehler); Standard: Web-Gespräch neu<n> */
@@ -102,7 +104,12 @@ function setup(options: Options = {}) {
     matchMedia: () => ({ matches: false }),
     getComputedStyle: () => ({ lineHeight: "22", paddingTop: "0", paddingBottom: "0", borderTopWidth: "0", borderBottomWidth: "0" }),
     addEventListener(type: string, fn: (e: any) => void) { (windowListeners[type] ??= []).push(fn); },
-    location: { href: "/" },
+    location: { href: "/", hash: options.hash ?? "", pathname: "/", search: "" },
+    history: {
+      replaceState(_state: unknown, _title: string, url: string) {
+        window.location.hash = new URL(url, "https://tybo.example").hash;
+      },
+    },
   };
   const timers = new Map<number, () => void>();
   let nextTimer = 1;
@@ -111,8 +118,8 @@ function setup(options: Options = {}) {
 
   const server = {
     conversations: (options.conversations ?? [
-      { id: "c1", title: "Betrieb", agent: "general" },
-      { id: "c2", title: "Recherche VPS", agent: "research" },
+      { id: "c1", title: "Betrieb", agent: "general", updatedAt: recently(2) },
+      { id: "c2", title: "Recherche VPS", agent: "research", updatedAt: recently(10) },
     ]).map(c => ({ ...c })),
     requests: [] as { method: string; path: string; body: any }[],
     created: 0,
@@ -161,7 +168,7 @@ function setup(options: Options = {}) {
       if (server.listStatus !== 200) return Response.json({ error: "kaputt" }, { status: server.listStatus });
       const listed = (entries: Conv[]) => entries.filter(c => c.id !== server.omitFromList)
         .map(c => options.engineStage ? { ...c, engine: "claude", engineStage: options.engineStage } : c);
-      return Response.json({ storeBackend: options.storeBackend ?? "supabase", conversations: listed(server.conversations), telegram: { ...server.telegram, topics: listed(server.telegram.topics) } });
+      return Response.json({ storeBackend: options.storeBackend ?? "supabase", telegramConfigured: options.telegramConfigured ?? true, conversations: listed(server.conversations), telegram: { ...server.telegram, topics: listed(server.telegram.topics) } });
     }
     if (path === "/api/telegram/rights") return Response.json(server.rights.body, { status: server.rights.status });
     if (path === "/api/conversations" && method === "POST") {
@@ -622,6 +629,29 @@ describe("Löschen", () => {
     expect(app.titles()).toEqual(["A", "B"]);
   });
 
+  test("nach dem Löschen eines Web-Gesprächs öffnet das inzwischen jüngste Topic (Issue #867)", async () => {
+    const app = setup({
+      stored: "c2",
+      telegram: {
+        dm: { ...DM, lastActivity: recently(60) },
+        topics: [{ id: "topic-12", title: "Recherche", agent: "research", lastActivity: recently(30) }],
+      },
+    });
+    await settle();
+    expect(app.elements["chat-title"].textContent).toBe("Recherche VPS");
+    // Neue Aktivität steht erst beim Abgleich nach dem Löschen zur Verfügung.
+    app.server.telegram.topics[0].lastActivity = recently(1);
+    app.elements["conversation-menu"].dispatch("click");
+    app.panelButtons(app.headerPanel())[1].dispatch("click");
+    app.panelButtons(app.headerPanel())[0].dispatch("click");
+    await settle();
+    expect(app.requests("DELETE").map(r => r.path)).toEqual(["/api/conversations/c2"]);
+    expect(app.elements["chat-title"].textContent).toBe("Recherche");
+    expect(app.store["tybo-last-conversation"]).toBe("topic-12");
+    expect(app.titles()).toEqual(["Betrieb"]);
+    expect(app.requests("POST")).toEqual([]);
+  });
+
   test("letztes Web-Gespräch gelöscht, sonst nichts da: kein POST, Leerzustand mit „Neues Gespräch\" (Issue #30)", async () => {
     const app = setup({ conversations: [{ id: "c1", title: "Einzig", agent: "research" }] });
     await settle();
@@ -797,6 +827,112 @@ describe("Neues Gespräch als Topic (Issue #30)", () => {
 describe("Startverhalten ohne automatisches Anlegen (Issue #30)", () => {
   const getLists = (app: ReturnType<typeof setup>) => app.server.requests.filter(r => r.method === "GET" && r.path === "/api/conversations");
 
+  test("leerer Speicher: jüngstes Topic öffnet vor älteren Web-Gesprächen und Direktchat (Issue #867)", async () => {
+    const app = setup({
+      conversations: [
+        { id: "c1", title: "Notizen", agent: "general", updatedAt: recently(60) },
+        { id: "c2", title: "Ideen", agent: "research", updatedAt: recently(120) },
+      ],
+      telegram: {
+        dm: { ...DM, lastActivity: recently(30) },
+        topics: [
+          { id: "topic-5", title: "Abgeschlossen", agent: "general", lastActivity: recently(1), closed: true },
+          { id: "topic-12", title: "Recherche", agent: "research", lastActivity: recently(5) },
+        ],
+      },
+    });
+    await settle();
+    expect(app.elements["chat-title"].textContent).toBe("Recherche");
+    expect(app.store["tybo-last-conversation"]).toBe("topic-12");
+    expect(app.topicRow("topic-12").children[0].attributes["aria-current"]).toBe("true");
+    expect(app.requests("GET").filter(r => r.path.endsWith("/messages")).map(r => r.path)).toEqual(["/api/conversations/topic-12/messages"]);
+    expect(app.requests("POST")).toEqual([]);
+    expect(app.titles()).toEqual(["Notizen", "Ideen"]);
+    expect(app.topicTitles("topic-list")).toEqual(["Recherche"]);
+    expect(app.topicTitles("older-list")).toEqual(["Abgeschlossen"]);
+  });
+
+  test("leerer Speicher: jüngster Direktchat öffnet vor Topics und Web-Gesprächen (Issue #867)", async () => {
+    const app = setup({
+      conversations: [{ id: "c1", title: "Notizen", agent: "general", updatedAt: recently(15) }],
+      telegram: {
+        dm: { ...DM, lastActivity: recently(1) },
+        topics: [{ id: "topic-12", title: "Recherche", agent: "research", lastActivity: recently(5) }],
+      },
+    });
+    await settle();
+    expect(app.elements["chat-title"].textContent).toBe("Direktchat");
+    expect(app.store["tybo-last-conversation"]).toBe("dm");
+    expect(app.requests("GET").filter(r => r.path.endsWith("/messages")).map(r => r.path)).toEqual(["/api/conversations/dm/messages"]);
+    expect(app.requests("POST")).toEqual([]);
+  });
+
+  test("ohne vergleichbare Zeiten öffnet der Direktchat (Issue #867)", async () => {
+    const app = setup({
+      conversations: [{ id: "c1", title: "Notizen", agent: "general", updatedAt: "ungültig" }],
+      telegram: {
+        dm: DM,
+        topics: [{ id: "topic-12", title: "Recherche", agent: "research", lastActivity: null }],
+      },
+    });
+    await settle();
+    expect(app.elements["chat-title"].textContent).toBe("Direktchat");
+    expect(app.store["tybo-last-conversation"]).toBe("dm");
+    expect(app.requests("POST")).toEqual([]);
+  });
+
+  test.each([false, true])("ohne Telegram, Web-Direktchat vorhanden=%s: jüngstes Web-Gespräch wie bisher (Issue #867)", async withDm => {
+    const app = setup({
+      conversations: [
+        { id: "c2", title: "Aktuelle Notizen", agent: "general", updatedAt: recently(5) },
+        { id: "c1", title: "Alte Notizen", agent: "research", updatedAt: recently(120) },
+      ],
+      telegramConfigured: false,
+      telegram: { dm: withDm ? { ...DM, lastActivity: recently(1) } : null, topics: [] },
+    });
+    await settle();
+    expect(app.elements["chat-title"].textContent).toBe("Aktuelle Notizen");
+    expect(app.store["tybo-last-conversation"]).toBe("c2");
+    expect(app.requests("GET").filter(r => r.path.endsWith("/messages")).map(r => r.path)).toEqual(["/api/conversations/c2/messages"]);
+    expect(app.requests("POST")).toEqual([]);
+    expect(app.elements["dm-group"].hidden).toBe(!withDm);
+    expect(app.elements["topic-group"].hidden).toBe(true);
+  });
+
+  const webId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const withYoungerTopic = () => ({
+    conversations: [{ id: webId, title: "Web-Notizen", agent: "general", updatedAt: recently(90) }],
+    telegram: {
+      dm: { ...DM, lastActivity: recently(60) },
+      topics: [
+        { id: "topic-12", title: "Neuere Recherche", agent: "research", lastActivity: recently(1) },
+        { id: "topic-8", title: "Planung", agent: "general", lastActivity: recently(30) },
+      ],
+    },
+  });
+
+  test.each([[webId, "Web-Notizen"], ["dm", "Direktchat"], ["topic-8", "Planung"]])(
+    "gemerktes Gespräch %s geht trotz jüngerem Topic vor (Issue #867)", async (id, title) => {
+      const app = setup({ ...withYoungerTopic(), stored: id });
+      await settle();
+      expect(app.elements["chat-title"].textContent).toBe(title);
+      expect(app.store["tybo-last-conversation"]).toBe(id);
+      expect(app.requests("GET").filter(r => r.path.endsWith("/messages")).map(r => r.path)).toEqual([`/api/conversations/${id}/messages`]);
+      expect(app.requests("POST")).toEqual([]);
+    }
+  );
+
+  test.each([[webId, "Web-Notizen"], ["dm", "Direktchat"], ["topic-8", "Planung"]])(
+    "Direktlink zu %s geht vor gemerktem Gespräch und jüngerem Topic (Issue #867)", async (id, title) => {
+      const app = setup({ ...withYoungerTopic(), stored: id === webId ? "dm" : webId, hash: `#/gespraech/${id}` });
+      await settle();
+      expect(app.elements["chat-title"].textContent).toBe(title);
+      expect(app.store["tybo-last-conversation"]).toBe(id);
+      expect(app.requests("GET").filter(r => r.path.endsWith("/messages")).map(r => r.path)).toEqual([`/api/conversations/${id}/messages`]);
+      expect(app.requests("POST")).toEqual([]);
+    }
+  );
+
   test("gemerktes Topic wird geöffnet", async () => {
     const app = setup({
       stored: "topic-12",
@@ -863,7 +999,7 @@ describe("Startverhalten ohne automatisches Anlegen (Issue #30)", () => {
   });
 
   test("letztes Web-Gespräch gelöscht, Direktchat vorhanden: kein neues Gespräch, Direktchat offen", async () => {
-    const app = setup({ conversations: [{ id: "c1", title: "Einzig", agent: "research" }], telegram: { dm: DM, topics: [] } });
+    const app = setup({ stored: "c1", conversations: [{ id: "c1", title: "Einzig", agent: "research" }], telegram: { dm: DM, topics: [] } });
     await settle();
     app.elements["conversation-menu"].dispatch("click");
     app.panelButtons(app.headerPanel())[1].dispatch("click");

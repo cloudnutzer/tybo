@@ -1,5 +1,5 @@
 name: Check
-# PR-Branches prüft pull_request; push nur auf master, sonst läuft jeder PR doppelt
+# PRs laufen immer vollständig. Auf master entscheidet ein belegter Tree-Vergleich.
 on:
   push:
     branches: [master]
@@ -7,13 +7,53 @@ on:
 permissions:
   contents: read
 jobs:
+  preflight:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    runs-on: ${{ vars.CHECK_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      skip: ${{ steps.proof.outputs.skip }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.10
+      - id: proof
+        run: bun --no-env-file scripts/check-push-proof.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+  quick:
+    # Frühes Feedback neben dem vollen Lauf; kein Datenbankdienst nötig.
+    runs-on: ${{ vars.CHECK_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.10
+      - run: bun install --frozen-lockfile
+      - run: bun run check:quality
+      # Nur öffentliche Wächter, damit derselbe Workflow auch im Export läuft.
+      - run: bun --no-env-file test --timeout 30000 --preload ./tests/preload-env.ts tests/web-function-length.test.ts tests/package-scripts.test.ts tests/check-workflow.test.ts
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
   test:
+    needs: preflight
+    # Bei Fehler, fehlender Ausgabe oder im PR prüfen, außer bei Workflow-Abbruch.
+    # Nur der Job selbst
+    # darf skipped werden; ein grüner leerer Testjob wäre kein Nachweis.
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.preflight.result != 'success' || needs.preflight.outputs.skip != 'true') }}
     # Eigener Runner, wenn die Repo-Variable CHECK_RUNNER gesetzt ist; ohne sie
     # GitHub-gehostet. Zurück: gh variable delete CHECK_RUNNER
     runs-on: ${{ vars.CHECK_RUNNER || 'ubuntu-latest' }}
-    # Seit #606: 11:39 Minuten Median aus drei vollen Läufen auf demselben Runner
-    # (22.11.2026, Bun 1.3.10, 8 Kerne / 16 Threads), vorher 11:18 Minuten (#605).
-    # Zwei Prüfprozesse; 45 Minuten bleiben als Reserve für Last und langsamere Runner.
+    # Vier Prüfprozesse und eigene Bereiche für Ablauftests (GR1-10).
+    # 45 Minuten bleiben als Reserve für Last und langsamere Runner.
     # Ohne Limit bricht GitHub erst nach 360 Minuten ab (#744).
     # Wer den Wert ändert: Die Issue-Pipeline der Werkstatt wartet ab Beginn eines
     # Laufs etwas länger als dieses Limit, damit sie das Ende am Zeitlimit erlebt
@@ -22,7 +62,7 @@ jobs:
     # Echtes PostgreSQL mit pgvector für tests/embedding-reindex-pg.test.ts (Issue #168)
     services:
       postgres:
-        image: pgvector/pgvector:pg17
+        image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd # pg17, Multi-Arch-Index
         env:
           POSTGRES_PASSWORD: postgres
         # Nur auf 127.0.0.1 und mit freiem Host-Port: Auf einem eigenen Runner soll der
@@ -35,18 +75,23 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Funktionslängen gegen den echten Merge-Base prüfen, auch bei älteren PR-Zweigen.
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.3.10
       - run: bun install --frozen-lockfile
       - run: bun run check
         # Kontext job steht erst auf Schritt-Ebene bereit (zugewiesener Host-Port)
         env:
+          # HEAD ist im PR-Lauf der Merge-Commit, der Vergleich braucht den PR-Zweig.
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_PG_URL: postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres
       - run: bash -n deploy.sh
       - run: shellcheck -s sh install.sh
-      - uses: denoland/setup-deno@v2
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: v2.9.5
       - run: deno check --frozen --lock=supabase/deno.lock supabase/functions/embed-knowledge/index.ts supabase/functions/search-memory/index.ts supabase/functions/store-telegram-message/index.ts

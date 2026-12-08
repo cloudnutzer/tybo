@@ -8,8 +8,10 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { createAgent, deleteAgent, getAgent, setPrompt } from "../src/agents/catalog";
+import { BUILTIN_AGENTS, createAgent, deleteAgent, getAgent, getCatalogAgentConfig, setPrompt } from "../src/agents/catalog";
 import general from "../src/agents/general";
 import type { AgentConfig } from "../src/agents/types";
 import {
@@ -20,6 +22,7 @@ import {
   formatChannelRules,
   formatPromptTime,
   IMAGE_TAG_SECTION,
+  manualIssuesSection,
   MEMORY_RULES,
   MEMORY_TAGS_SECTION,
   NO_CONSULTATION_RULES,
@@ -27,7 +30,8 @@ import {
 } from "../src/agents/prompt-parts";
 import { resolveStreamingLimits, runStreamingTurn, type ChatTurnDeps, type TurnOptions } from "../src/lib/chat-turn";
 import type { Engine, EngineRequest, EngineResult } from "../src/lib/engines";
-import { buildPromptContext, buildResumePrompt, HANDOVER_MAX_CHARS, setClaudeNotesSourceForTests, type PromptSources } from "../src/lib/prompt-builder";
+import { buildPromptContext, buildResumePrompt, HANDOVER_MAX_CHARS, setAgyRulesSourceForTests, setClaudeNotesSourceForTests, type PromptSources } from "../src/lib/prompt-builder";
+import { createTurnTimer, withTurnTimer } from "../src/lib/turn-timing";
 import {
   getResumableSession,
   getSessionsForKey,
@@ -37,7 +41,7 @@ import {
   setSessionsFileForTests,
   takeExpiredSession,
 } from "../src/lib/session-manager";
-import { getSettings, setSettingsPath } from "../src/lib/settings";
+import { getSettings, setSettingsPath, writeSettings } from "../src/lib/settings";
 import type { Message } from "../src/lib/store/types";
 import { TELEGRAM_FORMAT_RULES } from "../src/lib/telegram";
 import { QUESTION_TAG_SECTION } from "../src/lib/turn-questions";
@@ -46,6 +50,7 @@ import { webConsultRunner } from "../src/web/bot-turn";
 import { isolateAgentCatalog } from "./catalog-fixture";
 import { notesFixture } from "./claude-notes-fixture";
 import { claudeNotesSection } from "../src/lib/engines/claude-notes";
+import { agyContextFixture } from "./agy-context-fixture";
 
 isolateAgentCatalog();
 
@@ -54,9 +59,27 @@ const ZONE = "Europe/Berlin";
 const minutesAgo = (m: number) => new Date(NOW.getTime() - m * 60_000).toISOString();
 const msg = (role: Message["role"], content: string, created_at?: string): Message => ({ chat_id: "100", role, content, created_at });
 
+test("bestehende Motoren: feste Prompt-Fassungen einschließlich Merk-Regel #877", async () => {
+  const { sources } = fakeSources({ claudeNotes: async () => "## CLAUDE CODE NOTES\nSynthetische Bestandsnotiz." });
+  const hashes: Record<string, string> = {};
+  for (const engine of ["claude", "codex", "opencode", "api"] as const) {
+    const result = await buildPromptContext({ userMessage: "Frage", chatId: "100", agentName: "general", engine }, sources);
+    const resume = await buildResumePrompt({ userMessage: "Weiter", chatId: "100", engine }, sources);
+    hashes[engine] = createHash("sha256").update(JSON.stringify({ result, resume })).digest("hex");
+  }
+  const gemeinsam = "af21001f06cf73b2f7a1686f887a0a04d17aa92fe159bfce1aea3a454c92258b";
+  expect(hashes).toEqual({
+    claude: gemeinsam,
+    codex: "aa5eb8d74bad40e409590849bb8f2520a8e17ceb4df9dd8f68a72766a3251e79",
+    opencode: gemeinsam,
+    api: gemeinsam,
+  });
+});
+
 function fakeSources(over: Partial<PromptSources> = {}): { sources: PromptSources; seen: Record<string, unknown[]> } {
   const seen: Record<string, unknown[]> = { recent: [], recentIds: [], similar: [], memorySince: [] };
   const sources: PromptSources = {
+    topicPurposes: () => ({}),
     searchScope: () => "chat", ownChatIds: () => [], topicName: async () => undefined,
     agent: name => (name === "general" ? ({ name: "General", systemPrompt: "SYSTEM-GENERAL", model: "m" } as AgentConfig) : undefined),
     overrides: () => "",
@@ -67,6 +90,7 @@ function fakeSources(over: Partial<PromptSources> = {}): { sources: PromptSource
     knowledge: async () => "- [howto] Drucker",
     followUpKnowledge: async () => [],
     claudeNotes: async () => "",
+    agyRules: async () => "",
     recent: async (chatId, limit, topicId) => {
       seen.recent.push({ chatId, limit, topicId });
       return [msg("user", "Hallo", minutesAgo(30)), msg("assistant", "Hi", minutesAgo(29))];
@@ -94,6 +118,86 @@ function fakeSources(over: Partial<PromptSources> = {}): { sources: PromptSource
 
 const sections = (prompt: string) => prompt.split("\n\n---\n\n");
 const heads = (prompt: string) => sections(prompt).map(s => s.split("\n")[0]);
+
+describe("Topic-Zweck", () => {
+  const opts = { userMessage: "Frage?", chatId: "-100555", agentName: "general", topicId: 7 };
+  test("andere Zwecke nur aus derselben Gruppe, mit Namen und ID, eigenes Topic nur einmal in jeder Prompt-Form", async () => {
+    const groups: Record<string, Record<string, string>> = {
+      "-100555": { "7": "Gartenplaner", "8": "Chat-Assistent", "9": " ", "10": "Haushalt" },
+      "-100999": { "11": "Fremde Gruppe" },
+    };
+    const { sources } = fakeSources({
+      topicPurposes: chat => groups[chat] ?? {},
+      topicName: async id => id === 8 ? "Werkstatt" : undefined,
+    });
+    const result = await buildPromptContext(opts, sources);
+    for (const text of [result.fullPrompt, result.apiPrompt!, result.fallbackContext, await buildResumePrompt(opts, sources)]) {
+      expect(text).toContain("- Werkstatt (ID 8): Chat-Assistent");
+      expect(text).toContain("- Topic 10: Haushalt");
+      expect(text.match(/Gartenplaner/g)).toHaveLength(1);
+      expect(text).not.toContain("Fremde Gruppe");
+      expect(text).not.toContain("Topic 9:");
+    }
+  });
+
+  test("Liste endet nach 15 Topics, Namen und Zwecke sind kurz und einzeilig", async () => {
+    const purposes = Object.fromEntries(Array.from({ length: 40 }, (_, n) => [String(n + 2), "Z".repeat(300)]));
+    const { sources } = fakeSources({ topicPurposes: () => purposes, topicName: async () => "Name\n" + "N".repeat(150) });
+    const result = await buildPromptContext(opts, sources);
+    for (const text of [result.fullPrompt, result.apiPrompt!, result.fallbackContext, await buildResumePrompt(opts, sources)]) {
+      expect(text.match(/^- Name /gm)).toHaveLength(15);
+      expect(text).not.toContain("(ID 7)");
+      expect(text).toContain("(ID 17)");
+      expect(text).not.toContain("(ID 18)");
+      expect(text).not.toContain("Z".repeat(201));
+      expect(text).not.toContain("N".repeat(101));
+    }
+  });
+  test("voller Prompt, API-Nachricht, Resume und Ersatz-Kontext tragen den festen Zweck", async () => {
+    const { sources } = fakeSources({ topicPurposes: () => ({ "7": "Gartenplaner" }) });
+    for (const engine of ["claude", "codex", "opencode", "api"] as const) {
+      const result = await buildPromptContext({ ...opts, engine }, sources);
+      const resume = await buildResumePrompt({ ...opts, engine }, sources);
+      for (const text of [result.fullPrompt, result.apiPrompt!, result.fallbackContext, resume]) {
+        expect(text.match(/Fester Zweck dieses Topics \(7\): Gartenplaner/g)).toHaveLength(1);
+      }
+      expect(result.apiSystem).not.toContain("Gartenplaner");
+      expect(result.fallbackContext).toContain("Nenne nur das passende Ziel-Topic");
+      expect(result.fallbackContext).not.toContain("TOPIC_HANDOFF");
+      expect(result.fallbackContext).not.toContain("bun run job");
+      for (const prompt of [result.fullPrompt, result.apiPrompt!, resume]) {
+        expect(prompt).toContain("[TOPIC_HANDOFF:<ziel-id>|");
+        expect(prompt.includes("bun run job start")).toBe(engine === "claude" || engine === "codex");
+      }
+    }
+  });
+
+  test("ohne eigenen Zweck bytegleich zum bisherigen Prompt und Resume, selbst mit anderen Zwecken", async () => {
+    const { sources } = fakeSources();
+    const full = await buildPromptContext(opts, sources);
+    const resumeOpts = { ...opts, userMessage: "weiter", sinceMs: NOW.getTime() - 3_600_000, channel: "web" as const };
+    const resume = await buildResumePrompt(resumeOpts, sources);
+    const hash = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+    // Feste Nachweise einschließlich der Merk-Regel #877 und aller Trenner.
+    expect(hash(full.fullPrompt.replace(manualIssuesSection() + "\n\n---\n\n", ""))).toBe("8f13b94167b447ccd86897ae9c27386ddc874084221d687bd4380b689a71617c");
+    expect(hash(resume)).toBe("d45ed9499e5a652d5712caf7b59166802402e2589b2d2397686d9def16391639");
+    const purposeVariants: Record<string, string>[] = [{ "8": "Anderes Thema" }, { "7": " \n " }];
+    for (const purposes of purposeVariants) {
+      const s = { ...sources, topicPurposes: () => purposes };
+      expect(await buildPromptContext(opts, s)).toEqual(full);
+      expect(await buildResumePrompt(resumeOpts, s)).toBe(resume);
+    }
+  });
+
+  test("Direktchat, Web-Gespräch und General bleiben ohne Zweckabschnitt", async () => {
+    const { sources } = fakeSources({ topicPurposes: () => ({ "1": "General", "7": "Gartenplaner" }) });
+    for (const target of [{ chatId: "123" }, { chatId: "web:abc" }, { chatId: opts.chatId, topicId: undefined }, { chatId: opts.chatId, topicId: 1 }]) {
+      const turn = { ...opts, ...target };
+      expect((await buildPromptContext(turn, sources)).fullPrompt).not.toContain("TOPIC-ZWECK");
+      expect(await buildResumePrompt(turn, sources)).not.toContain("TOPIC-ZWECK");
+    }
+  });
+});
 
 describe("Claude-Notizen im Prompt (Issue #664)", () => {
   let home: string;
@@ -162,6 +266,126 @@ describe("Claude-Notizen im Prompt (Issue #664)", () => {
     const { claudeNotes: _, ...sources } = fakeSources().sources;
     const result = await buildPromptContext({ ...opts, engine: "codex" }, sources);
     expect(result.fullPrompt).not.toContain("CLAUDE CODE NOTES");
+  });
+});
+
+describe("agy-Projektkontext (Issue #855)", () => {
+  let base: string;
+  let fixture: ReturnType<typeof agyContextFixture>;
+  const opts = { userMessage: "Frage", chatId: "100", agentName: "general", engine: "agy" as const };
+  beforeEach(async () => {
+    base = await mkdtemp(join(tmpdir(), "tybo-agy-context-"));
+    fixture = agyContextFixture(base);
+    setSettingsPath(join(base, "settings.json"));
+    setClaudeNotesSourceForTests(cwd => fixture.notesSection(cwd));
+    setAgyRulesSourceForTests(cwd => fixture.rules(cwd).section);
+  });
+  afterEach(async () => {
+    setClaudeNotesSourceForTests(() => "");
+    setAgyRulesSourceForTests(() => "");
+    setSettingsPath();
+    await rm(base, { recursive: true, force: true });
+  });
+  function sources() {
+    const { claudeNotes: _notes, agyRules: _rules, ...rest } = fakeSources().sources;
+    return rest;
+  }
+  const fresh = () => buildPromptContext({ ...opts, cwd: fixture.root }, sources());
+
+  test("ohne native Projektregeln: CLAUDE-Marker und Notizen genau einmal, Ersatzkontext unverändert", async () => {
+    const before = readdirSync(fixture.root);
+    const result = await fresh();
+    expect(result.fullPrompt.split(fixture.marker)).toHaveLength(2);
+    expect(result.fullPrompt.split(fixture.notes.index)).toHaveLength(2);
+    expect(result.fullPrompt).toContain("Vorrang vor den Claude-Notizen");
+    const normal = await buildPromptContext({ ...opts, engine: "claude" }, sources());
+    expect(result.fallbackContext).toBe(normal.fallbackContext);
+    expect(readdirSync(fixture.root)).toEqual(before);
+    expect(readFileSync(join(fixture.root, "CLAUDE.md"), "utf8")).toBe(fixture.marker);
+  });
+
+  for (const file of ["AGENTS.md", "GEMINI.md"] as const) for (const symlink of [false, true]) {
+    test(`${file}${symlink ? " als CLAUDE-Symlink" : " mit nativem Marker"}: keine automatische Regelkopie`, async () => {
+      if (symlink) symlinkSync("CLAUDE.md", join(fixture.root, file));
+      else writeFileSync(join(fixture.root, file), "NATIVER-MARKER-855");
+      const result = await fresh();
+      expect(result.fullPrompt).not.toContain(fixture.marker);
+      expect(result.fullPrompt).not.toContain("NATIVER-MARKER-855");
+      expect(result.fullPrompt).toContain(fixture.notes.index);
+      expect(fixture.rules().inventory).toMatchObject({ claude: "off", conflict: true,
+        sources: [{ file, scope: "project", origin: "engine", depth: 0 }] });
+    });
+  }
+
+  test("globale GEMINI-Regeln schalten die Brücke nicht ab und erscheinen nur als Quelle", async () => {
+    writeFileSync(join(fixture.home, ".gemini", "GEMINI.md"), "GLOBALER-MARKER-855");
+    const result = await fresh();
+    expect(result.fullPrompt).toContain(fixture.marker);
+    expect(result.fullPrompt).not.toContain("GLOBALER-MARKER-855");
+    expect(fixture.rules().inventory.sources).toContainEqual({ file: "GEMINI.md", scope: "global", origin: "engine" });
+  });
+
+  test("cwd und Repo-Grenze: lokale CLAUDE-Datei, native Elternregeln, kein Import", async () => {
+    const child = join(fixture.root, "unterordner");
+    mkdirSync(child);
+    writeFileSync(join(base, "AGENTS.md"), "OBERHALB-DES-REPOS");
+    expect((await fresh()).fullPrompt).toContain(fixture.marker);
+    expect(fixture.rules(child).section).toBe("");
+    writeFileSync(join(child, "CLAUDE.md"), "KIND-MARKER-855\n@extra.md");
+    writeFileSync(join(child, "extra.md"), "IMPORT-MARKER-855");
+    const result = await buildPromptContext({ ...opts, cwd: child }, sources());
+    expect(result.fullPrompt).toContain("KIND-MARKER-855");
+    expect(result.fullPrompt).not.toContain(fixture.marker);
+    expect(result.fullPrompt).not.toContain("IMPORT-MARKER-855");
+    writeFileSync(join(fixture.root, "GEMINI.md"), "ELTERN-MARKER-855");
+    expect(fixture.rules(child).inventory).toMatchObject({ claude: "off", conflict: true,
+      sources: [{ file: "GEMINI.md", scope: "project", origin: "engine", depth: 1 }] });
+    expect(fixture.rules(child).section).toBe("");
+  });
+
+  test("agy-Notizschalter speichert unabhängig von Codex und wirkt beim nächsten frischen Prompt", async () => {
+    for (const [agy, codex] of [[true, false], [false, true], [true, true]] as const) {
+      await writeSettings({ engine: { agy: { claudeNotes: agy }, codex: { claudeNotes: codex } } });
+      expect(getSettings().engine?.agy?.claudeNotes).toBe(agy);
+      const result = await fresh();
+      expect(result.fullPrompt.includes(fixture.notes.index)).toBe(agy);
+      expect(result.fullPrompt).toContain(fixture.marker);
+      const other = await buildPromptContext({ ...opts, cwd: fixture.root, engine: "codex" }, sources());
+      expect(other.fullPrompt.includes(fixture.notes.index)).toBe(codex);
+      expect(other.fullPrompt).not.toContain(fixture.marker);
+    }
+  });
+
+  test("agy-Notizen maskieren vor dem 25.000-Zeichen-Limit und bleiben auf 200 Zeilen begrenzt", async () => {
+    const sentinel = "sentinel-notizen-855-geheim";
+    writeFileSync(join(fixture.root, ".env"), `PRIVATE_TOKEN=${sentinel}\n`);
+    const prefix = "a".repeat(24_995);
+    writeFileSync(join(fixture.notes.dir, "MEMORY.md"), prefix + sentinel + " Rest");
+    let result = await fresh();
+    expect(result.fullPrompt).toContain(prefix + "[verb\n(truncated)");
+    expect(result.fullPrompt).not.toContain("senti");
+    writeFileSync(join(fixture.notes.dir, "MEMORY.md"), "Notiz\n".repeat(200) + "ZEILE-201-855");
+    result = await fresh();
+    expect(result.fullPrompt).toContain("(truncated)");
+    expect(result.fullPrompt).not.toContain("ZEILE-201-855");
+  });
+
+  test("Kontextumfang: frischer agy-Prompt mit synthetischen 20 KiB Regeln und ohne Brücke", async () => {
+    const rules = "Regel: Das Beispielprojekt bleibt lesend, keine Kopie.\n".repeat(247).padEnd(20_480, ".");
+    writeFileSync(join(fixture.root, "CLAUDE.md"), rules);
+    const { sources: measured } = fakeSources({ agent: () => general,
+      claudeNotes: async () => fixture.notesSection().replace(fixture.notes.dir, "/synthetisch/.claude/projects/projekt/memory"),
+      agyRules: async cwd => fixture.rules(cwd).section });
+    const withBridge = await buildPromptContext({ ...opts, cwd: fixture.root }, measured);
+    const section = fixture.rules().section;
+    writeFileSync(join(fixture.root, "AGENTS.md"), "NATIVER-MARKER-855");
+    const withoutBridge = await buildPromptContext({ ...opts, cwd: fixture.root }, measured);
+    expect(withBridge.fullPrompt.length - withoutBridge.fullPrompt.length).toBe(section.length + "\n\n---\n\n".length);
+    expect(withBridge.fallbackContext).toBe(withoutBridge.fallbackContext);
+    // Nur erfundene Inhalte; drei Zeichen je Token als grobe konservative Schätzung.
+    const size = (text: string) => ({ chars: text.length, tokensApprox: Math.ceil(text.length / 3) });
+    console.info("[agy-Kontextmessung]", JSON.stringify({ ruleBytes: Buffer.byteLength(rules),
+      withoutBridge: size(withoutBridge.fullPrompt), withBridge: size(withBridge.fullPrompt) }));
   });
 });
 
@@ -291,6 +515,7 @@ describe("Übergabe-Verlauf (Issue #658)", () => {
   test.each([
     ["limit", "Limit erreicht"], ["outage", "Ausfall"],
     ["user", "Wahl des Nutzers"], ["changed", "Einstellung oder Verfügbarkeit geändert"],
+    ["context", "Kontextgrenze erreicht"],
   ] as const)("Übergabezeile mit Grund %s vor dem Verlauf", async (reason, label) => {
     const { sources } = source(history(12));
     const { fullPrompt, fallbackContext } = await buildPromptContext({ ...opts, handover: { ...handover, reason } }, sources);
@@ -344,19 +569,30 @@ describe("frischer Prompt", () => {
       // General enthält MEMORY_RULES selbst und ein zweites Mal über MEMORY_TAGS_SECTION.
       expect(text.split(MEMORY_RULES)).toHaveLength(3);
       expect(text).toContain("look up once via the same route if this prompt has no prior state");
+      expect(text).toContain("Bevor du dem Nutzer „liegt bei dir“ sagst, führe `bun run offen` aus.");
     }
     expect(prompt.fallbackContext).not.toContain("When the user refutes a help step");
     expect(prompt.fallbackContext).not.toContain("look up once via the same route");
+    expect(prompt.fallbackContext).not.toContain("bun run offen");
+  });
+
+  test("alle acht mitgelieferten Agenten bekommen die Handarbeitsregel im gemeinsamen Prompt", async () => {
+    expect(Object.keys(BUILTIN_AGENTS)).toHaveLength(8);
+    for (const name of Object.keys(BUILTIN_AGENTS)) {
+      const { sources } = fakeSources({ agent: getCatalogAgentConfig });
+      const prompt = await buildPromptContext({ userMessage: "Was liegt bei mir?", chatId: "100", agentName: name }, sources);
+      expect(prompt.fullPrompt).toContain("bun run offen");
+    }
   });
 
   test("ohne Motorwechsel: feste Prompt-Fassungen mit neutraler Suche (#576)", async () => {
-    // #823 ergänzt nur den frischen Prompt; Fallback und Resume bleiben wortgleich.
+    // Der Handarbeitsabschnitt wird separat geprüft; fester Stand samt Merk-Regel #877.
     const { sources } = fakeSources();
     const full = await buildPromptContext({ userMessage: "Frage?", chatId: "100", agentName: "general", topicId: 7 }, sources);
     const resume = await buildResumePrompt({ userMessage: "weiter", chatId: "100", sinceMs: NOW.getTime() - 3_600_000, channel: "web" }, sources);
     const hash = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
-    expect([hash(full.fullPrompt), hash(full.fallbackContext), hash(resume)]).toEqual([
-      "02232ed5c652c0b77e99234c0f82a6982ebc192ab49a2a27cd40f88656ffa6a9",
+    expect([hash(full.fullPrompt.replace(manualIssuesSection() + "\n\n---\n\n", "")), hash(full.fallbackContext), hash(resume)]).toEqual([
+      "8f13b94167b447ccd86897ae9c27386ddc874084221d687bd4380b689a71617c",
       "f7aa4d19f72d62c5465cbd992f217d0fc9c2f27288fe163d9d1c7164d259abb4",
       "d45ed9499e5a652d5712caf7b59166802402e2589b2d2397686d9def16391639",
     ]);
@@ -374,6 +610,7 @@ describe("frischer Prompt", () => {
       "## KNOWLEDGE BASE",
       "## RECENT CONVERSATION",
       "## SEMANTIC SEARCH RESULTS",
+      "## OFFENE HANDARBEIT",
       CONSULTATION_HEADING,
       "## LOOKING UP EARLIER INFORMATION",
       "## MEMORY TAGS",
@@ -423,6 +660,7 @@ describe("frischer Prompt", () => {
       "SYSTEM-GENERAL",
       CHANNEL_HEADING,
       "## CURRENT TIME",
+      "## OFFENE HANDARBEIT",
       CONSULTATION_HEADING,
       "## LOOKING UP EARLIER INFORMATION",
       "## MEMORY TAGS",
@@ -849,6 +1087,19 @@ describe("Kanal im Chat-Kern", () => {
     expect(new Set(requests.map(r => r.resumeSessionId ?? "frisch"))).toEqual(new Set(["frisch", "s-1"]));
   });
 
+  test("Topic-Zweck im ersten Turn und jedem Resume derselben Session, auch beim Wechsel ins Web", async () => {
+    let purpose = "Gartenplaner: Bau und Tests";
+    const d = deps({ topicPurposes: (chat): Record<string, string> => chat === "-100555" ? { "5": purpose } : {} });
+    await turn(d);
+    await turn(d, { channel: "web" });
+    purpose = "Gartenplaner: Veröffentlichung";
+    await turn(d);
+    expect(requests.map(r => r.resumeSessionId)).toEqual([undefined, "s-1", "s-1"]);
+    for (const req of requests.slice(0, 2)) expect(req.prompt).toContain("Fester Zweck dieses Topics (5): Gartenplaner: Bau und Tests");
+    expect(requests[2]!.prompt).toContain("Fester Zweck dieses Topics (5): Gartenplaner: Veröffentlichung");
+    expect(requests[2]!.prompt).not.toContain("Gartenplaner: Bau und Tests");
+  });
+
   test("Kern (Issue #522): Session-Start und erste Nachricht nach /new tragen ihn, Folgenachrichten nicht; eine Änderung wirkt ohne Neustart", async () => {
     let core = "Kern A";
     const d = deps({ core: async () => core });
@@ -957,4 +1208,31 @@ test("API-System bleibt bei Zeit-, Kanal- und Kontextwechsel gleich; alle verän
   expect(next.apiPrompt).toContain("NEUES PROFIL");
   expect(next.apiPrompt).toContain(formatChannelRules("web"));
   expect(next.apiPrompt).not.toBe(first.apiPrompt);
+});
+
+// Issue #933: jede Kontextquelle einzeln gemessen, ohne Inhalt im Eintrag
+describe("Phasenzeiten der Kontextquellen (Issue #933)", () => {
+  test("voller Prompt: Verlauf, Suche, Gedächtnis, Wissensbasis und Profil je als Spanne", async () => {
+    const { sources } = fakeSources();
+    const timer = createTurnTimer();
+    await withTurnTimer(timer, () => buildPromptContext({ userMessage: "Wie war das mit dem Ökostrom?", chatId: "4711", agentName: "general" }, sources));
+    const { ms } = timer.snapshot();
+    expect(Object.keys(ms).sort()).toEqual(["history", "knowledge", "memory", "profile", "search"]);
+    for (const value of Object.values(ms)) expect(typeof value).toBe("number");
+  });
+
+  test("fortgesetzte Session: Verlauf, Suche, Gedächtnis und Wissensbasis", async () => {
+    const { sources } = fakeSources();
+    const timer = createTurnTimer();
+    await withTurnTimer(timer, () => buildResumePrompt({ userMessage: "Wie war das mit dem Ökostrom?", chatId: "4711", sinceMs: NOW.getTime() - 60_000 }, sources));
+    expect(Object.keys(timer.snapshot().ms).sort()).toEqual(["history", "knowledge", "memory", "search"]);
+  });
+
+  test("ohne laufenden Turn unverändert", async () => {
+    const { sources } = fakeSources();
+    const plain = await buildPromptContext({ userMessage: "Frage?", chatId: "4711", agentName: "general" }, sources);
+    const timer = createTurnTimer();
+    const measured = await withTurnTimer(timer, () => buildPromptContext({ userMessage: "Frage?", chatId: "4711", agentName: "general" }, sources));
+    expect(measured).toEqual(plain);
+  });
 });

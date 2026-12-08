@@ -18,8 +18,10 @@ config/settings.json
 config/settings.json.lock
 config/topics.json
 config/mcp-servers.json
+config/claude-chat.json
 config/agents.json
 config/routines.json
+config/handarbeit.json
 config/wartung.json
 config/sicherung.json
 config/whatsapp-groups.json

@@ -4,6 +4,8 @@
  */
 
 import { BRAND } from "../../brand";
+import { resolveGroupId, topicChatIds } from "../../lib/telegram-group";
+import type { SetupContext } from "../context";
 import { fieldStates, mergeValues, stateFromCount, type SetupField, type SetupStep } from "../model";
 import { enteredChanges, envValues, invalid, writeEnv } from "./common";
 
@@ -101,35 +103,46 @@ export const GROUP_FIELDS: SetupField[] = [
   },
 ];
 
+/** Aufgelöste Gruppe des geprüften Projekts; Werte bleiben intern. */
+async function groupConfig(ctx: SetupContext) {
+  const env = await envValues(ctx, ["TELEGRAM_GROUP_ID"]);
+  const groupId = resolveGroupId(env, topicChatIds(ctx.root));
+  return {
+    values: { TELEGRAM_GROUP_ID: groupId ?? "" },
+    source: groupId === env.TELEGRAM_GROUP_ID ? "aus der .env" : "aus config/topics.json",
+  };
+}
+
 export const groupStep: SetupStep = {
   id: "gruppe",
   title: "Forum-Gruppe",
   description: "Optional: eine Telegram-Gruppe mit Themen, ein Thema pro Agent oder Gespräch.",
   optional: true,
   fields: GROUP_FIELDS,
+  savedValues: async ctx => (await groupConfig(ctx)).values,
 
   async status(ctx) {
-    const existing = await envValues(ctx, ["TELEGRAM_GROUP_ID"]);
+    const { values: existing, source } = await groupConfig(ctx);
     const set = !!existing.TELEGRAM_GROUP_ID;
     return {
       state: set ? "erledigt" : "fehlt",
-      detail: set ? "Forum-Gruppe ist eingetragen." : "Keine Forum-Gruppe eingetragen, es gibt nur den Direktchat.",
+      detail: set ? `Forum-Gruppe ${source} ist eingetragen.` : "Keine Forum-Gruppe eingetragen, es gibt nur den Direktchat.",
       fields: fieldStates(GROUP_FIELDS, existing),
     };
   },
 
   async test(values, ctx) {
-    const existing = await envValues(ctx, ["TELEGRAM_GROUP_ID", "TELEGRAM_BOT_TOKEN"]);
+    const { values: existing } = await groupConfig(ctx);
     const problem = invalid(GROUP_FIELDS, values, existing);
     if (problem) return problem;
-    const token = existing.TELEGRAM_BOT_TOKEN;
+    const token = (await envValues(ctx, ["TELEGRAM_BOT_TOKEN"])).TELEGRAM_BOT_TOKEN;
     if (!token) return { ok: false, message: "Erst den Schritt Telegram einrichten, dann die Gruppe testen." };
     const merged = mergeValues(existing, values);
     return ctx.providers.telegramCheckGroup(token, merged.TELEGRAM_GROUP_ID);
   },
 
   async apply(values, ctx) {
-    const existing = await envValues(ctx, ["TELEGRAM_GROUP_ID"]);
+    const { values: existing } = await groupConfig(ctx);
     const problem = invalid(GROUP_FIELDS, values, existing);
     if (problem) return { ...problem, changed: [] };
     return writeEnv(ctx, enteredChanges(GROUP_FIELDS, values, mergeValues(existing, values)));

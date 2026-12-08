@@ -17,8 +17,8 @@ describe("ClaudeFailure", () => {
     expect(line).not.toContain("\n");
   });
 
-  test("auch ein kurzer Umgebungswert innerhalb der Diagnose wird maskiert, vor der Kürzung", () => {
-    const env = { NOTE: "weekly", API_KEY: "hit" };
+  test("auch ein kurzer geheim benannter Wert innerhalb der Diagnose wird maskiert, vor der Kürzung", () => {
+    const env = { NOTE_SECRET: "weekly", API_KEY: "hit" };
     const line = claudeFailureLogLine("usage_limit", "You've hit your weekly limit", text => maskSecrets(text, secretValues(env)));
     expect(line).toContain("You've [verborgen] your [verborgen] limit");
     for (const value of Object.values(env)) expect(line).not.toContain(value);

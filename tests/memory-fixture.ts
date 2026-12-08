@@ -71,6 +71,7 @@ function matches(row: Row, params: URLSearchParams): boolean {
     if (op === "eq" && String(cell) !== value) return false;
     if (op === "ilike" && !likeToRegExp(value).test(String(cell ?? ""))) return false;
     if (op === "is" && value === "null" && cell !== null && cell !== undefined) return false;
+    if (op === "gte" && !(cell !== null && cell !== undefined && String(cell) >= value)) return false;
     if (filter === "not.is.null" && (cell === null || cell === undefined)) return false;
   }
   return true;

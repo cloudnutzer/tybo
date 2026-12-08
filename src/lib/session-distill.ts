@@ -29,18 +29,19 @@ import { dirname, join } from "path";
 import { mkdir, readFile } from "fs/promises";
 import { acquireFileLock, releaseFileLock } from "./file-lock";
 import { callAux, resolveAuxTarget } from "./aux-model";
-import { engineBackups, getSettings } from "./settings";
-import { stageBlock } from "./engine-switch";
+import { getSettings } from "./settings";
 import { readSwitchState } from "./engine-switch-state";
-import { engineLabel } from "./engine-choice";
+import { sessionRunBlock } from "./session-run-block";
 import { processIntents, reportMemoryNotice, type IntentConversation } from "./memory";
 import { memoryReceiptText } from "./memory/receipt";
 import { maskSecrets } from "./memory/secrets";
 import { storeOr } from "./store";
 import type { LogLevel } from "./store/types";
 import { getEngine } from "./engines";
+import type { EngineErrorDetail } from "./engines/types";
 import { bookRunOutcome } from "./spend/credit";
-import { normalizeSession, type BotSession } from "./session-manager";
+import { normalizeSession, sessionBindingMatches, type BotSession } from "./session-manager";
+import { validAgySessionId } from "./engines/agy-auth";
 import { describeReminder } from "./schedule/remind";
 
 /** Logzeile im Store (Issue #314); ohne Datenbank still */
@@ -129,6 +130,10 @@ export interface PendingReview {
    */
   noTelegram?: { conversationId: string };
   createdAt: number;
+  /** Nur das Merk-Tor sammelt; alte Vorschläge und Rückblicke haben dieses Feld nicht. */
+  delivery?: "daily";
+  /** Maskierter Fragetext für die spätere Einzelfrage. */
+  text?: string;
 }
 
 const DEFAULT_PENDING_FILE = join(process.cwd(), "data", "pending-reviews.json");
@@ -152,6 +157,12 @@ export function usePendingReviewsFileIn(root: string): void {
 /** Nur fuer Tests: Ablage der Vorschlaege umlenken, null stellt zurueck. */
 export function setPendingReviewsFileForTests(path: string | null): void {
   pendingFile = path ?? DEFAULT_PENDING_FILE;
+}
+
+export function pendingReviewsPath(): string { return pendingFile; }
+
+export function listPendingReviews(now = Date.now()): Promise<PendingReview[]> {
+  return updatePending(pending => ({ result: Object.values(pending).filter(review => !isReviewExpired(review, now)), changed: false }));
 }
 
 // Bot und Sprach-Bruecke laufen in eigenen Prozessen und schreiben dieselbe
@@ -235,6 +246,8 @@ export interface ReviewProposal {
   createdAt: number;
   /** Wie PendingReview.noTelegram */
   noTelegram?: { conversationId: string };
+  /** Sammelfrage über denselben Zustellweg, mit drei Knöpfen. */
+  batch?: true;
 }
 
 /** Zeigt einen Vorschlag; wirft, wenn er nirgends angekommen ist */
@@ -249,6 +262,17 @@ export function setReviewNotifier(fn: ReviewNotifier | null): void {
 /** Der stille Rückblick darf ohne Zustellweg keine Session entnehmen. */
 export function hasReviewNotifier(): boolean {
   return notifier !== null;
+}
+
+export async function notifyReviewProposal(proposal: ReviewProposal): Promise<void> {
+  if (!notifier) throw new Error("Kein Zustellweg für Merk-Vorschläge");
+  await notifier(proposal);
+}
+
+export function pendingReviewProposal(review: PendingReview): ReviewProposal {
+  return { reviewId: review.id, type: review.type, chatId: review.chatId, topicId: review.topicId,
+    text: review.text ?? `🧠 Merk-Vorschlag\n${maskSecrets(describeTags(review.tags ?? ""))}`,
+    createdAt: review.createdAt, ...(review.noTelegram ? { noTelegram: review.noTelegram } : {}) };
 }
 
 /** Zustellen; ein Fehler bleibt im Log, der Vorschlag liegt weiter in der Ablage */
@@ -276,19 +300,23 @@ export interface StageMemoryReviewOptions {
   session?: BotSession;
   /** Wie PendingReview.noTelegram */
   noTelegram?: { conversationId: string };
+  /** Nur Aufrufer aus dem Merk-Tor verzögern die Zustellung. */
+  defer?: boolean;
+  sentencePreview?: boolean;
 }
 
 /**
- * Merk-Vorschlag ablegen und mit Knoepfen zustellen (Session-Review und
- * Issue #53). Wendet nie etwas an. Ohne Vorschau (keine erkennbaren Tags)
+ * Merk-Vorschlag ablegen und mit Knoepfen zustellen, am Intent-Gate ohne
+ * Erinnerung für die Sammelfrage zurückhalten. Wendet nie etwas an. Ohne Vorschau (keine erkennbaren Tags)
  * passiert nichts. Scheitert das Ablegen, wirft die Funktion; scheitert nur
  * die Zustellung, bleibt der Vorschlag liegen und es steht im Log.
  * Rueckgabe: die ID oder null ohne Vorschlag.
  */
 export async function stageMemoryReview(opts: StageMemoryReviewOptions): Promise<string | null> {
   // Die Vorschau geht in den Chat und zeigt Geheimnisse nie (Issue #524); beim Übernehmen lehnt der Dienst sie ab
-  const preview = maskSecrets(describeTags(opts.tags));
+  const preview = maskSecrets(describeTags(opts.tags, opts.sentencePreview));
   if (!preview) return null;
+  const text = `${opts.header}\n\n${preview}`;
   const id = newId();
   const createdAt = Date.now();
   await stagePendingReview({
@@ -301,13 +329,16 @@ export async function stageMemoryReview(opts: StageMemoryReviewOptions): Promise
     ...(opts.origin ? { origin: opts.origin } : {}),
     ...(opts.noTelegram ? { noTelegram: opts.noTelegram } : {}),
     createdAt,
+    ...(opts.defer ? { delivery: "daily" as const } : {}),
+    text,
   });
+  if (opts.defer) return id;
   await notify({
     reviewId: id,
     type: "memory",
     chatId: opts.chatId,
     ...(opts.topicId !== undefined ? { topicId: opts.topicId } : {}),
-    text: `${opts.header}\n\n${preview}`,
+    text,
     createdAt,
     ...(opts.noTelegram ? { noTelegram: opts.noTelegram } : {}),
   });
@@ -394,8 +425,19 @@ function newId(): string {
  * REMIND seit #322 mit Zeitpunkt in USER_TIMEZONE; unlesbare Zeit: keine Zeile) fuer die
  * Bestaetigungs-Nachricht. Leer, wenn keins erkennbar ist.
  */
-export function describeTags(tags: string): string {
+export function describeTags(tags: string, sentence = false): string {
   const lines: string[] = [];
+  const add = (label: string, body: string) => {
+    // Tabellen und mehrzeilige Geheimnisse erkennen, bevor die Vorschau
+    // ihre Zeilen oder die KNOWLEDGE-Struktur in einen Satz umformt.
+    const safeBody = sentence ? maskSecrets(body) : body;
+    const parts = safeBody.split("|").map(part => part.trim());
+    const value = sentence && label === "Wissen speichern" && parts.length >= 3
+      ? `„${parts[1]}“${parts[3] ? ` für ${parts[3]}` : ""}: ${parts[2]}` : safeBody.trim();
+    const content = `${label}: ${value}`;
+    // Ein Tag bleibt eine Vorschlagszeile; sein Text erzeugt keine Herkunftszeilen.
+    lines.push(sentence ? `• Vorgeschlagen wird: ${content.replace(/\s+/g, " ").replace(/[.!?]$/, "")}.` : `• ${content}`);
+  };
   const patterns: [RegExp, string][] = [
     [/\[REMEMBER:\s*([^\]]+?)\s*\]/gi, "Fakt merken"],
     [/\[GOAL:\s*([^\]]+?)\s*\]/gi, "Ziel"],
@@ -406,11 +448,11 @@ export function describeTags(tags: string): string {
   ];
   for (const [pattern, label] of patterns) {
     let m: RegExpExecArray | null;
-    while ((m = pattern.exec(tags)) !== null) lines.push(`• ${label}: ${m[1].trim()}`);
+    while ((m = pattern.exec(tags)) !== null) add(label, m[1]);
   }
   for (const m of tags.matchAll(/\[REMIND:([^\]]*)\]/gi)) {
     const line = describeReminder(m[1]);
-    if (line) lines.push(`• Erinnerung: ${line}`);
+    if (line) add("Erinnerung", line);
   }
   return lines.join("\n");
 }
@@ -430,11 +472,14 @@ const DISTILL_TIMEOUT_MS = 300_000;
 
 /** Dieselbe synchrone Motorsperre vor Entnahme und Modellaufruf. */
 export function distillBlock(session: BotSession, deps: Partial<DistillDeps> = {}) {
-  if (!engineBackups((deps.getSettings ?? getSettings)()).length) return null;
   const model = session.engine === "claude"
     ? (deps.resolveAuxTarget ?? resolveAuxTarget)("distill", true).model : session.model;
-  return stageBlock({ engine: session.engine }, model,
-    (deps.readSwitchState ?? readSwitchState)(), (deps.now ?? Date.now)());
+  return sessionRunBlock(session.engine, model, deps);
+}
+
+/** Nur feste Diagnosen, keine Anbietertexte, Schlüssel oder Kontowerte. */
+export function distillBlockMessage(session: BotSession, block: NonNullable<ReturnType<typeof distillBlock>>): string {
+  return `[Distill] ${session.key}: entfällt, ${block.errorDetail ? `${block.errorDetail}: ` : ""}${block.text}`;
 }
 
 /**
@@ -444,7 +489,8 @@ export function distillBlock(session: BotSession, deps: Partial<DistillDeps> = {
  * dem Modell der Session. Eine fremde Session-ID geht nie an Claude: ist der
  * Motor nicht verfügbar, wirft getEngine und es gibt kein Destillat.
  */
-async function resumeForDistill(session: BotSession, deps: DistillDeps): Promise<{ text: string; isError: boolean }> {
+async function resumeForDistill(session: BotSession, deps: DistillDeps): Promise<{ text: string; isError: boolean; errorDetail?: EngineErrorDetail }> {
+  if (!sessionBindingMatches(session) || (session.engine === "agy" && !validAgySessionId(session.engineSessionId))) return { text: "", isError: true };
   if (session.engine === "claude") {
     return deps.callAux("distill", DISTILL_PROMPT, {
       resumeSessionId: session.engineSessionId,
@@ -457,12 +503,14 @@ async function resumeForDistill(session: BotSession, deps: DistillDeps): Promise
     streaming: false,
     model: session.model,
     ...(session.engineSessionId ? { resumeSessionId: session.engineSessionId } : {}),
+    ...(session.engine === "agy" ? { resumeSessionBinding: session.sessionBinding } : {}),
     timeoutMs: DISTILL_TIMEOUT_MS,
     cwd: process.cwd(),
   });
   // Claude-Destillate bucht callAux; hier nur die anderen Motoren (Issue #346)
   void bookRunOutcome("aux", result.engine, session.model, result);
-  return { text: result.text || "", isError: result.isError || !!result.aborted || !!result.timedOut || !result.text };
+  return { text: result.text || "", errorDetail: result.errorDetail,
+    isError: result.isError || !!result.aborted || !!result.budgetStopped || !!result.timedOut || !!result.sessionLost || !result.text };
 }
 
 /**
@@ -478,13 +526,13 @@ export async function distillSession(
     if (options.requireNotifier && (!notifier || !parseStorageKey(session.key))) return;
     const blocked = distillBlock(session, deps);
     if (blocked) {
-      console.log(`[Distill] ${session.key}: entfällt, ${engineLabel(session.engine)} gesperrt bis ${blocked.until}`);
+      console.log(distillBlockMessage(session, blocked));
       return;
     }
     const result = await resumeForDistill(session, deps);
 
     if (result.isError) {
-      console.log(`[Distill] ${session.key}: Session nicht fortsetzbar, kein weiterer Versuch`);
+      console.log(`[Distill] ${session.key}: ${result.errorDetail ?? "Session nicht fortsetzbar"}, kein weiterer Versuch`);
       return;
     }
     if (!result.text || /^\s*NONE\s*$/.test(result.text)) return;

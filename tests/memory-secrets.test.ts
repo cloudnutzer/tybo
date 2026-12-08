@@ -23,6 +23,8 @@ const KEYS: [string, string][] = [
   ["AWS", `AKIA${"ABCDEFGH23456789"}`],
   ["Google", `AIza${alnum(35)}`],
   ["Supabase", `sbp_${hex(40)}`],
+  ["tybo-Gerät", `tybo_dev_${alnum(41)}_-`],
+  ["tybo-Gerät ohne Ziffern", `tybo_dev_${"a".repeat(43)}`],
   ["Groq", `gsk_${alnum(40)}`],
   ["Cloudflare", `cfat_${alnum(40)}`],
   ["Telegram", `123456789:${alnum(35)}`],

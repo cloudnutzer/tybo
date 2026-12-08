@@ -2,8 +2,8 @@
  * Issue #332: MCP-Manager (src/lib/mcp/manager.ts) mit Fake-Transport,
  * ohne Prozesse und Netz.
  */
-import { afterEach, describe, expect, test } from "bun:test";
-import { McpManager, mcpClientName } from "../src/lib/mcp/manager";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { McpManager, mcpClientName, realTransportFactory } from "../src/lib/mcp/manager";
 import { mcpManager as legacyManager, McpManager as LegacyClass } from "../src/lib/mcp-client";
 import { abortExecutions, isAbortError, runExecution } from "../src/lib/execution-context";
 import { getAvailableBuiltinTools, registerBuiltinTool, setToolApprovalHandler } from "../src/lib/tools";
@@ -166,6 +166,48 @@ describe("Aufruf", () => {
     expect(JSON.parse(result.content).error).toContain("kaputt");
     expect(transports.s[0].calls).toEqual([{ name: "mcp_t_err", args: { q: "x" } }]);
     await manager.shutdown();
+  });
+
+  test("Issue #948: Fehlerausgabe eines stdio-Servers geht über process.stderr (die Maske des Bots), nicht am Bot vorbei", async () => {
+    const chunks: string[] = [];
+    const spy = spyOn(process.stderr, "write").mockImplementation(((chunk: unknown) => (chunks.push(String(chunk)), true)) as never);
+    try {
+      const transport = realTransportFactory({ kind: "stdio", command: process.execPath, args: ["-e", "console.error('Server-Fehler 529')"], env: {} });
+      const closed = new Promise<void>(resolve => { transport.onclose = () => resolve(); });
+      await transport.start();
+      await closed;
+    } finally {
+      spy.mockRestore();
+    }
+    expect(chunks.join("")).toContain("Server-Fehler 529");
+  });
+
+  test("Issue #948: Server wiederholt die Argumente im Fehler, das Log zeigt keinen Schlüssel", async () => {
+    // Erfunden: ein Wert ohne Format, nur über den Namen erkennbar, und einer im Format apify_api_…
+    const envKey = "FakeApifyWertNurFuerTests_9x8y7z";
+    const formatKey = "apify_api_FakeFormatNurFuerTests0123";
+    const previous = process.env.APIFY_API_KEY;
+    process.env.APIFY_API_KEY = envKey;
+    const errors: string[] = [];
+    const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => void errors.push(args.map(String).join(" ")));
+    try {
+      const { manager } = setup({ s: { tools: [{ name: "mcp_t_echo" }], callError: (_name, args) => `ungültig: ${JSON.stringify(args)}` } });
+      process.env.MCP_READ_ONLY_TOOLS = "s/mcp_t_echo";
+      await manager.init();
+      const result = await manager.callTool("mcp_t_echo", { code: `token=${envKey}`, key: formatKey, n: 529 });
+      expect(result.isError).toBe(true);
+      await manager.shutdown();
+    } finally {
+      spy.mockRestore();
+      if (previous === undefined) delete process.env.APIFY_API_KEY;
+      else process.env.APIFY_API_KEY = previous;
+    }
+    const line = errors.find(e => e.startsWith("[MCP] s/mcp_t_echo fehlgeschlagen:"));
+    expect(line).toBeDefined();
+    expect(line).not.toContain(envKey);
+    expect(line).not.toContain(formatKey);
+    expect(line).toContain('"code":"token=<verborgen>"');
+    expect(line).toContain('"n":529');
   });
 
   test("JSON-RPC-Fehlerantwort (-32602) zählt als Antwort des Servers, nicht als Fehler auf dem Weg", async () => {

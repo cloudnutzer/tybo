@@ -7,10 +7,13 @@
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { HttpFetch, HttpRequest } from "../src/setup/context";
 import { LOCAL_SUPABASE_URL } from "../src/setup/local-supabase";
+import type { SetupValues } from "../src/setup/model";
 import { createProviders } from "../src/setup/providers";
+import { existingFieldValues } from "../src/setup/steps";
 import { databaseStep } from "../src/setup/steps/database";
 import { groupStep, telegramStep } from "../src/setup/steps/telegram";
 import { backupsOf, cleanup, FAKE, fakeRun, leakedSecrets, makeCtx, SELF_DB_URL } from "./setup-fixture";
@@ -326,9 +329,104 @@ describe("Schritt telegram", () => {
 // ---------------------------------------------------------------------------
 
 describe("Schritt gruppe", () => {
+  const topics = JSON.stringify({ [FAKE.groupId]: { "1": "general" } });
+  const otherGroup = `${FAKE.groupId}1`;
+  const tokenEnv = `TELEGRAM_BOT_TOKEN=${FAKE.token}\n`;
+  const emptyInputs: SetupValues[] = [{}, { TELEGRAM_GROUP_ID: "" }];
+
+  async function topicCtx(env = "", content: string | null = topics) {
+    const ctx = await makeCtx({ env });
+    if (content !== null) await writeFile(join(ctx.root, "config", "topics.json"), content);
+    return ctx;
+  }
+
   test("Status leer und fertig", async () => {
     expect((await groupStep.status(await makeCtx())).state).toBe("fehlt");
     expect((await groupStep.status(await makeCtx({ env: `TELEGRAM_GROUP_ID=${FAKE.groupId}\n` }))).state).toBe("erledigt");
+  });
+
+  test("Issue #813: Gruppe aus dem Test-root zählt bei leerer .env, Herkunft statt ID", async () => {
+    const ctx = await topicCtx();
+    const status = await groupStep.status(ctx);
+    expect(status).toEqual({
+      state: "erledigt", detail: "Forum-Gruppe aus config/topics.json ist eingetragen.",
+      fields: [{ name: "TELEGRAM_GROUP_ID", set: true }],
+    });
+    expect(JSON.stringify(status)).not.toContain(FAKE.groupId);
+    expect(await groupStep.savedValues!(ctx)).toEqual({ TELEGRAM_GROUP_ID: FAKE.groupId });
+    expect(await existingFieldValues(groupStep, ctx)).toEqual({ TELEGRAM_GROUP_ID: FAKE.groupId });
+    expect(ctx.providers.calls).toEqual([]);
+  });
+
+  test.each([
+    ["Datei fehlt", null], ["ungültiges JSON", "{"], ["nur *", '{"*":{"1":"general"}}'],
+    ["nur Nutzer-ID", JSON.stringify({ [FAKE.userId]: { "1": "general" } })],
+    ["null", "null"], ["Liste", "[]"], ["Text", '"keine Gruppe"'],
+  ] as const)("keine Gruppe bei %s, bisheriger Hinweis ohne Ausnahme", async (_label, content) => {
+    const status = await groupStep.status(await topicCtx("", content));
+    expect(status).toEqual({
+      state: "fehlt", detail: "Keine Forum-Gruppe eingetragen, es gibt nur den Direktchat.",
+      fields: [{ name: "TELEGRAM_GROUP_ID", set: false }],
+    });
+  });
+
+  test.each(["ungueltig", FAKE.userId, `-${"1".repeat(21)}`])("ungültige .env-Gruppe %s fällt auf topics.json zurück, sonst fehlt sie", async value => {
+    const env = `${tokenEnv}TELEGRAM_GROUP_ID=${value}\n`;
+    const ctx = await topicCtx(env);
+    expect((await groupStep.status(ctx)).detail).toContain("aus config/topics.json");
+    expect((await groupStep.test!({}, ctx)).ok).toBe(true);
+    expect(ctx.providers.calls).toEqual([{ method: "telegramCheckGroup", args: [FAKE.token, FAKE.groupId] }]);
+    expect((await groupStep.status(await topicCtx(env, null))).state).toBe("fehlt");
+  });
+
+  test("gültige .env-Gruppe hat Vorrang, auch mit Leerraum und derselben ID in topics.json", async () => {
+    const env = `${tokenEnv}TELEGRAM_GROUP_ID="  ${FAKE.groupId}  "\n`;
+    for (const id of [otherGroup, FAKE.groupId]) {
+      const ctx = await topicCtx(env, JSON.stringify({ [id]: {} }));
+      const status = await groupStep.status(ctx);
+      expect(status.state).toBe("erledigt");
+      expect(status.detail).toBe("Forum-Gruppe aus der .env ist eingetragen.");
+      expect(JSON.stringify(status)).not.toContain(FAKE.groupId);
+      expect((await groupStep.test!({}, ctx)).ok).toBe(true);
+      expect(ctx.providers.calls[0].args).toEqual([FAKE.token, FAKE.groupId]);
+    }
+  });
+
+  test("mehrere Gruppen: erste gültige ID in Dateireihenfolge, frisch je Projekt", async () => {
+    const ctx = await topicCtx(tokenEnv, JSON.stringify({ "*": {}, [FAKE.userId]: {}, [otherGroup]: {}, [FAKE.groupId]: {} }));
+    expect((await groupStep.test!({}, ctx)).ok).toBe(true);
+    expect(ctx.providers.calls[0].args).toEqual([FAKE.token, otherGroup]);
+    await writeFile(join(ctx.root, "config", "topics.json"), topics);
+    expect((await groupStep.test!({}, ctx)).ok).toBe(true);
+    expect(ctx.providers.calls[1].args).toEqual([FAKE.token, FAKE.groupId]);
+    expect((await groupStep.status(await makeCtx({ env: "" }))).state).toBe("fehlt");
+  });
+
+  test.each(emptyInputs)("leere Eingabe %j testet Topic-Gruppe und schreibt weder .env noch Topics", async values => {
+    const ctx = await topicCtx(tokenEnv);
+    expect((await groupStep.test!(values, ctx)).ok).toBe(true);
+    expect(ctx.providers.calls).toEqual([{ method: "telegramCheckGroup", args: [FAKE.token, FAKE.groupId] }]);
+    expect(await groupStep.apply!(values, ctx)).toEqual({ ok: true, message: "Nichts zu ändern.", changed: [] });
+    expect(await readFile(ctx.envPath, "utf8")).toBe(tokenEnv);
+    expect(await readFile(join(ctx.root, "config", "topics.json"), "utf8")).toBe(topics);
+    expect(await backupsOf(ctx)).toEqual([]);
+  });
+
+  test("ausdrücklich eingegebene Gruppe wird getestet und gespeichert, Topics bleiben", async () => {
+    const ctx = await topicCtx(tokenEnv);
+    const values = { TELEGRAM_GROUP_ID: otherGroup };
+    expect((await groupStep.test!(values, ctx)).ok).toBe(true);
+    expect(ctx.providers.calls[0].args).toEqual([FAKE.token, otherGroup]);
+    expect((await groupStep.apply!(values, ctx)).changed).toEqual(["TELEGRAM_GROUP_ID"]);
+    expect(await readFile(ctx.envPath, "utf8")).toContain(`TELEGRAM_GROUP_ID=${otherGroup}\n`);
+    expect(await readFile(join(ctx.root, "config", "topics.json"), "utf8")).toBe(topics);
+    expect((await groupStep.status(ctx)).detail).toContain("aus der .env");
+  });
+
+  test("Topic-Gruppe ohne Telegram-Token: kein Telegram-Aufruf", async () => {
+    const ctx = await topicCtx();
+    expect(await groupStep.test!({}, ctx)).toEqual({ ok: false, message: "Erst den Schritt Telegram einrichten, dann die Gruppe testen." });
+    expect(ctx.providers.calls).toEqual([]);
   });
 
   test("Prüfregel: Minus und Ziffern", async () => {

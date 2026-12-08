@@ -1,0 +1,28 @@
+[Unit]
+Description=Prüf-Server mit erfundenen Daten für die App-Prüfung
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+DynamicUser=yes
+WorkingDirectory=/opt/review-tybo
+EnvironmentFile=/etc/review-tybo/environment
+Environment=TMPDIR=/tmp
+ExecStart=/usr/local/bin/bun --no-env-file /opt/review-tybo/scripts/web-review.ts
+Restart=always
+RestartSec=5s
+RuntimeMaxSec=1d
+TimeoutStopSec=30s
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+UMask=0077
+LimitCORE=0
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

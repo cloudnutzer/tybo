@@ -1,12 +1,20 @@
 /** Aufbau des Web-Servers; öffentliche Laufzeit- und Typ-Exporte bleiben hier erreichbar. */
 import { ChatHub } from "./chat";
+import { assertReviewConfig } from "./review-config";
+import { createAskRoute } from "./ask";
 import { createCliToken } from "./cli-token";
 import type { WebConfig } from "./config";
 import { createConversationActionRoutes } from "./conversation-action-routes";
 import { createConversationListRoutes } from "./conversation-list-routes";
 import { createConversationMessageRoutes } from "./conversation-message-routes";
 import { createConversationRoutes } from "./conversation-routes";
-import { createFileRoutes } from "./file-routes";
+import { createConversationFileRoutes } from "./conversation-file-routes";
+import { attachmentTarget, createFileRoutes } from "./file-routes";
+import { createInboxRoute } from "./inbox";
+import { InboxStore } from "./inbox-store";
+import { InboxService } from "./inbox-service";
+import { withInboxHistory } from "./inbox-history";
+import { join, dirname } from "node:path";
 import { PresenceTracker } from "./presence";
 import { errorName } from "./route-http";
 import { createRateLimit, TTS_RATE_LIMIT, TTS_RATE_WINDOW_MS } from "./speech";
@@ -50,7 +58,8 @@ export {
 export type { ConversationPost, WebServer, WebServerDeps } from "./server-types";
 
 export async function createWebServer(config: WebConfig, deps: WebServerDeps = {}): Promise<WebServer> {
-  // Vor allem anderen: der Demo-Modus darf nie im Netz erreichbar sein
+  if (deps.review) assertReviewConfig(config, deps.demo);
+  // Auch der Prüf-Server bindet ausschließlich an Loopback; der Tunnel läuft auf demselben Rechner.
   if (deps.demo && config.host !== DEMO_HOST) {
     throw new Error(`Demo-Modus nur auf ${DEMO_HOST}, nicht auf ${config.host}`);
   }
@@ -79,10 +88,11 @@ export async function createWebServer(config: WebConfig, deps: WebServerDeps = {
     onActivity: (id, lastActivity) => telegramHub.publishActivity(ACTIVITY_STREAM, { id, lastActivity }) });
   const apis = createServerApis({ deps, log, conversationTitleFor, engineConversations, hubFor });
   const { agentNames } = apis;
-  const pushApi = await createServerPush({ deps, state: push, presence, conversationTitleFor, now, log });
+  const { pushApi, apnsApi } = await createServerPush({ deps, devices: accessState.devices, state: push, presence, conversationTitleFor, now, log });
   // Telegram-Gespräche: eigener Hub, Nachrichten speichert der Turn in Supabase
+  const telegramLog = createTelegramMessageLog(deps.now);
   const telegramHub = new ChatHub({
-    store: createTelegramMessageLog(deps.now),
+    store: telegramLog,
     chat: deps.telegramChat,
     keepaliveMs: deps.keepaliveMs,
     log,
@@ -94,21 +104,59 @@ export async function createWebServer(config: WebConfig, deps: WebServerDeps = {
   function hubFor(id: string) {
     return parseTelegramConversationId(id) ? telegramHub : hub;
   }
+  let inboxService: InboxService | undefined;
+  let inbox: Pick<WebServerDeps, "inbox" | "removeInboxConversation" | "suspendInboxConversation" | "reopenInboxConversation"> = deps;
+  let getMessages = (id: string) => store.getMessages(id);
+  let telegramHistory = (id: string, before?: string) => deps.telegram!.history(id, before);
+  if (deps.inboxStorage) {
+    const journal = new InboxStore(deps.inboxFile ?? join(dirname(store.dir), "web-inbox.sqlite"), { now: deps.now });
+    const appendTelegram = telegramLog.appendMessage.bind(telegramLog);
+    telegramLog.appendMessage = async (id, message) => {
+      const stored = await appendTelegram(id, message);
+      if (!journal.isClosed && stored.role === "assistant" && journal.entries(id).some(entry => entry.state === "pending" || entry.state === "running")) {
+        journal.recordOutput(id, stored);
+      }
+      return stored;
+    };
+    inboxService = new InboxService({ journal, storage: deps.inboxStorage, store, uploads: deps.uploads,
+      target: id => attachmentTarget({ store, telegram: deps.telegram }, id), hubFor, now: deps.now, log });
+    telegramHistory = (id, before) => withInboxHistory(deps.telegram!, journal).history(id, before);
+    getMessages = async id => {
+      const messages = await store.getMessages(id);
+      return [...new Map([...messages, ...journal.messages(id)].map(m => [m.id, m])).values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+    };
+    inbox = {
+      inbox: inboxService,
+      removeInboxConversation: id => inboxService!.removeConversation(id),
+      suspendInboxConversation: id => inboxService!.suspendConversation(id),
+      reopenInboxConversation: id => inboxService!.reopenConversation(id),
+    };
+    await inboxService.start();
+  }
   const speechPending = new Set<string>();
   const speechRoutes = createSpeechRoutes({ deps, store, hub, telegramHub, speechPending, log });
   const { callManager, callProbeRoutes } = createServerCall({ deps, store, hub, hubFor, speechRoutes, now, log });
   const subscriptions = createServerSubscriptions({ deps, store, hub, telegramHub, hubFor, push, log });
   const messageRoutes = createConversationMessageRoutes({ deps, log });
   const actionRoutes = createConversationActionRoutes({ deps, store, log });
+  const conversationFiles = createConversationFileRoutes({ store, get telegram() { return deps.telegram; }, decorate: decorateMessage, log, now });
   const topicRoutes = createTopicRoutes({
-    deps, telegramHub, agentNames, messages: messageRoutes, actions: actionRoutes, decorateAll, log,
+    deps, inbox, telegramHistory, telegramHub, agentNames, messages: messageRoutes, actions: actionRoutes, files: conversationFiles, decorateAll, log,
   });
   const conversationListRoutes = createConversationListRoutes({ deps, store, telegramHub, agentNames, listTelegram, log });
   const chatRoutes = createConversationRoutes({
-    deps, store, hub, messages: messageRoutes, actions: actionRoutes, topics: topicRoutes,
-    list: conversationListRoutes, decorateAll, log,
+    deps, inbox, store, getMessages, hub, messages: messageRoutes, actions: actionRoutes, topics: topicRoutes,
+    list: conversationListRoutes, files: conversationFiles, decorateAll, log,
   });
-  const fileRoutes = createFileRoutes({ files: deps.files, uploads: deps.uploads, store, telegram: deps.telegram, log });
+  const fileRoutes = createFileRoutes({
+    get files() { return deps.files; },
+    get uploads() { return deps.uploads; },
+    get telegram() { return deps.telegram; },
+    store, log,
+  });
+  const inboxRoute = createInboxRoute({ get port() { return inbox.inbox; }, uploads: deps.uploads, target: id => attachmentTarget({ store, telegram: deps.telegram }, id), log });
+  const askRoute = createAskRoute({ target: id => attachmentTarget({ store, telegram: deps.telegram }, id),
+    hubFor, storage: deps.inboxStorage, timeoutMs: deps.askTimeoutMs, timing: deps.askTiming, log });
 
   /** Ein Zähler je Server für TTS und die Probe einer eigenen Stimme. */
   const ttsLimit = createRateLimit(TTS_RATE_LIMIT, TTS_RATE_WINDOW_MS, now);
@@ -117,12 +165,23 @@ export async function createWebServer(config: WebConfig, deps: WebServerDeps = {
   const voiceAgentRoutes = createVoiceAgentRoutes({ deps });
   const voiceWizardRoutes = createVoiceWizardRoutes({ deps });
 
-  const { pushRoutes, presenceRoute } = createPushRoutes({ pushApi, presence });
+  const { pushRoutes, presenceRoute } = createPushRoutes({ pushApi, apnsApi, presence });
   const apiRoutes = { apis, deps, topicRoutes, voiceRoutes, callProbeRoutes, ttsRoutes, pushRoutes, presenceRoute,
-    messageRoutes, fileRoutes, chatRoutes };
+    messageRoutes, fileRoutes, chatRoutes, askRoute: askRoute.handle };
   const context = { config, deps, accessState, callManager, hubs, presence, publicDir, uiVersion,
-    fileRoutes, speechRoutes, voiceRoutes, voiceWizardRoutes, voiceAgentRoutes, apiRoutes, log };
-  const server = startServerListener({ config, context, callManager, log });
+    fileRoutes, inboxRoute, speechRoutes, voiceRoutes, voiceWizardRoutes, voiceAgentRoutes, apiRoutes, log };
+  let server: ReturnType<typeof startServerListener>;
+  try {
+    server = startServerListener({ config, context, callManager, log });
+  } catch (error) {
+    if (inboxService) {
+      await inboxService.stop();
+      subscriptions.stop();
+      await Promise.all(hubs.map(h => h.shutdown({ graceMs: 0 })));
+      await inboxService.close();
+    }
+    throw error;
+  }
   hostCheck.port = server.port!;
   // Nicht abgeschickte Anhänge nach 24 Stunden löschen (Issue #72), erst nach erfolgreichem Start
   deps.uploads?.start();
@@ -138,5 +197,5 @@ export async function createWebServer(config: WebConfig, deps: WebServerDeps = {
   }
 
   return createServerLifecycle({ config, deps, store, hub, telegramHub, hubs, hubFor,
-    presence, push, onReply, subscriptions, accessState, callManager, server, log });
+    presence, push, onReply, subscriptions, accessState, callManager, server, inboxService, askRoute, log });
 }

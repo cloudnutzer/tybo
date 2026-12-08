@@ -192,10 +192,10 @@ function createSetupView(deps) {
     wrap.appendChild(node);
     if (extra) wrap.appendChild(extra);
     const help = el("p", "setup-help", field.help);
-    if (field.link) {
+    for (const link of [...(field.link ? [{ label: "Mehr dazu", url: field.link }] : []), ...(field.links || [])]) {
       help.appendChild(document.createTextNode(" "));
-      const a = el("a", null, "Mehr dazu");
-      a.href = field.link;
+      const a = el("a", null, link.label);
+      a.href = link.url;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       help.appendChild(a);
@@ -308,7 +308,8 @@ function createSetupView(deps) {
    * Sichtbarkeit (und bei Schritten mit Ablauf: Modus und Plan) neu vom
    * Server. Geschickt werden Auswahl-Felder und in present die Namen
    * eingegebener geheimer Felder, nie deren Werte. Bei Schritten mit Ablauf
-   * zusätzlich Text und die Namen transienter Felder. true, wenn die Antwort zum jüngsten Stand
+   * zusätzlich Text und die Namen transienter Felder. Einzelne Textfelder
+   * mit viewValue benötigen ihren Wert auch ohne Ablauf. true, wenn die Antwort zum jüngsten Stand
    * gehört und übernommen ist.
    */
   async function refreshVisibility() {
@@ -321,7 +322,7 @@ function createSetupView(deps) {
       const hidden = kind === "secret" || !!entry.field.transient;
       if (hidden) {
         if (step.canRun || kind === "secret") present.push(name);
-      } else if (kind === "choice" || kind === "yesno" || (step.canRun && kind === "text")) {
+      } else if (kind === "choice" || kind === "yesno" || ((step.canRun || entry.field.viewValue) && kind === "text")) {
         values[name] = entry.input.value;
       }
     }

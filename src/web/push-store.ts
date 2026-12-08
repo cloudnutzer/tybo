@@ -74,6 +74,7 @@ export function parseSettingsPatch(value: unknown): Partial<PushDeviceSettings> 
 }
 
 export interface PushDevice extends PushTarget {
+  kind: "webpush";
   id: string;
   name: string;
   createdAt: string;
@@ -83,6 +84,7 @@ export interface PushDevice extends PushTarget {
 
 /** Was der Browser sieht: nie Endpunkt oder Schlüssel */
 export interface ApiPushDevice {
+  kind: "webpush" | "apns";
   id: string;
   name: string;
   createdAt: string;
@@ -90,8 +92,8 @@ export interface ApiPushDevice {
   settings: PushDeviceSettings;
 }
 
-export function toApiDevice(d: PushDevice): ApiPushDevice {
-  return { id: d.id, name: d.name, createdAt: d.createdAt, lastOkAt: d.lastOkAt ?? null, settings: { ...d.settings } };
+export function toApiDevice(d: Omit<ApiPushDevice, "lastOkAt"> & { lastOkAt?: string }): ApiPushDevice {
+  return { kind: d.kind, id: d.id, name: d.name, createdAt: d.createdAt, lastOkAt: d.lastOkAt ?? null, settings: { ...d.settings } };
 }
 
 export function isPushDeviceId(value: unknown): value is string {
@@ -146,6 +148,7 @@ function pickDevice(v: unknown, defaults: PushDeviceSettings): { device: PushDev
   const { settings, complete } = pickSettings(d.settings, defaults);
   return {
     device: {
+      kind: "webpush",
       id: d.id,
       endpoint: d.endpoint as string,
       keys: { p256dh: keys.p256dh, auth: keys.auth },
@@ -267,6 +270,7 @@ export class PushSubscriptionStore {
       }
       if (this.devices.size >= this.max) return { status: "full" as const };
       const device: PushDevice = {
+        kind: "webpush",
         id: crypto.randomUUID(),
         endpoint: input.endpoint,
         keys: { ...input.keys },

@@ -20,9 +20,13 @@ interface FakeCtx extends TextUpdate {
   replies: { text: string; other?: Record<string, unknown> }[];
 }
 
+/** Erfundene Telegram-ID des Besitzers; der Kanal lässt nur seine Nachrichten durch */
+const OWNER = 1001;
+
 function ctxFor(text: string, extra: { topicId?: number; replyTo?: unknown; chatId?: number } = {}): FakeCtx {
   const replies: FakeCtx["replies"] = [];
   return {
+    from: { id: OWNER },
     chat: { id: extra.chatId ?? 42 },
     message: { text, message_id: 7, message_thread_id: extra.topicId, reply_to_message: extra.replyTo },
     replies,
@@ -60,7 +64,7 @@ function setup(overrides: Partial<TextInboxDeps<FakeCtx>> = {}) {
 describe("replyQuote", () => {
   test("Text und Bildunterschrift zählen, Absender Bot oder Nutzer", () => {
     expect(replyQuote({ reply_to_message: { text: "Hallo", from: { is_bot: true } } })).toEqual({ text: "Hallo", byBot: true });
-    expect(replyQuote({ reply_to_message: { caption: "Foto vom Strand" } })).toEqual({ text: "Foto vom Strand", byBot: false });
+    expect(replyQuote({ reply_to_message: { caption: "Foto vom Strand", from: { id: OWNER } } }, OWNER)).toEqual({ text: "Foto vom Strand", byBot: false });
   });
 
   test("Service-Nachricht der Topic-Anlage und leere Nachrichten sind kein Zitat", () => {
@@ -153,7 +157,7 @@ describe("createTelegramTextInbox", () => {
 
   test("Erwähnung holt den Agenten vor dem Topic-Agenten, mit bereinigtem Text und Zitat", async () => {
     const s = setup();
-    await s.inbox(ctxFor("@research_bot such mal", { topicId: 5, replyTo: { text: "Artikel", from: { is_bot: false } } }));
+    await s.inbox(ctxFor("@research_bot such mal", { topicId: 5, replyTo: { text: "Artikel", from: { id: OWNER, is_bot: false } } }));
     expect(s.answers).toHaveLength(1);
     expect(s.answers[0].agentName).toBe("research");
     expect(s.answers[0].userMessage).toBe(promptWithQuote("such mal", { text: "Artikel", byBot: false }));

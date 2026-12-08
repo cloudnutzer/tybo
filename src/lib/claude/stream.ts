@@ -93,6 +93,9 @@ interface TurnText {
  */
 export interface StreamReading {
   readonly sessionId?: string;
+  /** Kontext der ersten bzw. letzten Modellanfrage, niemals die Summe des Turns. */
+  readonly firstRequestContextTokens?: number;
+  readonly lastRequestContextTokens?: number;
   /** Inhalt des result-Ereignisses, sobald es da ist */
   readonly result?: { readonly text: string; readonly signal: CliErrorSignal };
   /** Summe der Kosten aller result-Ereignisse (Hook-Folgeturns melden je eins), Issue #346 */
@@ -232,6 +235,9 @@ function readResult(reading: StreamReading, event: Record<string, any>): StreamT
 
 function readAssistant(reading: StreamReading, event: Record<string, any>, at: number): StreamTransition {
   if (isRecord(event.usage_report)) reading = { ...reading, usageReport: event.usage_report };
+  const contextTokens = event.parent_tool_use_id == null ? requestContextTokens(event.message?.usage) : undefined;
+  if (contextTokens !== undefined) reading = { ...reading,
+    firstRequestContextTokens: reading.firstRequestContextTokens ?? contextTokens, lastRequestContextTokens: contextTokens };
   const blocks = event.message?.content;
   if (!Array.isArray(blocks)) return { reading, signals: [] };
   const key = turnKey(reading, event.message.id);
@@ -271,6 +277,16 @@ function readAssistant(reading: StreamReading, event: Record<string, any>, at: n
   return { reading: next, signals };
 }
 
+/** Cache-Anteile gehören zum Kontext; fehlende oder kaputte Messungen werden nicht geschätzt. */
+function requestContextTokens(usage: unknown): number | undefined {
+  if (!isRecord(usage)) return undefined;
+  const values = [usage.input_tokens, usage.cache_read_input_tokens === undefined ? 0 : usage.cache_read_input_tokens,
+    usage.cache_creation_input_tokens === undefined ? 0 : usage.cache_creation_input_tokens];
+  if (!values.every(value => typeof value === "number" && Number.isFinite(value) && value >= 0)) return undefined;
+  const total = values.reduce((sum, value) => sum + value, 0);
+  return Number.isFinite(total) ? total : undefined;
+}
+
 /**
  * Turn eines Ereignisses: die message.id; ohne id „turn-<n>" mit n gleich
  * der Zahl der Turns, die bis dahin Text hatten. Ein Werkzeug-Ereignis ohne
@@ -299,6 +315,8 @@ function toolSignalDue(lastAt: number | undefined, at: number): boolean {
 export interface StreamOutcome {
   text: string;
   sessionId?: string;
+  firstRequestContextTokens?: number;
+  lastRequestContextTokens?: number;
   /** Fehler-Felder der CLI; ohne result-Ereignis alle leer */
   signal: CliErrorSignal;
   costUsd?: number;
@@ -330,6 +348,8 @@ export function finishStreamReading(reading: StreamReading): StreamOutcome {
   return {
     text,
     ...(reading.sessionId ? { sessionId: reading.sessionId } : {}),
+    ...(reading.firstRequestContextTokens !== undefined ? { firstRequestContextTokens: reading.firstRequestContextTokens } : {}),
+    ...(reading.lastRequestContextTokens !== undefined ? { lastRequestContextTokens: reading.lastRequestContextTokens } : {}),
     signal,
     ...(reading.costUsd !== undefined ? { costUsd: reading.costUsd } : {}),
     ...(reading.rateLimit ? { rateLimit: reading.rateLimit } : {}),

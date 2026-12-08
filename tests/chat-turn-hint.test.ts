@@ -81,7 +81,7 @@ async function putSettings(content: Settings): Promise<void> {
 }
 
 function setup(opts: { sessionMode?: boolean } = {}) {
-  const engines: Record<EngineId, Engine> = { claude: fakeEngine("claude"), codex: fakeEngine("codex"), opencode: fakeEngine("opencode") };
+  const engines: Record<EngineId, Engine> = { claude: fakeEngine("claude"), codex: fakeEngine("codex"), opencode: fakeEngine("opencode"), api: fakeEngine("api"), agy: fakeEngine("agy") };
   const notices: string[] = [];
   const fallbackCalls: { prompt: string; context?: string }[] = [];
   const built: { kind: "full" | "resume"; userMessage: string }[] = [];

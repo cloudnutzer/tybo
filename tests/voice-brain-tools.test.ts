@@ -7,7 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { evaluateExpression } from "../src/lib/voice-brain/calc";
 import { SentenceStream } from "../src/lib/voice-brain/sentences";
 import { stripTags, TagFilter } from "../src/lib/voice-brain/tags";
-import { TOOL_TAG_NAMES, TOOL_TEXT, ToolTagScanner, type ToolScanEvent } from "../src/lib/voice-brain/tools";
+import { SEARCH_STILL_MS, SEARCH_TIMEOUT_MS, TOOL_TAG_NAMES, TOOL_TEXT, ToolTagScanner, type ToolScanEvent } from "../src/lib/voice-brain/tools";
 import { runVoiceTurn, type VoiceTurnEvent } from "../src/lib/voice-brain/turn";
 import type { BrainBackend, BrainCall } from "../src/lib/voice-brain/types";
 
@@ -244,7 +244,7 @@ describe("runVoiceTurn mit Werkzeugen", () => {
     expect(segments(events)).toEqual(["Das sind sechs, glaube ich."]);
   });
 
-  test("[SUCHE:] ohne Ergebnis binnen Zeitlimit: fester Satz, keine weitere Runde, spätes Ergebnis wirkt nicht", async () => {
+  test("[SUCHE:] ohne Ergebnis binnen Zeitlimit: ehrlicher Satz zum Zeitablauf, keine weitere Runde, spätes Ergebnis wirkt nicht", async () => {
     const m = scriptedBackend([["[SUCHE: Urlaub]"]]);
     let release!: (v: string) => void;
     let searchSignal: AbortSignal | undefined;
@@ -263,12 +263,92 @@ describe("runVoiceTurn mit Werkzeugen", () => {
         },
       })
     );
-    expect(segments(events)).toEqual([TOOL_TEXT.searchNothing]);
+    // Issue #914: Zeitablauf heißt nicht „nichts gefunden“
+    expect(segments(events)).toEqual([TOOL_TEXT.searchTimeout]);
     expect(m.calls).toHaveLength(1);
     expect(searchSignal?.aborted).toBe(true);
     release("zu spät");
     await tick();
     expect(m.calls).toHaveLength(1);
+  });
+
+  test("Issue #914: Suchlimit 15 s, Zwischensatz nach 3 s, eigene Sätze für Zeitablauf und Fehler", () => {
+    expect(SEARCH_TIMEOUT_MS).toBe(15_000);
+    expect(SEARCH_STILL_MS).toBe(3_000);
+    // Eine Suche von 9 s (gemessen waren 8.069 ms) liegt innerhalb des Limits
+    expect(SEARCH_TIMEOUT_MS).toBeGreaterThan(9_000);
+    expect(TOOL_TEXT.searchStill).toBe("Ich suche noch.");
+    expect(TOOL_TEXT.searchTimeout).toBe("Die Suche dauert zu lange, ich finde es gerade nicht.");
+    expect(TOOL_TEXT.searchTimeout).not.toBe(TOOL_TEXT.searchNothing);
+  });
+
+  /** Verhältnisse wie im Betrieb (3 s, 9 s, 15 s), in Millisekunden verkürzt */
+  const SCALE = { still: 30, search: 90, timeout: 150 };
+
+  test("Issue #914: Suche länger als der Zwischensatz, kürzer als das Limit: genau einmal „Ich suche noch.“, dann das Ergebnis", async () => {
+    const m = scriptedBackend([["[SUCHE: Reise Auftrag]"], ["Der Reise-Auftrag ist fertig."]]);
+    const events = await collect(
+      runVoiceTurn({
+        backend: m.backend,
+        system: "S",
+        history: [],
+        userText: "Was ist mit der Reise?",
+        tools: {
+          searchStillMs: SCALE.still,
+          searchTimeoutMs: SCALE.timeout,
+          search: () => new Promise((r) => setTimeout(() => r("Job Reise Weihnachten: fertig"), SCALE.search)),
+        },
+      })
+    );
+    const order = events.map((e) => (e.type === "segment" ? e.text : e.type));
+    expect(order).toEqual(["tool", TOOL_TEXT.searchStill, "Der Reise-Auftrag ist fertig.", "done"]);
+    expect(m.calls).toHaveLength(2);
+    expect(m.calls[1].messages.at(-1)!.content).toBe(`${TOOL_TEXT.searchLabel}\nJob Reise Weihnachten: fertig`);
+    const done = events.at(-1) as Extract<VoiceTurnEvent, { type: "done" }>;
+    expect(done.spokenText).toBe(`${TOOL_TEXT.searchStill} Der Reise-Auftrag ist fertig.`);
+    // Der Zwischensatz ist gesprochen, aber kein Teil der Modellantwort
+    expect(done.rawText).not.toContain(TOOL_TEXT.searchStill);
+  });
+
+  test("Issue #914: schnelle Suche ohne Zwischensatz", async () => {
+    const m = scriptedBackend([["[SUCHE: Tee]"], ["Grüner Tee."]]);
+    const events = await collect(
+      runVoiceTurn({ backend: m.backend, system: "S", history: [], userText: "Welcher Tee?", tools: { searchStillMs: SCALE.still, search: async () => "Tee: grün" } })
+    );
+    expect(segments(events)).toEqual(["Grüner Tee."]);
+  });
+
+  test("Issue #914: Zeitablauf nach dem Zwischensatz: beide Sätze je einmal, keine weitere Runde", async () => {
+    const m = scriptedBackend([["[SUCHE: x]"]]);
+    const events = await collect(
+      runVoiceTurn({
+        backend: m.backend,
+        system: "S",
+        history: [],
+        userText: "Frage",
+        tools: { searchStillMs: SCALE.still, searchTimeoutMs: SCALE.timeout, search: () => new Promise(() => {}) },
+      })
+    );
+    expect(segments(events)).toEqual([TOOL_TEXT.searchStill, TOOL_TEXT.searchTimeout]);
+    expect(m.calls).toHaveLength(1);
+  });
+
+  test("Issue #914: Abbruch des Verbrauchers beim Zwischensatz bricht die Suche ab", async () => {
+    const m = scriptedBackend([["[SUCHE: x]"]]);
+    let searchSignal: AbortSignal | undefined;
+    const turn = runVoiceTurn({
+      backend: m.backend,
+      system: "S",
+      history: [],
+      userText: "Frage",
+      tools: {
+        searchStillMs: SCALE.still,
+        searchTimeoutMs: 10_000,
+        search: (_q, signal) => ((searchSignal = signal), new Promise(() => {})),
+      },
+    });
+    for await (const e of turn) if (e.type === "segment") break;
+    expect(searchSignal?.aborted).toBe(true);
   });
 
   test("[SUCHE:] mit Fehler: fester Satz", async () => {

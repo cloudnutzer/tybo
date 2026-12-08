@@ -66,9 +66,10 @@ function sources() {
   const searches: unknown[][] = [];
   const hit: Message = { id: "old", chat_id: CHAT, role: "assistant", content: "Frühere passende Antwort." };
   const s: PromptSources = {
+    topicPurposes: () => ({}),
     searchScope: () => "chat", ownChatIds: () => [], topicName: async () => undefined,
     agent: () => undefined, overrides: () => "", consultation: () => "",
-    profile: async () => "Profil", core: async () => "Kern", claudeNotes: async () => "",
+    profile: async () => "Profil", core: async () => "Kern", claudeNotes: async () => "", agyRules: async () => "",
     memory: async query => { queries.memory.push(query); return { context: MEMORY, factIds: ["known"] }; },
     knowledge: async query => { queries.knowledge.push(query); return KNOWLEDGE; },
     followUpKnowledge: async query => {

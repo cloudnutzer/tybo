@@ -52,8 +52,8 @@ test("älterer Server: Namen aus engines ohne Zustand, alle wählbar; Fehler: be
   expect(menu.rows.map((r: any) => r.engine)).toEqual(["standard", "api", "codex"]);
   expect(menu.rows.every((r: any) => r.status === "" && !r.disabled)).toBe(true);
   const failed = view({ engineChoices: undefined, overrides: undefined });
-  expect(failed.rows.map((r: any) => r.engine)).toEqual(["standard", "claude", "codex", "opencode", "api"]);
-  expect(failed.rows.every((r: any) => !r.checked && !r.disabled && !r.status)).toBe(true);
+  expect(failed.rows.map((r: any) => r.engine)).toEqual(["standard", "claude", "codex", "opencode", "api", "agy"]);
+  expect(failed.rows.every((r: any) => !r.checked && r.disabled === (r.engine === "agy") && !r.status)).toBe(true);
 });
 test("Agentenmodell entscheidet am Server: gleicher Motor, verschiedene Zustände ohne order oder blocks", () => {
   const blocked = view();

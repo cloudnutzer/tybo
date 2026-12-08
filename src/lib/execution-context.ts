@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { totalmem } from "node:os";
 import { BRAND } from "../brand";
 import { capacityLogLine, resolveAgentCapacity, type AgentCapacity } from "./agent-capacity";
+import { markTurn } from "./turn-timing";
 
 /** Belegte Plätze, während ein Turn auf einen freien wartet (Issue #188, Wartehinweis) */
 export interface QueueWaitInfo {
@@ -15,6 +16,7 @@ export interface QueueWaitInfo {
 interface QueueWaitHook {
   notify(info: QueueWaitInfo, stillWaiting: () => boolean): void | Promise<void>;
   delayMs: number;
+  setTimer?: CancelableOptions["queueNoticeTimer"];
   notified: boolean;
 }
 
@@ -281,9 +283,9 @@ function acquireSlot(task: ExecutionContext): Promise<void> {
     return Promise.resolve();
   }
   return new Promise<void>((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelTimer: (() => void) | undefined;
     const cleanup = () => {
-      if (timer) clearTimeout(timer);
+      cancelTimer?.();
       signal.removeEventListener("abort", onAbort);
     };
     const waiter: Waiter = {
@@ -305,8 +307,12 @@ function acquireSlot(task: ExecutionContext): Promise<void> {
     waiters.push(waiter);
     const hook = task.queueWait;
     if (hook && !hook.notified) {
-      timer = setTimeout(() => {
-        timer = undefined;
+      const setTimer = hook.setTimer ?? ((fn: () => void, ms: number) => {
+        const timer = setTimeout(fn, ms);
+        return () => clearTimeout(timer);
+      });
+      cancelTimer = setTimer(() => {
+        cancelTimer = undefined;
         if (hook.notified || !waiters.includes(waiter)) return;
         hook.notified = true;
         const info: QueueWaitInfo = { running: holders.size, keys: [...holders].map(t => t.key) };
@@ -330,6 +336,8 @@ function releaseSlot(task: ExecutionContext): void {
 
 /** Holds the session lock from context loading through successful persistence. */
 export async function runExecution<T>(key: string, agent: string, fn: () => Promise<T>, allowedTools?: string[]): Promise<T> {
+  // Phasenzeiten (Issue #933): ab hier zählt die Warteschlange des Gesprächs
+  markTurn("queueEnter", true);
   const parent = currentExecution();
   // Annahmesperre vor dem frühen Rücksprung (Issue #190): ein geerbter Kontext,
   // dessen Ausführung schon endete (verzögerter Aufruf), gilt nicht als laufend
@@ -415,6 +423,8 @@ export interface CancelableOptions {
    */
   onQueueWait?(info: QueueWaitInfo, stillWaiting: () => boolean): void | Promise<void>;
   queueNoticeMs?: number;
+  /** Optionaler Zeitgeber für den Wartehinweis; gibt die Abmeldung zurück. */
+  queueNoticeTimer?: (fn: () => void, ms: number) => () => void;
   /**
    * Vormerkung aus reserveExecution für diesen Schlüssel (Issue #249): das
    * erste runExecution des Bereichs für ihren Agenten übernimmt ihren Platz
@@ -430,7 +440,7 @@ export async function runCancelable<T>(key: string, fn: () => Promise<T>, option
   if (!intakeOpenHere()) throw new RestartPendingError();
   if (active.size >= 64) throw new Error("Agent queue is full");
   const queueWait: QueueWaitHook | undefined = options.onQueueWait
-    ? { notify: options.onQueueWait, delayMs: options.queueNoticeMs ?? QUEUE_NOTICE_DELAY_MS, notified: false }
+    ? { notify: options.onQueueWait, delayMs: options.queueNoticeMs ?? QUEUE_NOTICE_DELAY_MS, setTimer: options.queueNoticeTimer, notified: false }
     : currentExecution()?.queueWait;
   const held = options.reservation === undefined ? undefined : reserved.get(key);
   const reservation = held && held === options.reservation ? held : undefined;

@@ -37,7 +37,7 @@ function setup() {
       if (method === "POST") return { ok: true, data: { status: "done", text: "Erledigt" } };
       if (path.includes("/log?")) return { ok: true, data: { run: 1, text: "<script>Log</script>" } };
       if (path.includes("/report?")) return { ok: true, data: { run: 1, text: "Bericht", html: "<h2>Bericht</h2>" } };
-      return { ok: true, data: { jobs: structuredClone(jobs), waiting: jobs.filter(j => j.phase === "waiting").length, running: jobs.filter(j => j.phase === "running").length } };
+      return { ok: true, data: { jobs: structuredClone(jobs), waiting: jobs.filter(j => j.phase === "waiting").length, running: jobs.filter(j => j.phase === "running" || j.phase === "starting").length, queued: jobs.filter(j => j.phase === "queued").length } };
     },
     requestId: () => "request-test-" + String(++request).padStart(8, "0"), choicePending: new Set(), choiceErrors: new Map(), choiceNotices: new Map(), settledChoice: (c: any) => c,
     choiceElement: (c: any, ui: any) => { const box = node(); for (const o of c.options) { const b = node("button"); b.textContent = o.label; b.setAttribute("data-key", o.key); b.disabled = ui.pending.has(c.id); b.addEventListener("click", () => ui.pick(c.id, o.key)); box.appendChild(b); } return box; },
@@ -148,4 +148,34 @@ test("verspätete Antwort überschreibt keine neuere Liste; leer und fehlende Fr
   resolve({ ok: true, data: { jobs: [{ title: "Alter Stand" }], waiting: 1 } }); await settle();
   expect(a.elements["jobs-body"].textContent).toContain("Keine Hintergrund-Jobs");
   expect(a.elements["jobs-body"].textContent).not.toContain("Alter Stand");
+});
+
+
+test("Platz-Warteschlange zeigt Reihenfolge, Dringlichkeit und Simulator; Zähler trennt Rückfragen", async () => {
+  const a = setup();
+  const base = { ...a.jobs[0], phase: "queued", question: null, status: "wartet auf Platz", actions: ["stop"] };
+  a.jobs.push({ ...base, id: "20261118-120000-000627", title: "Erster", queuePosition: 1, slot: "simulator", immediate: true },
+    { ...base, id: "20261118-120000-000628", title: "Zweiter", queuePosition: 2 });
+  a.view.show(); await settle();
+  expect(a.elements["jobs-count"].textContent).toBe("1");
+  const body = a.elements["jobs-body"];
+  expect(body.textContent).toContain("Warten auf Platz");
+  expect(body.textContent).toContain("Position 1 · Simulator-Platz · Dringend (--sofort)");
+  expect(body.textContent).toContain("Position 2");
+  expect(body.textContent.indexOf("Erster")).toBeLessThan(body.textContent.indexOf("Zweiter"));
+  a.jobs[0].phase = "running"; a.jobs[0].question = null; await a.view.load();
+  expect(a.elements["jobs-count"].textContent).toBe("3");
+  expect(a.elements["jobs-count"].attrs["data-waiting"]).toBe("false");
+  expect(a.elements["jobs-count"].attrs["aria-label"]).toBe("1 Jobs laufen, 2 warten auf Platz");
+  a.jobs[0].phase = "ended"; await a.view.load();
+  expect(a.elements["jobs-count"].hidden).toBe(false);
+  expect(a.elements["jobs-count"].textContent).toBe("2");
+  a.click("000627:stop");
+  expect(body.textContent).toContain("Bei Bedarf einen neuen Job starten.");
+  a.click(":cancel");
+  a.jobs[1].phase = "running"; a.jobs[1].queuePosition = null; a.jobs[2].queuePosition = 1;
+  await a.view.load();
+  const rows: El[] = body.querySelectorAll("[data-job-id]");
+  expect(rows.find(j => j.attrs["data-job-id"].endsWith("000628"))!.textContent).toContain("Position 1");
+  expect(rows.find(j => j.attrs["data-job-id"].endsWith("000627"))!.textContent).not.toContain("Position");
 });

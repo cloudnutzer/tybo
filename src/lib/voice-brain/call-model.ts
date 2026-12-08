@@ -443,13 +443,13 @@ async function realSystem(): Promise<string> {
   const { voiceAgentName } = await import("../voice-agent-name");
   const { getUserProfile } = await import("../../agents/base");
   const { default: generalAgent } = await import("../../agents/general");
-  const { getMemoryContext } = await import("../memory");
+  const { getFreshMemoryContext } = await import("../memory");
   const { storeOr } = await import("../store");
   const getRecentMessages = (chatId: string, limit: number, topicId?: number | null) =>
     storeOr([], store => store.messages.recent(chatId, limit, topicId));
   const context = createVoiceContext({
     agent: generalAgent,
-    deps: { getUserProfile, getMemoryContext: () => getMemoryContext(), getRecentMessages, timeZone: process.env.USER_TIMEZONE },
+    deps: { getUserProfile, getMemoryContext: getFreshMemoryContext, getRecentMessages, timeZone: process.env.USER_TIMEZONE },
   });
   const text = await context.load(process.env.TELEGRAM_USER_ID || "");
   return [text, voiceStyle({ agentName: voiceAgentName(), channel: "call" })].join("\n\n");

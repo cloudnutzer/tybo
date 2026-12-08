@@ -818,6 +818,48 @@ Das gilt auch für Fehler mit Modelltext statt einer CLI-Diagnose.
 Eine vorhandene Session bleibt ohne Motorwechsel erhalten. Für echte
 Zeitüberschreitungen gilt weiterhin [Lange Läufe und Zeitlimit](#lange-läufe-und-zeitlimit).
 
+### Antwort ist langsam
+
+Wo die Zeit bleibt, steht je Antwort an zwei Stellen: als Zeile `[timing]` in
+`logs/telegram-relay.log` und als `metadata.timing` an der gespeicherten
+Antwort (Supabase-Tabelle `messages`). Beide enthalten nur Namen und
+Millisekunden, keine Inhalte. Die Logzeile kommt nach dem Senden und nennt
+zusätzlich `ms.save` und `ms.send`; sie entsteht auch bei Abbruch
+(`outcome=aborted`) und Fehler (`outcome=failed`). Erfasst werden getippte
+Nachrichten aus Telegram und alle Nachrichten aus der WebUI; Fotos und
+Dateien aus Telegram sowie Knöpfe noch nicht.
+
+```sh
+grep '\[timing\]' logs/telegram-relay.log | tail -20
+```
+
+Alle Werte zählen ab der Annahme der Nachricht:
+
+| Wert | Bedeutung |
+|---|---|
+| `total` | Annahme bis zum Abzug der Werte |
+| `queue` | Warten auf eine laufende Antwort im selben Gespräch |
+| `at.turnStart` | Chat-Kern beginnt (nach Faden-Hinweis und Warteschlange) |
+| `at.channelStarted` | Statusnachricht bzw. Zustand „arbeitet“ gesendet; Ziel unter 1 s |
+| `at.contextReady` | Prompt fertig: Verlauf, Suche, Gedächtnis, Wissensbasis |
+| `at.engineCall`, `at.processStart` | Motor aufgerufen, Claude CLI gestartet |
+| `at.firstEvent`, `at.firstTool`, `at.firstText` | erstes Lebenszeichen der CLI, erstes Werkzeug, erster Text |
+| `at.engineEnd`, `at.replyReady` | Motor fertig, Antwort steht fest |
+| `ms.mirror`, `ms.threadHint`, `ms.session` | Spiegeln nach Telegram, Faden-Hinweis, Session holen |
+| `ms.context` | Prompt-Bau gesamt; darin `ms.history`, `ms.search`, `ms.memory`, `ms.knowledge`, `ms.profile`, `ms.embedding` |
+| `load1`, `freeMb`, `swapMb` | Load der letzten Minute, freier Arbeitsspeicher, belegter Swap beim Annehmen |
+
+Die Quellen im Prompt-Bau laufen parallel, ihre Summe ist deshalb größer als
+`ms.context`. `ms.embedding` zählt alle Embeddings eines Turns zusammen.
+`ms.send` ist in reinen Web-Gesprächen nahe 0, dort geht nichts nach
+Telegram. Konsultationen über `[INVOKE:]`, `/goal`, Merk-Tags und die
+Fäden-Erkennung nach der Antwort zählen nicht mit.
+Liegt `at.processStart` weit hinter `at.contextReady`, wartet der Turn auf
+den Prozessstart; ist `at.firstEvent` spät, lädt Claude Code noch seine
+MCP-Server. Hoher `load1` bei wenig `freeMb` zeigt einen ausgelasteten
+Rechner. Den Swap liest der Bot höchstens einmal je Minute (unter macOS mit
+`sysctl`), er fehlt deshalb in der ersten Zeile nach dem Start.
+
 ### Lange Läufe und Zeitlimit
 
 **Symptom:** Lange „tippt…“, zwischendurch „⏳ Läuft seit … Minuten“, am Ende
@@ -935,6 +977,57 @@ grep "Meldung zugestellt" data/jobs/<id>/watcher.log
 
 **Danach:** Der neue Job endet mit einem Bericht, und `status.json` zeigt ein
 `outcome`.
+
+### Hintergrund-Job: „wartet auf Platz, Position n“
+
+**Symptom:** Der Auftrag hat eine Job-ID, startet aber noch keinen Motor.
+In `/jobs` und der Browser-Ansicht „Jobs“ steht „wartet auf Platz“ mit Position.
+
+**Ursache:** Standardmäßig laufen höchstens zwei Hintergrund-Jobs pro
+Projektordner (`TYBO_JOBS_MAX=2`). Zusätzlich teilen Aufträge mit
+`--platz simulator` einen rechnerweiten Platz mit lokalen Pipeline-Prüfschritten,
+Nachweisen und UX-Aufnahmen. Auch ein solcher Prüfschritt ohne Simulator kann
+den Platz halten. Der erste wartende Simulator-Job hält die normale Schlange
+auf; Jobs dahinter ziehen nicht vorbei. Eine offene Job-Rückfrage heißt dagegen
+„wartet auf dich“ und belegt keinen Job-Platz.
+
+**Abhilfe:**
+
+- Warten: Der losgelöste Wächter startet selbst, sobald Platz frei ist. Dafür
+  muss der Bot nicht laufen. Die Wartezeit verbraucht kein Arbeitszeitbudget.
+  Den angenommenen Auftrag nicht noch einmal starten.
+- `/jobs` zeigt die Reihenfolge. Der Browser zählt im Kopf offene Rückfragen,
+  sonst laufende und platzwartende Jobs zusammen. Die Platz-Warteschlange ist
+  keine Fehlermeldung und braucht keine Antwort.
+- Einen nicht mehr benötigten wartenden Job in der Browser-Ansicht „Jobs“ mit
+  „Stoppen“, dann „Job stoppen“ entfernen, oder `tybo job stop <id>` verwenden.
+  Er startet danach nicht mehr. Vor dem ersten Motorstart abgebrochene Jobs
+  bei Bedarf neu beauftragen; Fortsetzen ist dann nicht möglich.
+- Nur für ausdrücklich dringende neue Aufträge `--sofort` verwenden. Der
+  Schalter überspringt die Job-Grenze und steht in der Startmeldung. Er hebt
+  den Simulator-Platz nicht auf; danach müssen normale Jobs länger warten.
+- `TYBO_JOBS_MAX` ist eine ganze Zahl ab 1, unabhängig von `MAX_AGENT_PROCESSES`.
+  Ein unbrauchbarer, nicht leerer Wert erzeugt eine Log-Zeile und verwendet 2.
+  Bestehende Wächter behalten ihren Wert. Für einen einheitlichen Wechsel
+  zunächst alle Jobs einschließlich Warteschlange abschließen oder stoppen,
+  dann die Einstellung ändern und den Bot neu starten.
+
+Tote Wächter werden bei der nächsten Platzvergabe und beim Bot-Start erkannt.
+Ein noch lebender Motor wird sicher beendet, bevor sein Platz frei wird.
+Unklare Prozessidentitäten bleiben vorsichtshalber belegt. Ein lebender
+platzwartender Wächter übersteht die Start-Schonfrist; unter systemd braucht
+er zum Überleben des Bot-Neustarts `KillMode=process`.
+
+Bei „Prüfsperre ohne lesbaren Besitzer“ oder einem Fehler nach fünf Stunden
+Warten startet kein ungeschützter Prüflauf. Die gemeinsame Datei liegt unter
+`~/.local/state/tybo-pipeline/check.lock`, außer `PIPELINE_CHECK_LOCK_FILE`
+legt für alle Teilnehmer einen anderen Pfad fest. Eine belegte Datei nicht
+blind löschen: Auch ein verwaister Motor oder dessen Prozessgruppe kann noch
+leben. Erst Halter und Job-Abschluss prüfen. `PIPELINE_CHECK_LOCK=off` bietet
+keinen Schutz und verhindert den Start ausdrücklich markierter Simulator-Jobs.
+Alle beteiligten Pipelines brauchen die neue Version; alte Versionen können
+die Sperre nach fünf Stunden noch übergehen. Details und Grenzen:
+[Hintergrund-Jobs](hintergrund-jobs.md#betrieb-der-warteschlange).
 
 ### Antwort wartet: „Warte auf einen freien Platz"
 
@@ -1794,17 +1887,24 @@ Gespräch, aus dem der Faden stammt, `/faeden zu <nr>` senden (die Nummer
 zeigt `/faeden`). In einem anderen Gespräch geht das nicht; tybo sagt dann,
 wo der Faden liegt.
 
-**Nachsehen, woran es lag:** Von selbst geschlossen wird ein Faden nur, wenn
-die Antwort im selben Gespräch kam und das Nebenmodell für den Zweck
-`threads` sie als Antwort erkannt hat. Kam sie in einem anderen Topic oder
-Web-Gespräch oder gar nicht über tybo, bleibt er offen; im Zweifel lässt
-tybo ihn absichtlich offen. Das Nebenmodell steht in der WebUI unter
+**Nachsehen, woran es lag:** Von selbst geschlossen wird ein Faden auf zwei
+Wegen. Kommt die Antwort im selben Gespräch, erkennt das Nebenmodell für den
+Zweck `threads` sie gleich nach dem Turn („beantwortet“). Vor jeder
+Erinnerung prüft es außerdem, was seit dem Anlegen passiert ist: Nachrichten
+aus allen Gesprächen, neu gespeicherte Fakten, erreichte Ziele und beendete
+Hintergrund-Jobs. Dazu sucht es mit dem Text der Frage in Fakten und
+Nachrichten seit dem Anlegen, damit eine Entscheidung von vor Tagen nicht
+hinter neueren Einträgen verschwindet. Zeigen sie, dass die Sache erledigt oder überholt ist,
+schließt tybo den Faden still („anderswo erledigt“, sichtbar mit
+`/faeden alle`). Im Zweifel und bei jedem Fehler bleibt er offen und die
+Erinnerung kommt. Ohne Datenbank sieht die Prüfung nur Web-Gespräche, keine
+Telegram-Nachrichten. Das Nebenmodell steht in der WebUI unter
 Einstellungen, Modelle, „Nebenmodelle“, Eintrag „Offene Fäden“, sonst in
 `AUX_MODEL_THREADS` (Standard Claude Haiku). Ist es nicht erreichbar, steht im
 Log:
 
 ```bash
-grep "\[threads\] kein Auflösen" logs/telegram-relay.log | tail -n 5
+grep "\[threads\] kein Auflösen\|keine Prüfung vor der Erinnerung" logs/telegram-relay.log | tail -n 5
 ```
 
 Ein kleines lokales Modell (`ollama:`) erkennt Antworten schlechter als
@@ -1830,7 +1930,9 @@ stellt, die du nicht beantwortest.
 2. **Zählt die Frage?** Fäden entstehen nur aus Antworten in Telegram oder im
    Browser, die mit einem Fragezeichen oder einer Bitte wie „sag Bescheid“
    enden (Code-Blöcke zählen nicht). Floskeln wie „Soll ich noch etwas
-   tun?“ übergeht das Nebenmodell absichtlich. Antworten aus `/goal`, der
+   tun?“, Statuslisten offener Punkte, Rückfragen zu tybos eigenem
+   Gedächtnis („Soll ich mir das merken?“) und Fragen zu etwas, das tybo im
+   selben Turn schon erledigt hat, übergeht das Nebenmodell absichtlich. Antworten aus `/goal`, der
    Sprach-Brücke (Telefon, Telefonhörer), automatische Meldungen und Fragen
    mit Knöpfen legen nie Fäden an. Der Sprechmodus im Browser ist ein
    normaler Turn und legt Fäden an wie getippte Nachrichten.
@@ -1965,6 +2067,7 @@ bereit ist.
 | Mikrofon verweigert | In den Website-Einstellungen des Browsers für die tybo-Adresse das Mikrofon erlauben. |
 | Verbindung bricht ab, im Log `Telefonhörer: aufgelegt (verbindung)` | Der Telefonhörer spricht über einen WebSocket unter `/api/call`; tybo pingt alle 25 Sekunden. Tailscale Serve und Cloudflare Tunnel mit Cloudflare Access brauchen keine weitere Einstellung. Ein eigener Reverse-Proxy vor der WebUI ist nicht unterstützt, siehe [Zugang von unterwegs](webui/fernzugang.md#eigener-reverse-proxy-nicht-unterstützt). |
 | `Misdirected Request` (421) oder `Fremder Origin` (403) hinter eigenem Proxy | Ein eigener Reverse-Proxy vor der WebUI ist nicht unterstützt: Host mit WebUI-Port und HTTP-Origin passen nicht zur öffentlichen HTTPS-Adresse. Host und Origin nicht umschreiben; stattdessen Tailscale Serve oder Cloudflare Tunnel mit Cloudflare Access nutzen, siehe [Zugang von unterwegs](webui/fernzugang.md#eigener-reverse-proxy-nicht-unterstützt). |
+| Stumm in beide Richtungen: keine Begrüßung, nichts erkannt, im Log nur `bereit` und `aufgelegt` | Meist hält das iPhone den Ton der Seite an (Audio-Sitzung, Mikrofon-Frage). Der Hörer setzt ihn fort, baut die Aufnahme einmal neu auf und zeigt sonst „Ich höre dich nicht: Mikrofon prüfen“; ein Tipp auf die Ansicht baut neu auf. Im Log steht je Gespräch `Telefonhörer: Diagnose (…)` mit Zustand des Tons (`context`, `clock`, `blocks`, `channels`, `track`, `greeting`, `env`); Felder: [Protokoll](webui/telefonhoerer-protokoll.md#diagnose-diag). |
 | Antworten spät | Die Probe im Reiter „Sprechen“ misst den eingestellten Weg. Über 4 Sekunden („zäh“) lohnt ein anderer; der API-Schlüssel ist am gleichmäßigsten. |
 | Gespräch fehlt im Verlauf | Äußerungen und Antworten erscheinen sofort; läuft dort gerade ein Denkauftrag, erst nach dessen Ende. |
 
@@ -1983,20 +2086,28 @@ bis drei Sekunden die Antwort.
 …), in einer Antwort von tybo nicht. Oder es fehlt nur, wenn ein Ersatzmodell
 antwortet.
 
-**Nachsehen:** Wer antwortet gerade? Claude Code und OpenCode lesen ihre
-eigene MCP-Konfiguration. Codex bekommt zusätzlich die übertragbaren Server
+**Nachsehen:** Wer antwortet gerade? Claude Code nutzt eine gesetzte eigene
+Chat-Liste, sonst seine bisherige MCP-Konfiguration. OpenCode liest seine
+eigenen Dateien. Codex bekommt zusätzlich die übertragbaren Server
 von tybo, aber nur mit vollem Zugriff. Die Ersatzmodelle bekommen die Server
 von tybo über einen eigenen Weg.
 
 | Wer antwortet | Woher die Server kommen |
 |---|---|
-| Claude Code | `~/.claude.json` (global oder der Eintrag für den Projektordner von tybo) und `.mcp.json` im Projektordner. Claude Code startet immer im Projektordner. |
+| Claude Code, Chat | Falls gesetzt: nur `mcpServers` aus `config/claude-chat.json`, auch als leere Liste. Ohne diese Angabe: bisherige Claude-Quellen, etwa `~/.claude.json` (global oder Projekt-Eintrag), `.mcp.json`, Plugins und Konnektoren. |
+| Claude Code, Hilfsaufruf ohne Resume | Keine MCP-Server, sofern die CLI alle schlanken Schalter unterstützt. Sonst bisheriger Start mit einmaligem Loghinweis. |
+| Claude Code, Resume-Destillat und Hintergrund-Jobs | Bisherige Claude-Quellen; die eigene Chat-Liste wird nicht übernommen. |
 | Codex | eigene Codex-Dateien; mit vollem Zugriff zusätzlich die optionale `config/mcp-servers.json` (ohne Datei: eingebautes `firecrawl`), `MCP_CONFIG_PATH`, der Projekt-Eintrag in `~/.claude.json`, freigegebene `.mcp.json` und globale Claude-Server |
+| agy | Bisherige übertragbare lokale Claude-Quellen nach Freigabe und Laufplan; `config/claude-chat.json` wird nicht übernommen. |
 | OpenCode | eigene Dateien, siehe den Abschnitt zum Motor unten |
 | Ersatzmodelle | die optionale `config/mcp-servers.json` (ohne Datei: eingebautes `firecrawl`), dann `MCP_CONFIG_PATH`, dann `~/.claude.json` (lokale Server dort nur, wenn sie mit Bun laufen) |
 
 **Abhilfe:**
 
+- Bei eigener Chat-Liste zuerst `config/claude-chat.json` prüfen. `{}` unter
+  `mcpServers` schaltet MCP absichtlich aus; eine ungültige Datei ebenfalls,
+  mit `[Claude MCP]` im Log. Format und Beispiele:
+  [MCP-Server](erweiterungen.md#mcp-server).
 - Nur im Projekt eines anderen Ordners eingetragen: den Server global oder
   für den Projektordner von tybo eintragen. Orte, Beispiel und Prüfung:
   [Für Claude Code (Normalfall)](erweiterungen.md#für-claude-code-normalfall).
@@ -2040,6 +2151,33 @@ abgeschaltet. Pipeline-Worker bekommen keine Server von tybo.
 
 **Danach:** Eine Frage, die das Werkzeug braucht, wird mit ihm beantwortet.
 Mehr: [erweiterungen.md](erweiterungen.md#mcp-server).
+
+Mit eigener Claude-Chat-Liste können `/motor werkzeuge`, `tybo pruefen` und
+„Status“ weiterhin einen größeren Claude-Bestand anzeigen. Diese Anzeigen
+und die Übertragung zu Codex/agy berücksichtigen die neue Liste noch nicht.
+Eine Listenänderung setzt keine laufende Session zurück: Frühere
+Werkzeugaufrufe bleiben sichtbar; der nächste Turn kann den Cache neu füllen.
+
+### Hilfsaufrufe starten weiterhin viele MCP-Server
+
+Hilfsaufrufe ohne Resume (Fäden, Judge, Review, Kern-Entwurf, Check-in und
+weitere Nebenaufgaben) starten mit `--safe-mode --strict-mcp-config
+--tools "" --disable-slash-commands --setting-sources ""
+--no-session-persistence`. Claude Code 2.1.333 kennt diese Schalter.
+Anmeldung und Aux-Ziel bleiben dieselben; `--bare` wäre wegen seiner
+anderen Anmeldebedingungen kein Ersatz.
+
+Steht `[Claude Aux] Schlanker Modus nicht verfügbar` im Log, konnte
+`claude --help` nicht erfolgreich geprüft werden oder nennt nicht alle
+Schalter. tybo nutzt für diesen Prozess den bisherigen Start, damit
+Nebenaufgaben weiterlaufen. Nach Aktualisierung bzw. Behebung des CLI-Starts
+tybo über die WebUI neu starten lassen. Ein Destillat mit `--resume` behält
+bewusst den vollen bisherigen Start, weil der Verlauf Werkzeugaufrufe enthält.
+
+Die reale Kontextmessung mit `--output-format json` scheiterte beim Bau an
+abgelaufener OAuth-Anmeldung. Die dabei gemeldete Token-Summe 0 bestätigt
+keinen kleinen Kontext. Befehl, CLI-Version und noch offener Nachweis:
+[Schlanke Claude-Hilfsaufrufe](webui/claude-subprozesse.md).
 
 ---
 
@@ -2155,10 +2293,34 @@ Die Werte liegen mit Quelle `report` in `data/engine-usage.json`; `/motor`
 zeigt ihren Stand und ihr Alter. Mit `CLAUDE_AUTH=apiKey` entfällt diese
 Abo-Messung.
 
-Nach einem Chat-Lauf und nach einer Knopf-Fortsetzung misst tybo im Hintergrund,
-wenn der letzte Bericht und der letzte Versuch mehr als zehn Minuten alt
-sind. Während einer noch geltenden Limit- oder Schwellen-Sperre prüft ein
-Zeitgeber alle fünf Minuten, ob die letzte Messung und der letzte Versuch
+Nach einem Streaming-Chat-Lauf übernimmt tybo die verwertbaren Fenster aus
+`rateLimit.windows`, ohne dafür einen zweiten Prozess zu starten. Status und
+Rücksetzzeit ohne Prozentwert sind keine Messung und lassen den alten Stand
+stehen. Je Fenster gewinnt die jüngste Messzeit, unabhängig von der Quelle.
+Die Entscheidung nach dem Turn erhält die Fenster aller Claude-Läufe direkt,
+auch bei einem neuen Versuch mit frischer Session; sie wartet nicht auf die
+Dateisperre der Ablage. JSON-Läufe liefern keine solchen Fenster.
+
+Nach einem Chat-Lauf und nach einer Knopf-Fortsetzung fordert tybo im
+Hintergrund einen Bericht an, wenn der letzte bekannte Bericht und der
+letzte Versuch **mehr als 60 Minuten** alt sind. Ohne bekannten Bericht ist
+die erste Messung fällig. Maßgeblich ist Quelle `report`, nicht ein frischer
+Wert aus dem Strom oder aus einem eigenen Skript: Sonst bliebe das im Strom
+fehlende Teil-Limit im laufenden Chat unbemerkt. Ein einmal gelesener Bericht
+behält seine Frist im Arbeitsspeicher, auch wenn der Strom seine Fenster in
+der Datei überschreibt. Nach einem Neustart ohne verbliebenen Bericht misst
+tybo vorsichtshalber erneut.
+
+Liegt mindestens ein noch nicht zurückgesetztes Fenster **über** der
+Rückkehrschwelle (`engine.auto.returnBelow`, Standard Schwelle minus 15,
+also 80 % bei 95 %), gilt weiter ein Mindestabstand von **mehr als zehn
+Minuten**. Das gilt je Fenster, auch für Teil-Limits und Quelle `extern`;
+genau an der Grenze bleibt es bei 60 Minuten. Ein gescheiterter Versuch,
+auch ein Zeitlimit, startet den jeweiligen Abstand neu. Mehrere Turns
+teilen denselben Nachlauf; ein laufender Messprozess wird nicht verdoppelt.
+
+Während einer noch geltenden Limit- oder Schwellen-Sperre prüft ein
+Zeitgeber alle fünf Minuten, ob der letzte Bericht und der letzte Versuch
 mindestens 30 Minuten zurückliegen. Ohne solche Sperre gibt es keine
 Messung im Leerlauf. `/motor pruefen` und „Jetzt messen“ fordern sofort einen
 Bericht an. Eine frische Messung unter der Rückkehrschwelle kann die
@@ -2168,9 +2330,11 @@ Familienpause ohne belegtes Fenster bleibt beim Hintergrundmessen bestehen.
 Der Bericht ist laut Dokumentation experimentell und kann seine Form ändern.
 Bleibt er aus, meldet das Log „[Motor] Messlauf Claude Code ohne Ergebnis“
 mit einem festen Grund. Alte Messwerte und Fehlerzähler bleiben erhalten.
-Ohne verwertbaren Stand des Teil-Limits kann tybo dessen Schwelle nicht
-erkennen und wechselt erst nach einem Limit-Fehler. Eine bestehende Sperre
-endet dann mit ihrer Reset-Zeit oder wird durch die Prüfung von Hand neu
+Zwischen zwei Berichten kann ein Teil-Limit bis zu 60 Minuten unbemerkt
+steigen, bei ausbleibenden oder gescheiterten Messungen auch länger. Ohne
+verwertbaren Stand kann tybo dessen Schwelle nicht erkennen; bei einem
+Limit-Fehler springt die nächste freie Stufe noch im selben Turn ein. Eine
+bestehende Sperre endet dann mit ihrer Reset-Zeit oder wird durch die Prüfung von Hand neu
 bewertet. Bei `/motor pruefen` bedeutet „der alte Stand bleibt“ nur, dass
 keine neuen Messwerte vorliegen: Sperren ohne frische Messung werden dabei
 trotzdem aufgehoben, und der nächste Lauf entscheidet. tybo liest dafür kein
@@ -2228,6 +2392,14 @@ Ohne Zutun durch kommen:
   `~/.claude.json`, `.mcp.json`,
   `.claude/settings.json`, `.claude/settings.local.json` oder
   `~/.claude/settings.json` (Hooks und Rechte-Regeln zählen nicht).
+
+Mit einer strikten Chat-Liste zählen für Claude ausschließlich die Verweise
+aus `mcpServers` in `config/claude-chat.json`. Die alten Konto- und
+Projektdateien geben dann keine zusätzlichen Variablen frei. Mit leerer
+Liste, auch bei schlanken Hilfsaufrufen, gibt es keine MCP-Freigaben.
+Die ausdrückliche Freigabeliste `TYBO_SUBPROCESS_ENV_ALLOW` und die festen
+Anmelde- und Sperrregeln bleiben davon unabhängig. Die einmalige Logzeile
+beschreibt den Chat-Fall, auch wenn vorher ein Hilfsaufruf gestartet ist.
 
 Für einen mitgegebenen Codex-MCP-Server nimmt tybo zusätzlich die erlaubten
 Werte aus dessen `env` und HTTP-Kopfzeilen in die Prozessumgebung auf. Der
@@ -2500,6 +2672,79 @@ von OpenCode.
 
 ---
 
+### agy: Anmeldung, Budget und Startgrenzen
+
+Stand 1.12.2026: agy ist mit `apiKey` und `account` als Motor freigegeben
+und wird nur dort genutzt, wo man ihn selbst wählt (`/motor agy`, WebUI).
+Der Prüfbericht `tybo pruefen` trennt Installation, Anmeldung, Zugang,
+Werkzeuge und Startbereitschaft. Für einen fehlenden Dienst-Suchpfad gibt es
+`TYBO_AGY_PATH`; geprüft sind die Stände 1.5.18, 1.5.20, 1.5.21, 1.5.24 und 1.5.25 des
+Kommandozeilenprogramms (Command Line Interface, CLI) unter macOS. Kein
+automatisches agy-Update.
+
+Der Standardadapter ist gebaut. „agy: Produktivadapter fehlt. Es wurde kein
+Prozess gestartet.“ bezeichnet einen tatsächlich fehlenden Adapter. Sonst
+nennt die Prüfung den konkreten Grund wie fehlende Anmeldung,
+Schlüsselablehnung, Budgetfehler oder falsche Version. „Lokal startbereit“ ist
+keine neue Anbieterprüfung: „Gültigkeit nicht geprüft“ bleibt bis zu einer
+erfolgreichen Modellantwort sichtbar. Die Bestätigung gehört zum letzten
+erfolgreichen Lauf und wird durch eine lesende Statusprüfung nicht erneuert.
+Eine Ablehnung sperrt weitere Starts mit demselben Zugang. Sie wird nicht
+durch erneutes Prüfen oder einen verspäteten parallelen Erfolg aufgehoben.
+Siehe [Abnahmestand](webui/agy-abnahme.md).
+
+Die folgende Tabelle verwendet die festen Meldungen aus tybo. Fehler aus
+Modellläufen sind mit Ersatzprozessen getestet, „nicht angemeldet“ und die
+unbekannte Session zusätzlich mit echten Proben (1.12.2026). Bei jedem
+dieser Fehler antwortet im selben Turn die nächste Motorstufe, ohne
+Ersatzstufen Claude Code; nur Stop, Zeitlimit und Kostenabbruch lösen keinen
+Ersatzlauf aus. Die Anmeldeart wird bei Fehlern nicht gewechselt; tybo führt
+keine automatische Anmeldung aus.
+
+| Fall | Wörtliche Meldung | Einordnung und Abhilfe |
+|---|---|---|
+| Schlüssel fehlt (`AGY_API_KEY_MISSING`) | agy: GEMINI_API_KEY fehlt, ist leer oder ein Platzhalter. Kein Wechsel zur Kontoanmeldung. | Den vorgesehenen Schlüssel im Schritt Suche oder Sprache eintragen. Die Freigabesperre bleibt. |
+| Ungültige Einstellung (`AGY_AUTH_INVALID`) | agy: AGY_AUTH ist ungültig. Erlaubt sind apiKey und account; der Start bleibt gesperrt. | Tippfehler im bewusst gewählten Wert korrigieren. |
+| Schlüssel abgewiesen (`key_invalid`) | agy: Der Gemini-Schlüssel wurde abgewiesen. | Schlüssel prüfen und bei Bedarf im Schritt Suche oder Sprache ersetzen. |
+| Letzter Schlüsselstatus (`AGY_KEY_REJECTED`) | agy: GEMINI_API_KEY gesetzt, zuletzt abgelehnt. Schlüssel im Schritt Suche oder Sprache ersetzen; kein Wechsel zur Kontoanmeldung. | „Gesetzt“ beweist keine Gültigkeit. Der Status gehört zum jeweiligen Schlüssel. |
+| Schlüsselstatus unlesbar (`AGY_KEY_STATUS_UNREADABLE`) | agy: GEMINI_API_KEY gesetzt; letzter Schlüsselstatus nicht sicher lesbar. data/agy-key-status prüfen, Gültigkeit nicht geprüft. | Die lokale Ablage und ihre Leserechte prüfen lassen; daraus keine erfolgreiche Prüfung ableiten. |
+| Nicht angemeldet (`not_signed_in`) | agy nicht angemeldet: im Terminal `agy` starten und im Browser anmelden. | Kommt beim ersten Lauf ohne Anmeldung und im Prüfbericht unter „agy Anmeldung“. Im Terminal `agy` starten, im Browser mit dem Google-Konto anmelden, danach `tybo pruefen`. Bis dahin antwortet die nächste Stufe, ohne Ersatzstufen Claude Code. |
+| Version nicht geprüft | agy: nicht unterstützte Version 1.5.22; geprüft sind ausschließlich 1.5.18, 1.5.20, 1.5.21, 1.5.24 und 1.5.25 unter macOS. | Beispiel mit 1.5.22. agy auf einen geprüften Stand bringen oder auf eine Freigabe der neuen Version warten; tybo aktualisiert agy nicht. |
+| Solladresse fehlt | AGY_ACCOUNT_EMAIL fehlt. Ohne Solladresse zeigt tybo pruefen das angemeldete Konto nur an; die Solladresse wählt kein Konto. | Optional `AGY_ACCOUNT_EMAIL` setzen, damit der Bericht das angemeldete Konto abgleicht. |
+| Identität ohne Anmeldeprüfung | Kontoidentität ohne Anmeldeprüfung nicht bekannt. tybo pruefen fragt agy nach der Anmeldung. | `tybo pruefen` ausführen; der Befund „agy Kontoidentität“ zeigt das Konto maskiert. |
+| Adresse nicht erkennbar | Angemeldet; die Adresse war nicht erkennbar. Im Terminal mit agy und /usage selbst nachsehen. | Warnung, kein Fehler. Ob agy die Adresse im Protokoll nennt, ist erst nach einer echten Anmeldung belegt. |
+| Anderes Konto angemeldet | Angemeldet ist e…@example.com, AGY_ACCOUNT_EMAIL nennt ein anderes Konto. Im Terminal agy starten und mit dem richtigen Konto neu anmelden. | Beispieladresse. Entweder in agy das richtige Konto anmelden oder den Sollwert korrigieren. |
+| Abweichende Identität (`AGY_IDENTITY_MISMATCH`) | agy: Die festgestellte Kontoidentität weicht vom lokalen Sollwert ab. Kontostart gesperrt. | Sollwert und belegten Istwert getrennt klären. Nicht durch Änderung des Sollwerts eine ungeprüfte Identität passend machen. |
+| Anmeldung abgelaufen oder abgewiesen (`login_expired`) | agy: Die Anmeldung ist abgelaufen oder wurde abgewiesen. | Im Terminal `agy` starten und neu anmelden, danach `tybo pruefen`. |
+| Kontingent erschöpft (`quota_exhausted`) | agy: Das Kontingent ist aufgebraucht. | Die nächste Stufe antwortet. Den Stand zeigt agy im Terminal mit `/usage`. Ohne bekannte Rücksetzung nennt tybo keinen erfundenen Termin. |
+| Zu viele Anfragen (`rate_limit`) | agy: Zu viele Anfragen; ein erschöpftes Tageskontingent ist damit nicht nachgewiesen. | Anfragepause, ausdrücklich kein Nachweis für ein erschöpftes Kontingent. Bei einem bloßen Status 429 lautet die Meldung „agy: Zu viele Anfragen.“ |
+| Zugriff verweigert (`permission_denied`) | agy: Der Zugriff wurde verweigert; eine Kontosperre ist damit nicht nachgewiesen. | HTTP 403 (Hypertext Transfer Protocol, Webübertragungsprotokoll) oder `PERMISSION_DENIED` belegen keine Kontosperre. Zugangsrechte separat klären. |
+| Konto-Zugang gesperrt (`account_blocked`) | agy: Der Konto-Zugang ist gesperrt. agy wird für diese Bindung übersprungen. | Bisher nur synthetischer Testvertrag, kein bekannter echter agy-Sperrcode. tybo erkennt damit keine belegten echten Google-Sperren. Im Testvertrag bleibt die Bindung unbereit, ohne wiederholten Kontostart. |
+| Zugangsmerker unlesbar (`access_unreadable`) | agy: Der Zugangsstatus ist nicht sicher lesbar. Kontostart gesperrt. | Lokale Ablage `data/agy-access` prüfen lassen; der Fehler gibt keinen Zugang frei. |
+| Globale oder lokale agy-Einstellung widerspricht dem Kontoweg (`AGY_SETTINGS_CONFLICT`) | agy: Kontostart gesperrt. Gespeichertes modelProvider oder useG1Credits widerspricht dem Kontopfad; die Einstellungen bleiben unverändert. | Gespeicherte Werte außerhalb des laufenden Auftrags prüfen. tybo überschreibt sie nicht. |
+| Einstellungen unlesbar (`AGY_SETTINGS_UNREADABLE`) | agy: Kontostart gesperrt. Die gespeicherten Einstellungen lassen sich nicht sicher prüfen. | Format und Leserechte prüfen lassen; auch eine reparierte Datei ersetzt keine Freigabe. |
+| Tagesbudget reicht nicht (`budget_exhausted`, nur `apiKey`) | agy: Tagesbudget reicht nicht für einen weiteren Lauf. Es wurde kein Prozess gestartet. | agy- und globales Tagesbudget sowie offene Reservierungen prüfen; gegebenenfalls den nächsten UTC-Tag (Coordinated Universal Time, koordinierte Weltzeit) abwarten. |
+| Budget nicht prüfbar (`budget_unavailable`, nur `apiKey`) | agy: Schlüsselbudget nicht prüfbar. Bitte Budgetablage, Budgetwerte und Modell prüfen. Es wurde kein Prozess gestartet. | `BUDGET_DB_PATH`, `engine.agy.budget.dailyUsd`, `engine.agy.budget.runUsd` und die Preisfreigabe für Neon prüfen. |
+| Dienst gestört (`service_error`) | agy: Der Dienst ist vorübergehend nicht verfügbar. | Später erneut versuchen; das belegt weder Kontingentende noch eine Sperre. |
+| Session verloren | agy: Die angeforderte Session ist nicht mehr vorhanden. | Eine Fortsetzung braucht dieselbe Bindung und konkrete Kennung; nach Werkzeugwirkungen kein blinder Neuversuch. Ab agy 1.5.20 meldet agy eine unbekannte Kennung mit `conversation "…" not found`; tybo wertet das ebenso. Siehe [Session und Stop](topic-sessions.md#agy-session-bindung-und-stop). |
+| Leeres oder unvollständiges Ergebnis | agy: kein vollständiges, erfolgreiches Ergebnis erhalten. | Ein Prozessende mit Exit 0 allein reicht nicht. Keine Zusage eines behobenen agy-Fehlers daraus ableiten. |
+
+Die Sperrmeldung des Motorwechsels nennt den Grund einmal und verlinkt
+[FAQ](https://antigravity.google/docs/faq/) und
+[Bedingungen](https://antigravity.google/terms); sie ist nicht der
+Konto-Hinweis, der einmal nach der ersten Antwort im Kontomodus erscheint. Zeitablauf, `/motor auto aus` und eine erfolglose
+Prüfung heben den getesteten dauerhaften Sperrmerker nicht auf. Ein
+produktiver positiver Zugangsvertrag zum Aufheben fehlt noch.
+
+Leere Kontingentmessung bedeutet unbekannt. 0 Credits bei noch verfügbarem
+Abo-Kontingent bedeuten kein erschöpftes Abo. „Schlüssel gesetzt“ ist keine
+Gültigkeitsprüfung.
+Kosten und Reservierungen bleiben bei einem begonnenen Schlüssellauf auch
+im Fehlerfall erhalten. Einzelheiten: [Anmeldung und Grenzen](einrichtung.md#agy-anmeldung-und-grenzen),
+[Kosten](erweiterungen.md#agy-kosten-nach-freigabe).
+
+---
+
 ## Befehle zum Nachsehen
 
 Alle lesen nur oder starten einen Lauf von Hand; keiner beendet den Bot.
@@ -2566,26 +2811,57 @@ Ausgabe und `<name>.error.log` für Fehler.
 | `supabase.log` | Autostart von Supabase auf diesem Rechner, Ausgabe und Fehler in einer Datei |
 | `embedding-reindex.log` | Neuberechnung der Embeddings im Hintergrund |
 
+Jede Zeile von `telegram-relay.log` und `telegram-relay.error.log` beginnt
+mit dem Zeitpunkt in UTC, etwa `2026-12-01T09:47:20.123Z`, auch jede Zeile
+eines Stacktraces (`src/lib/log-timestamps.ts`). Ältere Zeilen von vor
+dieser Änderung haben keinen. Die Logs der Routinen sind davon nicht
+betroffen.
+
 Unter PM2 schreibt der Bot zusätzlich in PM2s eigene Logs
 (`pm2 logs tybo-telegram-relay --lines 50`). Die Logs nennen Kennungen,
 Anbieter und Dauer, aber keine Schlüssel. Nachrichteninhalte können in
 Fehlerzeilen vorkommen; vor dem Weitergeben durchsehen.
 
-Bot-Tokens stehen nie im Log: Der Bot ersetzt sie in jeder Ausgabe, auch in
-Fehlerobjekten mit der Telegram-Adresse. Aus
+Geheimnisse stehen nie im Log: Der Bot ersetzt sie in jeder Ausgabe durch
+`<verborgen>`, auch in Fehlerobjekten mit der Telegram-Adresse. Aus
 `https://api.telegram.org/bot<token>/sendMessage` wird
 `https://api.telegram.org/bot<verborgen>/sendMessage`
-(`src/lib/telegram-token-mask.ts`). Der Nachtcheck durchsucht trotzdem jede
-Nacht alle Dateien in `logs/` samt Unterordnern, auch die `.gz`-Archive, und
-warnt in der Zeile „Telegram-Token im Log“ mit Datei und Anzahl der
-Fundstellen. Was er nicht vollständig prüfen konnte, nennt er als „nicht
-geprüft“ mit Grund (unlesbar, während der Logrotation verschwunden,
-symbolischer Link, Archiv entpackt über 512 MiB, Zeitlimit) und warnt
-ebenfalls. Bei Fundstellen die Stellen in den genannten Dateien ersetzen
-oder die Dateien löschen; ist ein Log schon weitergegeben worden, das Token
-bei @BotFather erneuern.
-Eine Warnung ist keine Entwarnung für den aktuellen Betrieb: Sie kann alte
-Fundstellen, ein neues Leck oder nicht vollständig geprüfte Dateien betreffen.
+(`src/lib/telegram-token-mask.ts`). Die Maske ist der allererste Import des
+Bots (`src/app/log-mask-install.ts`) und liegt vor `console`, `stdout` und
+`stderr`, auch vor unbehandelten Fehlern und vor dem, was beim Beenden des
+Prozesses noch geschrieben wird. Sie kennt:
+
+- Bot-Tokens (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_TOKEN_*`) und ihr Muster;
+- die Werte aller geheim benannten Variablen (`*_TOKEN`, `*_KEY`,
+  `*_SECRET`, `*PASSWORD*`, `*_PASS`, `SUPABASE_*`, `TELEGRAM_*`,
+  `APNS_*`), sobald sie aus der `.env` geladen sind;
+- Schlüssel mit festem Anfang, auch wenn sie in keiner Variable stehen:
+  `sk-…`, `sbp_…`, `apify_api_…`.
+
+Zahlen bleiben stehen: Ein Wert ohne Buchstaben (Nutzer-ID, Chat-ID, eine
+Zahl als Schlüssel), ein Wert unter acht Zeichen, eine Adresse ohne
+Zugangsdaten und Namen wie `*_URL`, `*_ID` oder `*_BUCKET` werden nie
+maskiert, ebenso Namen wie `*_ENV`, `*_TOPIC`, `*_FILE`, `*_PATH`.
+Fehlerzeilen der MCP-Server (`[MCP] … fehlgeschlagen: …`) gehen durch
+dieselbe Maske, falls ein Server die Argumente des Aufrufs wiederholt, und
+die Fehlerausgabe der lokalen MCP-Server läuft über die Ausgabe des Bots
+statt direkt ins Fehlerlog. Ein bekannter Wert wird wörtlich, URL-kodiert
+und in JSON-Schreibweise erkannt.
+
+Der Nachtcheck durchsucht trotzdem jede Nacht alle Dateien in `logs/` samt
+Unterordnern, auch die `.gz`-Archive, nach denselben Werten und Mustern.
+Ein Fund ist ein Problem (❌) in der Zeile „Geheimnis im Log“, mit Datei
+und Anzahl der Fundstellen, nie mit dem Wert. Die Zeile steht jede Nacht im
+Bericht, bis keine Fundstelle mehr da ist. Was er nicht vollständig prüfen
+konnte, nennt er als „nicht geprüft“ mit Grund (unlesbar, während der
+Logrotation verschwunden, symbolischer Link, Archiv entpackt über 512 MiB,
+Zeitlimit) und warnt. Bei Fundstellen die Stellen in den genannten Dateien
+ersetzen oder die Dateien löschen und das Geheimnis erneuern
+(Telegram-Token bei @BotFather, Schlüssel beim Anbieter): Wer das Log
+gelesen hat, kennt es.
+Ein Fund ist keine Aussage über den aktuellen Betrieb: Er kann alte
+Fundstellen von vor der Maske, ein neues Leck oder nicht vollständig
+geprüfte Dateien betreffen.
 
 ---
 

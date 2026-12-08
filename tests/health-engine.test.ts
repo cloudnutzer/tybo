@@ -12,9 +12,10 @@ import { plannedChecks, probeEnvFor, realEngineLineDeps, runCheck, type Maintena
 import { checkEngineLine, claudeProbeCommand, probeClaude, type EngineLineDeps } from "../src/lib/health/engine";
 import { CLAUDE_LOGIN_UNKNOWN, CLAUDE_NOT_INSTALLED, CLAUDE_NOT_LOGGED_IN, CODEX_NOT_LOGGED_IN, type EngineStatus } from "../src/lib/engines/check";
 import { setSettingsPath } from "../src/lib/settings";
-import type { SelectableEngine } from "../src/lib/settings";
+import type { ConfiguredEngine } from "../src/lib/settings";
+import { getAgyAccessStatus } from "../src/lib/engines/agy-access";
 
-function engineDeps(engine: SelectableEngine, status: Partial<EngineStatus>, source: "settings" | "env" | "code" = "settings") {
+function engineDeps(engine: ConfiguredEngine, status: Partial<EngineStatus>, source: "settings" | "env" | "code" = "settings") {
   const calls: string[] = [];
   const deps: EngineLineDeps = {
     standard: async () => ({ engine, source }),
@@ -31,6 +32,20 @@ function engineDeps(engine: SelectableEngine, status: Partial<EngineStatus>, sou
 }
 
 describe("Zeile Motor", () => {
+  test("agy account: Installation ungeprüft ist nicht fehlend, kein Modelltest als Identitätsprüfung", async () => {
+    const root = mkdtempSync(join(tmpdir(), "tybo-health-agy-"));
+    try {
+      const agy = getAgyAccessStatus({ HOME: join(root, "heim"), AGY_AUTH: "account" }, root, { uid: 4242,
+        noticeDirectory: join(root, "notices"), accessDirectory: join(root, "access") });
+      const { deps, calls } = engineDeps("agy", { installed: false, installationUnknown: true, loggedIn: false, loginUnknown: true, agy, message: agy.message });
+      const r = await checkEngineLine(true, deps);
+      expect(r.status).toBe("fail");
+      expect(r.detail).toContain("Installation nicht automatisch geprüft");
+      expect(r.detail).not.toContain("nicht installiert");
+      expect(r.hint).toContain("im Terminal agy starten");
+      expect(calls).toEqual(["check agy"]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   test("Codex aus config/settings.json, angemeldet: ✅, kein Probeaufruf, Claude wird nicht gefragt", async () => {
     const { deps, calls } = engineDeps("codex", { version: "0.155.1" });
     expect(await checkEngineLine(true, deps)).toEqual({ name: "Motor", status: "ok", detail: "Codex 0.155.1 (aus config/settings.json), angemeldet (Probeaufruf nur bei Claude Code)" });

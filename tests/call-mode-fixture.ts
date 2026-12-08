@@ -9,7 +9,7 @@ import { resolve } from "node:path";
 import { SPEECH_SOURCE, speechHarness, type HarnessOptions } from "./speech-mode-fixture";
 
 const publicDir = resolve(import.meta.dir, "..", "src", "web", "public");
-export const CALL_SOURCE = await readFile(resolve(publicDir, "call.js"), "utf8");
+export const CALL_SOURCE = await readFile(resolve(publicDir, "shell.js"), "utf8") + "\n" + await readFile(resolve(publicDir, "call.js"), "utf8");
 export const PLAYER_SOURCE = await readFile(resolve(publicDir, "call-player-worklet.js"), "utf8");
 
 /** call-player-worklet.js ohne Browser */
@@ -57,11 +57,19 @@ export class FakeWebSocket {
     this.readyState = 3;
     this.onclose?.({ code });
   }
+  /** Gesendetes JSON ohne die Diagnose (diag, Hotfix #1031); die steht in diags() */
   json(): any[] {
-    return this.sent.filter(m => typeof m === "string").map(m => JSON.parse(m as string));
+    return this.allJson().filter(m => m.type !== "diag");
   }
   types(): string[] {
-    return this.sent.map(m => (typeof m === "string" ? JSON.parse(m).type : "pcm"));
+    return this.sent.map(m => (typeof m === "string" ? JSON.parse(m).type : "pcm")).filter(t => t !== "diag");
+  }
+  allJson(): any[] {
+    return this.sent.filter(m => typeof m === "string").map(m => JSON.parse(m as string));
+  }
+  /** Diagnose-Nachrichten in Reihenfolge */
+  diags(): any[] {
+    return this.allJson().filter(m => m.type === "diag");
   }
   binaries(): ArrayBuffer[] {
     return this.sent.filter(m => typeof m !== "string") as ArrayBuffer[];
@@ -147,7 +155,7 @@ export function callHarness(options: CallHarnessOptions = {}) {
   const api = new Function(
     "window",
     SPEECH_SOURCE + "\n" + CALL_SOURCE +
-      "\nreturn { createCallMode, callSupported, readyCallMode, readCallDevice, writeCallDevice, callIosApp, callClock, createCallDeviceSettings, CALL_TEXT, CALL_DEVICE_KEY };"
+      "\nreturn { createCallMode, callSupported, readyCallMode, readCallDevice, writeCallDevice, callIosApp, callEnvironment, callClock, createCallDeviceSettings, CALL_TEXT, CALL_DEVICE_KEY };"
   )(win);
   const seen = { changes: 0, levels: 0, ticks: 0, unauthorized: 0 };
   const mode = api.createCallMode({

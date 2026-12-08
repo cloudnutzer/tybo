@@ -223,6 +223,8 @@ export interface Options {
   postFails?: boolean;
   /** Echte Zeitgeber statt stiller (Warten und Nachsehen in app.js) */
   timers?: boolean;
+  /** Lokale Uhr statt echter Zeitgeber, ohne globale Timer zu ersetzen. */
+  clock?: { setTimeout(fn: () => void, ms: number): unknown; clearTimeout(handle: unknown): void };
 }
 
 /** Eintrag im Verlauf der Attrappe */
@@ -394,7 +396,7 @@ export function setup(options: Options = {}) {
     elements[id].hidden = true;
   }
   new Function("document", "window", "fetch", "EventSource", "setTimeout", "clearTimeout", "File", options.withSettings ? `${settingsSource}\n${source}` : source)(
-    document, window, fetch, FakeEventSource, options.timers ? setTimeout : () => 0, options.timers ? clearTimeout : () => {}, File
+    document, window, fetch, FakeEventSource, options.clock?.setTimeout ?? (options.timers ? setTimeout : () => 0), options.clock?.clearTimeout ?? (options.timers ? clearTimeout : () => {}), File
   );
 
   const input = elements["input"];

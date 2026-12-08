@@ -140,9 +140,12 @@ test("echtes spawnClaude maskiert stdout/stderr vor job.log; gescheiterter Job m
     // Harmloser Ausgabeschreiber: keine CLI und kein MCP-Server, auch keine .env laden.
     child = real.spawnClaude({ ...spec, cmd: [process.execPath, "--no-env-file", "-e", `
       const value = process.env.TYBO_MCP_SUCHE_BEARER_TOKEN;
-      process.stdout.write("Fehler " + value.slice(0, 7));
+      const output = JSON.stringify({ type: "item.completed", item: { id: "1", type: "agent_message", text: "Fehler " + value } }) + "\\n";
+      const split = output.indexOf(value) + 7;
+      process.stdout.write(output.slice(0, split));
       await Bun.sleep(20);
-      process.stderr.write(value.slice(7) + " ");
+      process.stdout.write(output.slice(split));
+      await Bun.sleep(20);
       process.stderr.write(process.env.TYBO_MCP_SUCHE_HEADER_X_TEAM_TOKEN + " basis-markierung\\n");
       process.exit(7);
     `] });
@@ -153,7 +156,7 @@ test("echtes spawnClaude maskiert stdout/stderr vor job.log; gescheiterter Job m
   expect(await runWatcher(id, deps)).toBe(0);
   await child!.drained;
   expect(await readStatus(root, id)).toMatchObject({ outcome: "failed", exitCode: 7 });
-  expect(readFileSync(jobFile(root, id, "log"), "utf8")).toBe(`Fehler ${MASK} ${MASK} ${MASK}\n`);
+  expect(readFileSync(jobFile(root, id, "log"), "utf8")).toBe(`Fehler ${MASK}\n${MASK} ${MASK}\n`);
   for (const text of [deps.sent[0].text!, deps.logs.join()]) {
     for (const value of [MCP_MARK, MCP_TEAM, "basis-markierung"]) expect(text).not.toContain(value);
   }
@@ -170,7 +173,7 @@ test("kurzer Wert und Leerraum: Log und Meldung behalten lesbare Wörter und Abs
   const real = createJobDeps({ root, env: {} });
   let child: SpawnedClaude | undefined;
   deps.proc = { ...realProcessOps, listProcesses: () => [] };
-  deps.spawnClaude = spec => (child = real.spawnClaude({ ...spec, cmd: [process.execPath, "--no-env-file", "-e", 'console.log("Schritt 1 gescheitert"); process.exit(7)'] }));
+  deps.spawnClaude = spec => (child = real.spawnClaude({ ...spec, cmd: [process.execPath, "--no-env-file", "-e", 'console.log(JSON.stringify({ type: "item.completed", item: { id: "1", type: "agent_message", text: "Schritt 1 gescheitert" } })); process.exit(7)'] }));
   deps.sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   await runWatcher(id, deps); await child!.drained;
   expect(readFileSync(jobFile(root, id, "log"), "utf8")).toBe(`Schritt ${MASK} gescheitert\n`);

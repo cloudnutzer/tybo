@@ -50,9 +50,13 @@ export interface ReplyInfo {
   /** Motor der Antwort (Issue #125), nur wenn einer der bekannten; fehlt bei Fallback-Antworten */
   engine?: EngineId;
   durationMs?: number;
+  /** Abrechnung des damaligen Laufs; niemals aus der aktuellen Anmeldung ableiten. */
+  accounting?: "usage" | "subscription";
 }
 
 export interface StoredMessage extends ReplyInfo {
+  /** Native Anfrage, weiterhin im Kanal web. */
+  via?: "app";
   id: string;
   role: MessageRole;
   text: string;
@@ -83,6 +87,7 @@ export interface StoredMessage extends ReplyInfo {
 }
 
 export interface NewMessage extends ReplyInfo {
+  via?: "app";
   role: MessageRole;
   text: string;
   approvalId?: string;
@@ -116,7 +121,7 @@ export function isChoiceId(value: unknown): value is string {
  * eigene Liste, weil src/web zur Laufzeit nichts außerhalb von src/web lädt.
  * tests/web-reply-info.test.ts hält beide gleich.
  */
-export const REPLY_ENGINES: readonly EngineId[] = ["claude", "codex", "opencode", "api"];
+export const REPLY_ENGINES: readonly EngineId[] = ["claude", "codex", "opencode", "api", "agy"];
 
 /** Gültige Agentennamen (wie AGENT_NAME_PATTERN in agents.ts) */
 const REPLY_AGENT_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -142,6 +147,7 @@ export function pickReplyInfo(value: unknown): ReplyInfo {
   if (typeof v.durationMs === "number" && Number.isFinite(v.durationMs) && v.durationMs >= 0 && v.durationMs <= MAX_DURATION_MS) {
     info.durationMs = Math.round(v.durationMs);
   }
+  if (v.accounting === "usage" || v.accounting === "subscription") info.accounting = v.accounting;
   return info;
 }
 
@@ -293,8 +299,13 @@ export class ConversationStore {
   }
 
   /** Hängt eine Nachricht an. Unbekannte oder ungültige ID: Fehler. */
-  async appendMessage(id: string, msg: NewMessage): Promise<StoredMessage> {
-    return (await this.append(id, msg))!;
+  async appendMessage(id: string, msg: NewMessage & { id?: string }): Promise<StoredMessage> {
+    if (msg.id !== undefined && !NOTICE_KEY_PATTERN.test(msg.id)) throw new Error("Ungültige Kennung");
+    const result = await this.append(id, msg, msg.id);
+    if (result) return result;
+    const existing = (await this.getMessages(id))?.find(m => m.id === msg.id);
+    if (!existing) throw new Error("Unbekanntes Gespräch");
+    return existing;
   }
 
   /**
@@ -326,11 +337,13 @@ export class ConversationStore {
         id: key ?? crypto.randomUUID(),
         role: msg.role,
         text: msg.text,
-        createdAt: this.timestampOr(msg.at),
+        // Feste interne Inbox-IDs dürfen einen monotonen Veröffentlichungspunkt übernehmen.
+        createdAt: key && msg.at && Number.isFinite(Date.parse(msg.at)) ? new Date(msg.at).toISOString() : this.timestampOr(msg.at),
         ...(msg.approvalId ? { approvalId: msg.approvalId } : {}),
         // Rückfrage (Issue #115) nur bei Antworten und Meldungen, nur mit gültiger Kennung
         ...(msg.role === "assistant" && isChoiceId(msg.choiceId) ? { choiceId: msg.choiceId } : {}),
         ...(msg.role === "user" && attached.length ? { attachments: attached } : {}),
+        ...(msg.role === "user" && msg.via === "app" ? { via: "app" as const } : {}),
         // Sprechmodus (Issue #249): nur gesprochene Nachrichten und die Antworten darauf
         ...(msg.speech === true && msg.kind !== "notice" && msg.role !== "error" ? { speech: true as const } : {}),
         // Telefonhörer (Issue #260): nur Äußerungen und gesprochene Antworten
@@ -434,7 +447,14 @@ export class ConversationStore {
     return this.readMessages(id);
   }
 
-  private async readMessages(id: string): Promise<StoredMessage[]> {
+  /** Dateiverzeichnis: beschädigte Zeilen nicht als scheinbar fehlende Dateien verschweigen. */
+  async getFileMessages(id: string): Promise<StoredMessage[]> {
+    if (!isConversationId(id)) throw new Error("Ungültige Gesprächs-ID");
+    await this.writeChain;
+    return this.readMessages(id, true);
+  }
+
+  private async readMessages(id: string, strict = false): Promise<StoredMessage[]> {
     let raw: string;
     try {
       raw = await readFile(this.messageFile(id), "utf8");
@@ -449,8 +469,9 @@ export class ConversationStore {
         const m = JSON.parse(line);
         if (m && typeof m.id === "string" && typeof m.text === "string" && typeof m.role === "string") {
           messages.push(withAttachmentUrls(m, id));
-        }
+        } else if (strict) throw new Error("Ungültige Nachrichtenzeile");
       } catch {
+        if (strict) throw new Error("Dateiverzeichnis nicht lesbar");
         // abgeschnittene Zeile nach einem Absturz: überspringen
       }
     }

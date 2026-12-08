@@ -8,10 +8,16 @@
  * Alle Daten kommen über deps, damit Tests ohne Datenbank auskommen.
  *
  * Das Memory kommt bei jedem load frisch aus dem Speicher (Issue #520), nie aus
- * dem Cache. Archiviert wird in anderen Prozessen; so hängt es an keinem Signal,
- * dass Archiviertes schon in der nächsten Anfrage fehlt. Dafür kostet jede Anfrage
- * eine Abfrage. Scheitert sie, fehlt der Abschnitt für diese Anfrage, ein alter
- * Stand kommt auch dann nicht in den Prompt.
+ * dem Kontext- oder Prompt-Cache. Die Aufrufer lesen mit getFreshMemoryContext:
+ * Datei vollständig, Supabase mit Standardbudget. Archiviert wird in anderen
+ * Prozessen; dank frischer Lesezugriffe fehlt Archiviertes schon in der nächsten
+ * Anfrage, ohne ein Signal zu brauchen. Scheitern die Zugriffe, fehlt der
+ * Abschnitt; ein alter Stand kommt auch dann nicht in den Prompt.
+ *
+ * Aufträge (Issue #914): Mit getRecentJobs kommen die Jobs der letzten 24
+ * Stunden aus allen Gesprächen dazu, geladen mit dem Rest des Rahmens und
+ * höchstens JOBS_TIMEOUT_MS lang. So kennt der Hörer auch, was in einem
+ * anderen Topic beauftragt oder geliefert wurde.
  */
 
 export interface VoiceContextMessage {
@@ -22,8 +28,15 @@ export interface VoiceContextMessage {
 
 export interface VoiceContextDeps {
   getUserProfile: () => Promise<string>;
+  /** Frisch aus dem Store, ohne den Fünf-Minuten-Speicher des Prompt-Builders */
   getMemoryContext: () => Promise<string>;
   getRecentMessages: (chatId: string, limit: number, topicId?: number | null) => Promise<VoiceContextMessage[]>;
+  /**
+   * Aufträge der letzten 24 Stunden aus allen Gesprächen (Issue #914), schon
+   * als Text (./jobs.ts). Fehlt die Funktion, wirft sie oder dauert sie länger
+   * als JOBS_TIMEOUT_MS, fehlt der Abschnitt; das Gespräch läuft weiter.
+   */
+  getRecentJobs?: () => Promise<string>;
   /** Zeitzone fuer "CURRENT TIME", Standard Europe/Berlin */
   timeZone?: string;
   now?: () => number;
@@ -34,6 +47,8 @@ export interface VoiceContextOptions {
   agent: { systemPrompt: string };
   /** Lebensdauer eines geladenen Kontexts, Standard 10 Minuten */
   ttlMs?: number;
+  /** Jobliste höchstens so lange laden, Standard JOBS_TIMEOUT_MS */
+  jobsTimeoutMs?: number;
   deps: VoiceContextDeps;
 }
 
@@ -45,6 +60,8 @@ export interface VoiceContext {
 
 export const VOICE_CONTEXT_TTL_MS = 10 * 60_000;
 const RECENT_LIMIT = 20;
+/** Jobliste höchstens so lange laden, sonst ohne sie weiter */
+export const JOBS_TIMEOUT_MS = 2_000;
 
 function relTime(iso: string | undefined, now: number): string {
   if (!iso) return "";
@@ -56,18 +73,39 @@ function relTime(iso: string | undefined, now: number): string {
 
 const cacheKey = (chatId: string, topicId?: number | null) => `${chatId}\u0000${topicId ?? ""}`;
 
-export function createVoiceContext({ agent, ttlMs = VOICE_CONTEXT_TTL_MS, deps }: VoiceContextOptions): VoiceContext {
+export function createVoiceContext({ agent, ttlMs = VOICE_CONTEXT_TTL_MS, jobsTimeoutMs = JOBS_TIMEOUT_MS, deps }: VoiceContextOptions): VoiceContext {
   const now = deps.now ?? Date.now;
   const cache = new Map<string, { compose: (memory: string) => string; at: number }>();
   const freshMemory = () => deps.getMemoryContext().catch(() => "");
+  /** Jobliste mit Zeitlimit; Fehler und Zeitablauf lassen nur den Abschnitt weg */
+  const recentJobs = async (): Promise<string> => {
+    if (!deps.getRecentJobs) return "";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<string>((resolve) => {
+      timer = setTimeout(() => {
+        deps.log?.(`Aufträge nicht geladen: länger als ${jobsTimeoutMs} ms`);
+        resolve("");
+      }, jobsTimeoutMs);
+    });
+    const loading = deps.getRecentJobs().catch((e) => {
+      deps.log?.(`Aufträge nicht geladen (${e instanceof Error ? e.name : typeof e})`);
+      return "";
+    });
+    try {
+      return await Promise.race([loading, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   /** Alles außer dem Memory; das Ergebnis setzt den Kontext mit dem jeweils frischen Memory zusammen */
   async function buildFrame(chatId: string, topicId?: number | null): Promise<(memory: string) => string> {
-    const [profile, recent] = await Promise.all([
+    const [profile, recent, jobs] = await Promise.all([
       deps.getUserProfile().catch(() => ""),
       chatId
         ? (topicId == null ? deps.getRecentMessages(chatId, RECENT_LIMIT) : deps.getRecentMessages(chatId, RECENT_LIMIT, topicId)).catch(() => [])
         : Promise.resolve([]),
+      recentJobs(),
     ]);
     const at = now();
     const recentText = recent
@@ -81,6 +119,7 @@ export function createVoiceContext({ agent, ttlMs = VOICE_CONTEXT_TTL_MS, deps }
         `## CURRENT TIME\n${time}`,
         memory ? `## MEMORY\n${memory}` : "",
         recentText ? `## RECENT TELEGRAM CONVERSATION\n${recentText}` : "",
+        jobs ? `## AUFTRÄGE DER LETZTEN 24 STUNDEN (alle Gespräche)\n${jobs}` : "",
       ]
         .filter(Boolean)
         .join("\n\n---\n\n");

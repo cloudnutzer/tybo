@@ -36,6 +36,39 @@ function setup(o: { line?: FakeLineOptions; tts?: "server" | "browser"; check?: 
   return { clock, s, port, session, send, ready, speak, line, logs, ended: () => ended };
 }
 
+describe("Begrüßung beim Abheben", () => {
+  test("nach ready spricht der Hörer die Begrüßung, nach played hört er zu", async () => {
+    const t = setup({ line: { greeting: "Hallo Alex, ich höre." } });
+    await t.ready();
+    expect(t.s.types()).toEqual(["ready", "state:spricht", "sentence", "audio_begin", "audio", "audio", "audio_end"]);
+    const [hello] = t.s.json("sentence");
+    expect(hello!.text).toBe("Hallo Alex, ich höre.");
+    t.send({ type: "played", id: hello!.id });
+    await flush();
+    expect(t.session.currentState).toBe("hoert-zu");
+    // Ein normaler Turn folgt wie ohne Begrüßung
+    await t.speak();
+    t.send({ type: "utterance_end" });
+    await flush();
+    expect(t.s.json("transcript")[0]!.text).toBe("Wie geht es dir heute?");
+  });
+
+  test("Ins-Wort-Fallen bricht die Begrüßung ab, der Hörer hört sofort zu", async () => {
+    const t = setup({ line: { greeting: "Hallo, ich höre." } });
+    await t.ready();
+    expect(t.session.currentState).toBe("spricht");
+    t.send({ type: "interrupt" });
+    await flush();
+    expect(t.session.currentState).toBe("hoert-zu");
+  });
+
+  test("ohne Begrüßung hört der Hörer gleich zu", async () => {
+    const t = setup();
+    await t.ready();
+    expect(t.s.types()).toEqual(["ready", "state:hoert-zu"]);
+  });
+});
+
 describe("Turn", () => {
   test("kompletter Turn: Nachrichten in der richtigen Reihenfolge, onTurn nach Bestätigung", async () => {
     const t = setup();

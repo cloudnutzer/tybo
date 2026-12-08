@@ -33,8 +33,10 @@ import {
   type StatusItem,
 } from "../model";
 import { envValues, invalid, writeEnv, writeProblem } from "./common";
-import { engineItem, isSetupEngine, SETUP_ENGINE_LABELS } from "../engine";
+import { engineItem, isSetupEngine, SETUP_ENGINE_LABELS, setupAgyEnv } from "../engine";
 import { SELECTABLE_ENGINES, type SelectableEngine } from "../../lib/settings";
+import { AGY_SETUP_FIELDS, agyDescribeFields, agySetupItems, agySetupProblem, agySetupValues, saveAgyConsent } from "../agy";
+import { AGY_CONSENT_STORE_ERROR } from "../../lib/engines/agy-access";
 
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}$/;
 const modelRule = (label: string) => (v: string) => (MODEL_NAME.test(v) ? null : `${label}: ungültiger Modellname`);
@@ -99,6 +101,7 @@ export const MODEL_FIELDS: SetupField[] = [
     kind: "yesno",
     help: "Ja: Kimi K3, Claude-CLI und OpenRouter-Modell überspringen, nur Ollama.",
   },
+  ...AGY_SETUP_FIELDS,
   {
     name: "SESSION_MODE",
     label: "Fortlaufende Gespräche je Topic?",
@@ -134,6 +137,7 @@ async function existingValues(ctx: SetupContext): Promise<{ values: SetupValues;
   const settings = await readSettings(ctx.settingsPath);
   const s = settings.ok ? settings.settings : {};
   const values: SetupValues = {};
+  Object.assign(values, agySetupValues(rawEnv));
   const put = (name: string, v: string | boolean | undefined) => {
     if (v !== undefined && v !== "") values[name] = String(v);
   };
@@ -185,26 +189,37 @@ export const modelsStep: SetupStep = {
   description: "Motor, Claude-Modell und Ersatzmodelle wählen und fortlaufende Gespräche einrichten.",
   optional: true,
   fields: MODEL_FIELDS,
+  describeFields: ctx => agyDescribeFields(ctx, MODEL_FIELDS),
 
   async status(ctx) {
     const { values, settings } = await existingValues(ctx);
     const fields = fieldStates(MODEL_FIELDS, values);
+    const items = agySetupItems(ctx, await readSetupEnv(ctx));
     if (!settings.ok) {
       return { state: "teilweise", detail: "config/settings.json ist ungültig, der Bot nutzt die letzte gültige Fassung.", fields };
     }
     const any = MODEL_FIELDS.some(f => values[f.name]);
     return any
-      ? { state: "erledigt", detail: "Modelle, Fallback oder Session-Modus sind eingestellt.", fields }
-      : { state: "fehlt", detail: "Nichts eingestellt, es gelten die Standardwerte.", fields };
+      ? { state: "erledigt", detail: "Modelle, Fallback oder Session-Modus sind eingestellt.", fields, items }
+      : { state: "fehlt", detail: "Nichts eingestellt, es gelten die Standardwerte.", fields, items };
   },
 
   async test(values, ctx) {
     const { values: existing } = await existingValues(ctx);
     const problem = invalidModels(values, existing);
     if (problem) return problem;
+    const agyEnv = { ...await readSetupEnv(ctx), ...enteredValues(values) };
+    const agyProblem = agySetupProblem(ctx, agyEnv, values);
+    if (agyProblem) return { ok: false, message: agyProblem };
     const merged = mergeValues(existing, values);
     const offline = merged.FALLBACK_OFFLINE_ONLY === "true";
-    const items: StatusItem[] = [];
+    const items: StatusItem[] = agySetupItems(ctx, agyEnv);
+    if (items.length) {
+      const env = { ...await setupAgyEnv(ctx), ...enteredValues(values) };
+      const result = await ctx.providers.engineCheck("agy", { cwd: ctx.root, env, path: env.TYBO_AGY_PATH, platform: ctx.platform, uid: ctx.uid });
+      items.push({ label: "agy Binary/Version", ok: !!result.installation?.ok, optional: true,
+        detail: result.installation?.message ?? "agy: Installation nicht getrennt prüfbar." });
+    }
     const engine = merged.TYBO_ENGINE;
     if (isSetupEngine(engine) && engine !== "claude") items.push({ ...(await engineItem(ctx, engine)), label: `Motor ${SETUP_ENGINE_LABELS[engine]}` });
     if (merged.OPENROUTER_API_KEY && !offline) {
@@ -223,7 +238,7 @@ export const modelsStep: SetupStep = {
       items.push({ label: "Ollama", ok, detail, fix: ok || !model ? undefined : `ollama pull ${model}` });
     }
     if (items.length === 0) return { ok: true, message: "Nichts zu testen: kein Fallback eingestellt, es gelten die Standardwerte." };
-    const ok = items.every(i => i.ok);
+    const ok = items.every(i => i.ok || i.optional);
     return { ok, message: items.map(i => i.detail).join(" "), items };
   },
 
@@ -231,30 +246,38 @@ export const modelsStep: SetupStep = {
     const { values: existing, settings } = await existingValues(ctx);
     const problem = invalidModels(values, existing);
     if (problem) return { ...problem, changed: [] };
+    const agyEnv = { ...await readSetupEnv(ctx), ...enteredValues(values) };
+    const agyProblem = agySetupProblem(ctx, agyEnv, values);
+    if (agyProblem) return { ok: false, message: agyProblem, changed: [] };
     const entered = enteredValues(values);
     const changed: string[] = [];
+    const touchesSettings = MODEL_FIELDS.some(f => !AGY_SETUP_FIELDS.includes(f) && f.name !== "OPENROUTER_API_KEY" && f.name !== "SESSION_MODE" && entered[f.name]);
+    if (touchesSettings && !settings.ok) {
+      return { ok: false, message: "config/settings.json ist ungültig. Bitte erst reparieren oder in der WebUI neu speichern; nichts wurde geändert.", changed: [] };
+    }
+    // Zustimmung zuerst: ohne sicheren Merker wird der Kontomodus nicht gespeichert.
+    try {
+      if (saveAgyConsent(ctx, agyEnv, values)) changed.push("data/agy-account-consent");
+    } catch { return { ok: false, message: AGY_CONSENT_STORE_ERROR, changed }; }
 
-    const touchesSettings = MODEL_FIELDS.some(f => f.name !== "OPENROUTER_API_KEY" && f.name !== "SESSION_MODE" && entered[f.name]);
-    if (touchesSettings) {
-      if (!settings.ok) {
-        return { ok: false, message: "config/settings.json ist ungültig. Bitte erst reparieren oder in der WebUI neu speichern; nichts wurde geändert.", changed: [] };
-      }
+    if (touchesSettings && settings.ok) {
       const next = mergeSettings(settings.settings, entered);
       if (JSON.stringify(next) !== JSON.stringify(settings.settings)) {
         try {
           await atomicWriteFile(ctx.settingsPath, JSON.stringify(settingsSchema.parse(next), null, 2) + "\n");
           changed.push(ctx.settingsPath);
         } catch (e) {
-          return { ok: false, message: writeProblem("config/settings.json", e), changed: [] };
+          return { ok: false, message: writeProblem("config/settings.json", e, changed), changed };
         }
       }
     }
 
     const envChanges: Array<[string, string]> = [];
+    for (const name of ["AGY_AUTH", "AGY_ACCOUNT_EMAIL", "TYBO_AGY_PATH"]) if (entered[name]) envChanges.push([name, entered[name]]);
     if (entered.OPENROUTER_API_KEY) envChanges.push(["OPENROUTER_API_KEY", entered.OPENROUTER_API_KEY]);
     if (entered.SESSION_MODE) envChanges.push(["SESSION_MODE", entered.SESSION_MODE === "true" ? "resume" : "off"]);
     if (envChanges.length) {
-      const env = await writeEnv(ctx, envChanges, changed.length ? ["config/settings.json"] : []);
+      const env = await writeEnv(ctx, envChanges, changed.map(path => path === ctx.settingsPath ? "config/settings.json" : path));
       if (!env.ok) return { ...env, changed };
       changed.push(...env.changed);
     }

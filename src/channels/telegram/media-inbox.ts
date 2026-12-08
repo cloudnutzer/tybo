@@ -20,6 +20,7 @@ import { isAbortError } from "../../lib/execution-context";
 import type { MediaInput, MediaKind, PreparedMedia } from "../../lib/media-turn";
 import type { FinishedTurn } from "../../lib/turn-finish";
 import type { TurnTools } from "../../lib/turn-tools";
+import { FORWARD_REASON, foreignReasons, forwardedMediaPrompt, forwardFrame, forwardInfo } from "./origin";
 
 /** Mehr liefert die Bot API über getFile nicht aus */
 export const TELEGRAM_FILE_LIMIT = 20 * 1024 * 1024;
@@ -308,6 +309,27 @@ export interface MediaInboxDeps {
 }
 
 /**
+ * Sprache, Bild, Datei oder Video aus einer Weiterleitung (Issue #949):
+ * Prompt und gespeicherte Nachricht tragen den Rahmen der Weiterleitung,
+ * foreignInput nennt die Weiterleitung (Merk-Tags werden Vorschläge, auch bei
+ * einer Sprachnachricht, die sonst als eigene Worte gilt). Ohne Weiterleitung
+ * unverändert; Pfad und Aufräumen bleiben dieselben.
+ */
+export function withForwardFrame(prepared: PreparedMedia, message: unknown): PreparedMedia {
+  const forward = forwardInfo(message);
+  if (!forward) return prepared;
+  return {
+    ...prepared,
+    prompt: forwardedMediaPrompt(prepared.prompt, forward),
+    userContent: `${forwardFrame(forward)} ${prepared.userContent}`,
+    // auch die Erkennung offener Fäden liest den Text nicht als eigene Worte
+    classifyText: `${forwardFrame(forward)} ${prepared.classifyText}`,
+    userMetadata: { ...prepared.userMetadata, forwardedFrom: forward.from },
+    foreignInput: foreignReasons(FORWARD_REASON, prepared.foreignInput),
+  };
+}
+
+/**
  * Eine Medien-Nachricht aus Telegram verarbeiten. Fehler enden in einer
  * Entschuldigung an den Nutzer; die Tippanzeige endet in jedem Fall. Die
  * Sprachdatei räumt der Medien-Kern nach dem Senden weg, im Fehlerfall
@@ -332,7 +354,7 @@ export async function handleTelegramMedia(ctx: Context, deps: MediaInboxDeps): P
       return;
     }
 
-    prepared = await deps.prepare(mediaInputFor(item, file.bytes, file.filePath, { chatId, topicId }, deps.now()));
+    prepared = withForwardFrame(await deps.prepare(mediaInputFor(item, file.bytes, file.filePath, { chatId, topicId }, deps.now())), ctx.message);
     const currentMessageId = crypto.randomUUID();
     await deps.saveMessage({ chat_id: chatId, role: "user", content: prepared.userContent, metadata: { ...prepared.userMetadata, msgId: currentMessageId } });
 

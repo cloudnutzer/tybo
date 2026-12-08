@@ -71,6 +71,22 @@ test("kein Treffer, unbekannte Datei neben bekannten und zu große Auswahl sind 
   expect(() => parseFastArgs(["--base"])).toThrow("Aufruf:");
 });
 
+test("neue, rückdatierte und gelöschte Migrationen wählen den Rückweg-Wächter", () => {
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith("GIT_")));
+  for (const name of Object.keys(inherited)) delete process.env[name];
+  try {
+    const root = repo({
+      "tests/schema-rollback-guard.test.ts": "", "tests/unrelated.test.ts": "",
+      "db/migrations/alt.sql": "SELECT 1;",
+    });
+    put(root, "db/migrations/20000101_neu.sql", "SELECT 1;");
+    rmSync(join(root, "db/migrations/alt.sql"));
+    for (const file of ["db/migrations/20000101_neu.sql", "db/migrations/alt.sql"]) {
+      expect(selectTests(root, [file])).toEqual(["tests/schema-rollback-guard.test.ts"]);
+    }
+  } finally { Object.assign(process.env, inherited); }
+});
+
 test("Importe des immer geladenen Preloads betreffen jeden Test", () => {
   const root = repo({
     "src/reset.ts": "export const reset=()=>{}",

@@ -4,7 +4,10 @@ import { mkdir, readFile } from "node:fs/promises";
 import { setSettingsPath, type Settings } from "../src/lib/settings";
 import { collectReport, formatReport, reportExitCode } from "../src/setup/checks/report";
 import { rightsCheck } from "../src/setup/checks/rights";
+import { claudePermissionsCheck } from "../src/setup/checks/claude-permissions";
+import { claudeSettingsPaths, SAMPLE_CLAUDE_PERMISSIONS, writeClaudeSettings } from "./claude-permissions-fixture";
 import { defaultSpecials } from "../src/setup/checks/specials";
+import { AGY_RIGHTS_TEXT, agyInventoryLines } from "../src/web/tool-parity-types";
 import { backupsOf, cleanup, FULL_ENV, leakedSecrets, makeCtx } from "./setup-fixture";
 
 afterAll(cleanup);
@@ -60,12 +63,13 @@ test.each([
   expect(line("OpenCode").status).toBe(expected === "OpenCode" ? "warn" : "pass");
 });
 
-for (const role of ["standard", "backup", "agent"] as const) {
+for (const role of ["standard", "backup", "agent", "topic"] as const) {
   test.each(["full", "workspace-write", "read-only"] as const)(`Codex ${role}: %s warnt nur bei full`, async sandbox => {
     const settings: Settings = { engine: { codex: { sandbox } } };
     if (role === "standard") settings.engine!.default = "codex";
     if (role === "backup") settings.engine!.backups = [{ engine: "codex" }];
     if (role === "agent") settings.agents = { general: { engine: "codex" } };
+    if (role === "topic") settings.engine!.topics = { "web:test": "codex" };
     const { line, report } = await inspect(settings);
     expect(line("Codex").status).toBe(sandbox === "full" ? "warn" : "pass");
     expect(line("Codex").detail).toStartWith(`${sandbox}:`);
@@ -83,6 +87,7 @@ for (const role of ["standard", "backup", "agent"] as const) {
     if (role === "standard") settings.engine!.default = "opencode";
     if (role === "backup") settings.engine!.backups = [{ engine: "opencode" }];
     if (role === "agent") settings.agents = { general: { engine: "opencode" } };
+    if (role === "topic") settings.engine!.topics = { "web:test": "opencode" };
     const { line } = await inspect(settings);
     expect(line("OpenCode").status).toBe(permission === "auto" ? "warn" : "pass");
     expect(line("OpenCode").detail).toStartWith(`${permission}:`);
@@ -92,6 +97,18 @@ for (const role of ["standard", "backup", "agent"] as const) {
     } else expect(line("OpenCode").detail).toContain("Fragen ablehnen");
   });
 }
+
+test.each(["ungenutzt", "standard", "backup", "agent", "topic", "env"])("agy %s: gemeinsame Rechteangabe, Warnung nur bei Auswahl", async role => {
+  const settings: Settings = { engine: { agy: { sandbox: "full" } } };
+  if (role === "standard") settings.engine!.default = "agy";
+  if (role === "backup") settings.engine!.backups = [{ engine: "agy" }];
+  if (role === "agent") settings.agents = { general: { engine: "agy" } };
+  if (role === "topic") settings.engine!.topics = { "web:test": "agy" };
+  const { line } = await inspect(settings, { env: role === "env" ? "TYBO_ENGINE=agy\n" : "" });
+  expect(line("agy").status).toBe(role === "ungenutzt" ? "pass" : "warn");
+  expect(line("agy").detail).toContain(AGY_RIGHTS_TEXT);
+  expect(agyInventoryLines({ mcp: [], skills: [], notes: "off", state: "ok" })).toContain(AGY_RIGHTS_TEXT);
+});
 
 test("Ersatzstufen bleiben bei ausgeschalteter Automatik relevant; Reihenfolge mit Modell und Effort", async () => {
   const { line } = await inspect({ engine: { default: "claude", auto: { enabled: false }, backups: [
@@ -127,7 +144,7 @@ test("Rechte stammen aus ctx.settingsPath, nie aus den globalen Laufzeiteinstell
   } finally { setSettingsPath(); }
 });
 
-test.each(["kaputt", "null", '{"engine":{"codex":{"sandbox":"unbekannt"}}}', "verzeichnis"])("unlesbare Einstellungen (%s): eigene Warnzeile statt erfundener Stufen", async raw => {
+test.each(["kaputt", "null", '{"engine":{"codex":{"sandbox":"unbekannt"}}}', '{"engine":{"default":"agy","agy":{"sandbox":"read-only"}}}', "verzeichnis"])("unlesbare Einstellungen (%s): eigene Warnzeile statt erfundener Stufen", async raw => {
   const ctx = await makeCtx({ env: FULL_ENV, settings: raw === "verzeichnis" ? undefined : raw });
   if (raw === "verzeichnis") await mkdir(ctx.settingsPath);
   const report = await collectReport({ ctx, steps: [], specials: [rightsCheck] });
@@ -166,4 +183,46 @@ test.each(["full", "workspace-write", "read-only"] as const)("sudo-Hinweis: %s i
     const { rights } = await inspect({ engine: { codex: { sandbox } } }, { networkAddresses: () => addresses });
     expect(rights.some(line => line.label === "sudo")).toBe(sandbox === "full" && addresses.includes("8.8.8.8"));
   }
+});
+
+test.each(["{}", "kaputt"])("Claude-Dateirechte im Bericht, auch bei config/settings.json = %s; niemals Dateien ändern", async settings => {
+  expect(defaultSpecials()).toContain(claudePermissionsCheck);
+  expect(claudePermissionsCheck.section).toBe("Rechte");
+  const ctx = await makeCtx({ env: FULL_ENV, settings });
+  await writeClaudeSettings(ctx, { local: SAMPLE_CLAUDE_PERMISSIONS, user: {}, project: {} });
+  const paths = [ctx.envPath, ctx.settingsPath, ...Object.values(claudeSettingsPaths(ctx))];
+  const before = await Promise.all(paths.map(path => readFile(path, "utf8")));
+  const report = await collectReport({ ctx, steps: [], specials: defaultSpecials().filter(check => check.section === "Rechte") });
+  const lines = report.lines.filter(line => line.label === "Claude-Dateirechte");
+  expect(lines).toHaveLength(7);
+  expect(lines.every(line => line.section === "Rechte" && line.status === "warn" && line.detail.length < 300)).toBe(true);
+  expect(lines.filter(line => line.detail.startsWith("Verbot ohne Wirkung: "))).toHaveLength(4);
+  expect(lines.filter(line => line.detail.startsWith("Pauschal erlaubt: "))).toHaveLength(3);
+  const printed = formatReport(report);
+  expect(printed.filter(line => line.startsWith("  ~ Claude-Dateirechte: "))).toHaveLength(7);
+  expect(printed.at(-1)).toBe("Alles Nötige ist in Ordnung, die Zeilen mit ~ bitte ansehen.");
+  if (settings === "kaputt") expect(report.lines.filter(line => line.section === "Rechte" && line.label !== "Claude-Dateirechte").map(line => line.label)).toEqual(["Geltung", "Einstellungen"]);
+  expect(reportExitCode(report)).toBe(0);
+  expect(ctx.run.calls).toEqual([]);
+  expect(ctx.providers.calls).toEqual([]);
+  expect(leakedSecrets(report)).toEqual([]);
+  expect(await Promise.all(paths.map(path => readFile(path, "utf8")))).toEqual(before);
+  expect(await backupsOf(ctx)).toEqual([]);
+});
+
+test("Claude-Dateirechte: fehlende Dateien bleiben pass, kaputte Datei warnt mit Exit 0", async () => {
+  const ctx = await makeCtx({ env: FULL_ENV });
+  const options = { ctx, steps: [], specials: [rightsCheck, claudePermissionsCheck] };
+  const missing = await collectReport(options);
+  expect(missing.lines.every(line => line.status === "pass")).toBe(true);
+  expect(missing.lines.some(line => line.detail.includes("Keine Claude-Einstellungsdatei gefunden"))).toBe(true);
+  await writeClaudeSettings(ctx, { project: "kaputt" });
+  const broken = await collectReport(options);
+  expect(broken.lines.filter(line => line.status === "warn").map(line => line.detail)).toEqual([
+    ".claude/settings.json (Projekt) nicht lesbar oder ungültig. Rechte daraus nicht prüfbar.",
+  ]);
+  expect(reportExitCode(broken)).toBe(0);
+  expect(await readFile(claudeSettingsPaths(ctx).project, "utf8")).toBe("kaputt");
+  expect(ctx.run.calls).toEqual([]);
+  expect(ctx.providers.calls).toEqual([]);
 });

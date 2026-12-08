@@ -21,7 +21,9 @@
  * und Kopie im Direktchat; Web-Direktchat ohne Telegram über die WebUI. Es
  * entsteht keine neue Rückfrage und kein neuer Auftrag. Nicht in der
  * Ruhezeit der offenen Fäden (threads/schedule.ts, Standard 21 bis 8 Uhr):
- * fällige Erinnerungen kommen dann in der ersten Runde danach.
+ * fällige Erinnerungen kommen dann in der ersten Runde danach. Keine
+ * Erinnerung, wenn im selben Gespräch eine neuere Rückfrage schon
+ * entschieden ist (Issue #923): die alte ist dann überholt.
  *
  * Alte Aufträge (ohne askId, aus der Zeit vor dem Register und von den
  * Prozessoren mit ask_user): wartend, noch nicht erinnert (reminder_sent),
@@ -32,7 +34,7 @@
  * Ins Log kommen nur Kennungen, nie Frage- oder Auftragstexte.
  */
 
-import { ASK_SOURCE, askTaskPlace, parseAskRef, withTaskLock } from "./ask-choices";
+import { ASK_SOURCE, askOlder, askTaskPlace, parseAskRef, sameAskPlace, withTaskLock } from "./ask-choices";
 import { getChoice as realGetChoice, listChoices as realListChoices, type Choice, type ChoiceTelegramRef } from "./choices";
 import type { SendAndRecordInput, SendAndRecordResult } from "./outbox";
 import type { PostWeb } from "./review-choices";
@@ -282,6 +284,8 @@ export function createTaskReminders(deps: TaskReminderDeps): {
     }
     const due = choices
       .filter(c => c.kind === "ask" && c.state === "open" && at - c.createdAt >= TASK_REMINDER_AFTER_MS)
+      // Im selben Gespräch ist eine neuere Rückfrage schon entschieden: die alte ist überholt
+      .filter(c => !choices.some(o => o.kind === "ask" && o.state === "done" && sameAskPlace(o.conversation, c.conversation) && askOlder(c, o)))
       .sort((a, b) => a.createdAt - b.createdAt);
     if (due.length === 0) return 0;
     const store = tasks();

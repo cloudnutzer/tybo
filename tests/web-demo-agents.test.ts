@@ -100,7 +100,7 @@ describe("createDemoAgents (web:dev ohne Beispieldaten)", () => {
 
   test("scripts/web-dev.ts nutzt dieselbe Attrappe für Katalog, Einstellungen und Topics", async () => {
     const src = await Bun.file(resolve(root, "scripts", "web-dev.ts")).text();
-    expect(src).toContain("const demoAgents = createDemoAgents({ seed: false });");
+    expect(src).toContain("const demoAgents = createDemoAgents({ seed: false, agyAuth });");
     // Mit WEB_DEV_SPEECH=real (Issue #250) dieselbe Attrappe, nur mit den echten Anbieterlisten
     expect(src).toContain("settings: realSpeech ? realSpeech.settings : demoAgents.settings,");
     expect(src).toContain("createWebDevSpeech(demoAgents.settings)");

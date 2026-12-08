@@ -1,0 +1,7 @@
+{
+  "bunVersion": "1.3.10",
+  "command": "bun audit --json --no-env-file",
+  "code": 1,
+  "stdout": "",
+  "stderr": "\u001b[0m\u001b[1mbun audit \u001b[0m\u001b[2mv1.3.10 (30e609e0)\u001b[0m\nerror: Lockfile not found\n"
+}

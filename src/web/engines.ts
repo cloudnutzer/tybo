@@ -33,7 +33,29 @@ import type { ConversationSessionResetOptions } from "./session-reset";
 
 export type EngineDefaultSource = "settings" | "env" | "code";
 
-type EngineMeasurementResults = Record<"claude" | "codex" | "opencode" | "api", "measured" | "failed" | "not-measurable">;
+type EngineMeasurementResults = Record<"claude" | "codex" | "opencode" | "api", "measured" | "failed" | "not-measurable"> & { agy?: "measured" | "failed" | "not-measurable" };
+
+/** Öffentliche Anzeige, ohne Konto-Adresse, Tarif oder interne Bindungskennung. */
+export interface AgyStatusView {
+  auth: "apiKey" | "account" | null;
+  released: boolean;
+  identity?: "unverified" | "mismatch" | "manual" | "automatic";
+  creditsRemaining?: number | null;
+  budget?: { agyUsd: number; globalUsd: number; runUsd: number } | null;
+}
+
+export function cleanAgyStatus(value: AgyStatusView): AgyStatusView {
+  const auth = value.auth === "apiKey" || value.auth === "account" ? value.auth : null;
+  const number = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  if (auth === "account") return { auth, released: value.released === true,
+    identity: ["mismatch", "manual", "automatic"].includes(value.identity ?? "") ? value.identity : "unverified",
+    creditsRemaining: number(value.creditsRemaining) ? value.creditsRemaining : null };
+  const b = value.budget;
+  return { auth, released: auth !== null && value.released === true, ...(auth === "apiKey" ? {
+    budget: b && number(b.agyUsd) && number(b.globalUsd) && number(b.runUsd)
+      ? { agyUsd: b.agyUsd, globalUsd: b.globalUsd, runUsd: b.runUsd } : null,
+  } : {}) };
+}
 
 /** Verfügbarkeit eines Motors für die Anzeige */
 export interface EngineAvailability {
@@ -45,6 +67,10 @@ export interface EngineAvailability {
   version?: string;
   /** Verständlicher Hinweis, wenn der Motor nicht bereit ist */
   message?: string;
+  /** agy bleibt sichtbar, auch ohne Freigabe oder automatische Installationsprüfung. */
+  ready?: boolean;
+  installationUnknown?: boolean;
+  agy?: AgyStatusView;
 }
 
 export interface EngineBlockView {
@@ -63,10 +89,31 @@ export type EngineStageView = { id: string; engine: string; label: string; model
   | { state: "answering" | "free" | "not_ready" }
   | { state: "blocked"; blockedUntil: string; cause: EngineBlockView["cause"]; window?: string; resetKnown: boolean }
 );
-export type EngineUsageView = { id: string; measuredAt: string; source: string } & (
+export type EngineUsageView = { id: string; measuredAt?: string; source: string } & (
   | { state: "known"; percent: number; resetsAt?: string }
   | { state: "expired"; resetsAt: string }
+  | { state: "unknown" }
 );
+
+/** Gruppennamen sind begrenzt und enthalten weder freie Texte noch Adressen. */
+export function cleanEngineWindow(id: string): string | undefined {
+  if (/^(?:session|weekly_all|weekly_scoped:[a-z0-9 ._-]{1,40}|window_[1-9][0-9]{0,5})$/.test(id)) return id;
+  const scoped = /^scoped:([a-z0-9][a-z0-9 ._-]{0,39}):([1-9][0-9]{0,5})$/.exec(id);
+  return scoped && Number(scoped[2]) <= 525600 ? id : undefined;
+}
+
+function cleanUsage(usage: EngineSwitchView["usage"]): EngineSwitchView["usage"] {
+  return Object.fromEntries(Object.entries(usage).map(([engine, windows]) => [engine, windows.flatMap<EngineUsageView>(w => {
+    const id = cleanEngineWindow(w.id);
+    if (!id) return [];
+    const date = (s?: string) => s && Number.isFinite(Date.parse(s)) ? new Date(s).toISOString() : undefined;
+    const base = { id, measuredAt: date(w.measuredAt), source: ["stream", "report", "session-file", "extern"].includes(w.source) ? w.source : "unknown" };
+    if (w.state === "known" && Number.isFinite(w.percent) && w.percent >= 0 && w.percent <= 100)
+      return [{ ...base, state: "known" as const, percent: w.percent, resetsAt: date(w.resetsAt) }];
+    if (w.state === "expired" && date(w.resetsAt)) return [{ ...base, state: "expired" as const, resetsAt: date(w.resetsAt)! }];
+    return [{ ...base, state: "unknown" as const }];
+  })]));
+}
 export interface EngineSwitchView {
   order: EngineStageView[];
   auto: { enabled: boolean; threshold: number; returnBelow: number };
@@ -92,7 +139,7 @@ export interface ConversationEngineStage {
   until?: string;
 }
 
-export type ConversationEngineChoice = { engine: string; label: string; model?: string } & (
+export type ConversationEngineChoice = { engine: string; label: string; model?: string; auth?: AgyStatusView["auth"]; installationUnknown?: boolean } & (
   | { state: "answering" | "free" }
   | { state: "blocked"; blockedUntil: string; cause: EngineBlockView["cause"]; window?: string; resetKnown: boolean }
   | { state: "not_ready"; installed: boolean; message?: string }
@@ -240,10 +287,49 @@ export function conversationEngines(port: Pick<EnginePort, "standard" | "overrid
 }
 
 /** Nur fest bekannte Hinweise; fremde Prüfausgaben können Pfade und Schlüssel tragen. */
-export function cleanEngineMessage(a: Pick<EngineAvailability, "label" | "message" | "installed" | "loggedIn">): string | undefined {
+export function cleanEngineMessage(a: Pick<EngineAvailability, "label" | "message" | "installed" | "loggedIn"> & { engine?: string }): string | undefined {
   if (!a.message) return undefined;
   // Wie die festen Meldungen in src/lib/engines/check.ts; API-Tests vergleichen die Originalkonstanten.
   const known = [
+    "Schlüssel, bezahlt je Verbrauch", "Google-Konto, Abo-Kontingent", "Anmeldeart unbekannt",
+    "Konto und Anmeldung zeigt tybo pruefen", "Kontoidentität weicht ab; Kontostart gesperrt",
+    "Kontoidentität manuell gebunden, nicht automatisch geprüft", "Kontoidentität automatisch geprüft",
+    "Zusatzcredits ausgeschaltet", "Messalter unbekannt",
+    "Quelle: gespeicherte Kontingentmessungen. Ohne belegte Messung bleibt das Kontingent unbekannt.",
+    "Quelle: lokale Budgetablage einschließlich Reservierungen. Tageswechsel 00:00 UTC; Abbruch nach abgeschlossenen Schritten, Überschreitung möglich.",
+    "Restbudget unbekannt; Budget nicht prüfbar.", "Für diese Anmeldeart nicht zur Auswahl freigegeben.",
+    "agy ist für diese Anmeldeart nicht zur Auswahl freigegeben.",
+    "agy nicht angemeldet: im Terminal `agy` starten und im Browser anmelden.",
+    "agy: Die gemessene Modellgruppe ist deaktiviert.",
+    "agy: Nur Voller Zugriff (full) ist belegt. Eingeschränkte Rechte sind nicht freigegeben.",
+    "agy: Zugangsstatus gehört nicht zur aktuellen Anmeldung. Bitte erneut prüfen.",
+    "agy: Modell ohne Preisfreigabe im Schlüsselmodus. Nur gemini-4-neon ist startbar.",
+    "agy: Modell nicht im Katalog dieser Anmeldeart. Basisname ohne Effort-Endung verwenden.",
+    "agy: Modellkatalog nicht prüfbar.",
+    "agy: GEMINI_API_KEY fehlt, ist leer oder ein Platzhalter. Kein Wechsel zur Kontoanmeldung.",
+    "agy: AGY_AUTH ist ungültig. Erlaubt sind apiKey und account; der Start bleibt gesperrt.",
+    "agy: Produktivadapter fehlt. Es wurde kein Prozess gestartet.",
+    "agy: Anmeldung während der Prüfung geändert. Bitte erneut prüfen.",
+    "agy: GEMINI_API_KEY gesetzt, zuletzt abgelehnt. Schlüssel im Schritt Suche oder Sprache ersetzen; kein Wechsel zur Kontoanmeldung.",
+    "agy: GEMINI_API_KEY gesetzt; letzter Schlüsselstatus nicht sicher lesbar. data/agy-key-status prüfen, Gültigkeit nicht geprüft.",
+    "agy ist nicht installiert: Befehl nicht gefunden. Den Programmpfad bei Bedarf über TYBO_AGY_PATH festlegen.",
+    "agy: Kontostart gesperrt. Gespeichertes modelProvider oder useG1Credits widerspricht dem Kontopfad; die Einstellungen bleiben unverändert.",
+    "agy: Kontostart gesperrt. Die gespeicherten Einstellungen lassen sich nicht sicher prüfen.",
+    "agy: Der Hinweismerker lässt sich nicht sicher lesen oder speichern. Kontostart gesperrt; keine erneute oder stille Freigabe.",
+    "agy: Die festgestellte Kontoidentität weicht vom lokalen Sollwert ab. Kontostart gesperrt.",
+    "agy --version wurde abgebrochen.", "agy --version ließ sich nicht starten.",
+    "agy --version antwortet nicht (Zeitlimit nach 5 Sekunden).",
+    "agy --version lieferte keine lesbare, begrenzte Ausgabe.",
+    "agy: nicht unterstützte Version (Versionsausgabe nicht erkennbar).",
+    "agy: Tagesbudget reicht nicht für einen weiteren Lauf. Es wurde kein Prozess gestartet.",
+    "agy: Schlüsselbudget nicht prüfbar. Bitte Budgetablage, Budgetwerte und Modell prüfen. Es wurde kein Prozess gestartet.",
+    "agy: Der Konto-Zugang ist gesperrt. agy wird für diese Bindung übersprungen.",
+    "agy: Die Anmeldung ist abgelaufen oder wurde abgewiesen.",
+    "agy: Der Gemini-Schlüssel wurde abgewiesen.",
+    "agy: Der Zugriff wurde verweigert; eine Kontosperre ist damit nicht nachgewiesen.",
+    "agy: Der Dienst ist vorübergehend nicht verfügbar.",
+    "agy: Das Kontingent ist aufgebraucht.",
+    "agy: Der Zugangsstatus ist nicht sicher lesbar. Kontostart gesperrt.",
     `${a.label} ist nicht installiert`, `${a.label} ließ sich nicht prüfen`,
     "Codex ist nicht installiert: der Befehl codex wurde nicht gefunden (anderer Pfad über CODEX_PATH in .env)",
     "Claude Code ist nicht installiert: der Befehl claude wurde nicht gefunden (anderer Pfad über CLAUDE_PATH in .env)",
@@ -263,6 +349,9 @@ export function cleanEngineMessage(a: Pick<EngineAvailability, "label" | "messag
   if (known.includes(a.message)) return a.message;
   // Variable Teile sind ausschließlich Sekunden, Exit-Codes, Startfehlercodes und Versionsnummern.
   const patterns = [
+    /^agy --version endete mit Exit-Code -?\d+\.$/,
+    /^agy wird derzeit nur unter macOS \(darwin\) unterstützt; gefunden: (?:linux|win32|freebsd|openbsd|aix|sunos|android|haiku|netbsd|cygwin)\.$/,
+    /^agy: nicht unterstützte Version \d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?; geprüft sind ausschließlich 1\.5\.18, 1\.5\.20 und 1\.5\.21 unter macOS\.$/,
     /^(?:Codex antwortet nicht: codex|Claude Code antwortet nicht: claude|OpenCode antwortet nicht: opencode) --version brauchte länger als \d+ s$/,
     /^(?:Codex startet nicht: codex|Claude Code startet nicht: claude|OpenCode startet nicht: opencode) --version endete mit Exit-Code (?:-?\d+|null)$/,
     /^(?:Codex-Anmeldung nicht prüfbar: codex login status|OpenCode-Anmeldung nicht prüfbar: opencode auth list) brauchte länger als \d+ s$/,
@@ -271,12 +360,13 @@ export function cleanEngineMessage(a: Pick<EngineAvailability, "label" | "messag
     /^OpenCode \d+ wird noch nicht unterstützt \(gefunden: \d+(?:\.\d+){1,2}\); tybo braucht OpenCode 1 \(npm i -g opencode-ai@1\)$/,
   ];
   if (a.message.length <= 300 && patterns.some(pattern => pattern.test(a.message!))) return a.message;
+  if (a.engine === "agy") return "Google Antigravity ist nicht bereit; Status nicht prüfbar.";
   return a.loggedIn === null ? "Anmeldung ließ sich nicht prüfen"
     : !a.installed ? "Motor ließ sich nicht prüfen" : !a.loggedIn ? "Motor ist nicht angemeldet" : undefined;
 }
 
 /** Nur die Felder, die die Anzeige braucht, ohne rohe Ausgaben. */
-function cleanAvailability(list: EngineAvailability[]): EngineAvailability[] {
+export function cleanAvailability(list: EngineAvailability[]): EngineAvailability[] {
   return list.map(a => ({
     engine: String(a.engine),
     label: String(a.label),
@@ -284,6 +374,8 @@ function cleanAvailability(list: EngineAvailability[]): EngineAvailability[] {
     loggedIn: a.loggedIn === true ? true : a.loggedIn === false ? false : null,
     ...(typeof a.version === "string" && /^[0-9A-Za-z.+-]{1,40}$/.test(a.version) ? { version: a.version } : {}),
     ...(cleanEngineMessage(a) ? { message: cleanEngineMessage(a) } : {}),
+    ...(a.engine === "agy" ? { ready: a.ready === true, installationUnknown: a.installationUnknown === true,
+      ...(a.agy ? { agy: cleanAgyStatus(a.agy) } : {}) } : {}),
   }));
 }
 
@@ -343,6 +435,12 @@ export function createEnginesApi(
       agentEngines: port.agentEngines(),
       timeZone: port.timeZone(),
       ...switching,
+      usage: cleanUsage(switching.usage),
+      // Bindungskennungen und zusätzliche Felder der internen Sperren verlassen den Server nicht.
+      blocks: switching.blocks.map(({ engine, cause, since, until, resetKnown, window, family, model, percent }) => ({
+        engine, cause, since, until, resetKnown, ...(window && cleanEngineWindow(window) ? { window } : {}),
+        ...(family ? { family } : {}), ...(model ? { model } : {}), ...(percent !== undefined ? { percent } : {}),
+      })),
     };
     return { ...content, revision: clock.stamp("engines", content) };
   }

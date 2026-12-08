@@ -166,8 +166,9 @@ export class UploadStore {
    * Prüft Inhalt, Größe und bei Office/Text die Endung und legt als pending
    * ab. name wird nie zum Pfad; andere Medien dürfen ohne Namen ankommen.
    */
-  async save(conversationId: string, bytes: Uint8Array, name: string | undefined): Promise<SaveResult> {
+  async save(conversationId: string, bytes: Uint8Array, name: string | undefined, id = crypto.randomUUID() as string): Promise<SaveResult> {
     if (!isUploadConversationId(conversationId)) throw new Error("Ungültige Gesprächs-ID");
+    if (!isUploadId(id)) throw new Error("Ungültige Anhang-ID");
     if (bytes.length === 0) return { ok: false, status: 400, error: UPLOAD_TEXT.empty };
     const check = checkMediaUpload(bytes, name);
     // Erkannt, aber abgelehnt heißt: zu groß; nicht erkannt: Typ nicht erlaubt (auch SVG, HTML)
@@ -178,7 +179,7 @@ export class UploadStore {
       const pending = (await this.list(conversationId)).filter(m => m.state === "pending").length;
       if (pending >= MAX_PENDING_PER_CONVERSATION) return { ok: false, status: 409, error: UPLOAD_TEXT.pendingLimit };
       const meta: UploadMeta = {
-        id: crypto.randomUUID(),
+        id,
         conversationId,
         name: name ?? defaultAttachmentName(check.kind, check.ext),
         size: bytes.length,
@@ -277,6 +278,16 @@ export class UploadStore {
         this.log(`Anhang nicht freigegeben (${errorName(e)})`);
       }
     }
+  }
+
+  /** Nur die vorab im Inbox-Journal zugeordneten IDs zurückrollen, auch nach claim. */
+  async removeIds(conversationId: string, ids: string[]): Promise<void> {
+    await this.serial(conversationId, async () => {
+      for (const id of ids) {
+        const folder = await this.itemDir(conversationId, id);
+        if (folder) await rm(folder, { recursive: true, force: true });
+      }
+    });
   }
 
   /**

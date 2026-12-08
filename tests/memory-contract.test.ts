@@ -203,6 +203,8 @@ for (const way of WAYS) {
       await expect(way.completeGoal("Fahrrad")).rejects.toThrow("Supabase: Ziele suchen gescheitert");
       await expect(way.cancelGoal("Fahrrad")).rejects.toThrow("Supabase: Ziele suchen gescheitert");
       expect(await way.delta(new Date(0))).toBe("");
+      // Prüfung vor einer Fäden-Erinnerung: „unbekannt“ darf nie als „keine erreichten Ziele“ gelten
+      await expect(freshMemory().completedGoalsSince(new Date(0), 5)).rejects.toThrow("Supabase: Erreichte Ziele lesen gescheitert");
     });
   });
 }
@@ -416,6 +418,22 @@ describe.each(["file", "supabase"] as const)("Suchvertrag #578: %s", backend => 
     expect(await memory.matchingGoals("auto", 0)).toEqual([]);
     expect(await memory.matchingFacts("Motorrad", 10)).toEqual([]);
     expect(await memory.matchingGoals("Motorrad", 10)).toEqual([]);
+  });
+
+  test("completedGoalsSince: nur ab dem Zeitpunkt erreichte Ziele, zuletzt erreichte zuerst, mit limit", async () => {
+    const { memory } = searchFixture(backend, [
+      { type: "completed_goal", content: "Keller aufräumen", completed_at: "2026-11-20T10:00:00.000Z" },
+      { type: "completed_goal", content: "nota.win live", completed_at: "2026-11-24T10:00:00.000Z" },
+      { type: "goal", content: "Regelzeit entscheiden" },
+      { type: "completed_goal", content: "Opus umstellen", completed_at: "2026-11-21T20:00:00.000Z" },
+      { type: "fact", content: "Fakt", completed_at: "2026-11-25T10:00:00.000Z" },
+    ]);
+    const since = new Date("2026-11-21T19:00:00.000Z");
+    const goals = await memory.completedGoalsSince(since, 10);
+    expect(contents(goals)).toEqual(["nota.win live", "Opus umstellen"]);
+    expect(goals.every(g => g.type === "goal" && g.completed === true && typeof g.completed_at === "string")).toBe(true);
+    expect(contents(await memory.completedGoalsSince(since, 1))).toEqual(["nota.win live"]);
+    expect(await memory.completedGoalsSince(new Date("2026-11-30T00:00:00.000Z"), 10)).toEqual([]);
   });
 
   for (const type of ["fact", "goal"] as const) {

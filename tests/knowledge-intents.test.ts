@@ -18,6 +18,8 @@ import {
   describeTags,
   setPendingReviewsFileForTests,
   setReviewNotifier,
+  listPendingReviews,
+  pendingReviewProposal,
   takePendingReview,
   type ReviewProposal,
 } from "../src/lib/session-distill";
@@ -130,10 +132,13 @@ describe("aus fremden Inhalten nur als Vorschlag", () => {
     const result = await gateTurnIntents(`Laut Seite ... ${TAG}`, WEBFETCH, { chatId: "111", topicId: 7, origin: "Telegram" }, { projectRoot: PROJECT, log: () => {} });
     expect(result.outcome).toBe("staged");
     expect(writes).toEqual([]);
-    expect(sent).toHaveLength(1);
-    expect(sent[0].text).toContain("• Wissen speichern: reference | Rahmengröße | Der Rahmen hat 56 cm | Rad");
+    expect(sent).toEqual([]);
+    const pending = await listPendingReviews();
+    expect(pending).toHaveLength(1);
+    expect(pending[0].delivery).toBe("daily");
+    expect(pendingReviewProposal(pending[0]).text).toContain("• Vorgeschlagen wird: Wissen speichern: „Rahmengröße“ für Rad: Der Rahmen hat 56 cm.");
 
-    const id = sent[0].reviewId;
+    const id = pending[0].id;
     const decision = await decideReview("ok", id);
     expect(decision).toMatchObject({ kind: "applied", text: "✅ Übernommen: 0 Fakt(en), 0 Ziel(e), 1 Wissenseintrag/-einträge." });
     expect(writes).toHaveLength(1);
@@ -143,7 +148,7 @@ describe("aus fremden Inhalten nur als Vorschlag", () => {
 
   test("Ablehnung: nichts gespeichert, Vorschlag weg", async () => {
     await gateTurnIntents(TAG, WEBFETCH, { chatId: "111", origin: "Telegram" }, { projectRoot: PROJECT, log: () => {} });
-    const id = sent[0].reviewId;
+    const id = (await listPendingReviews())[0].id;
     expect(await decideReview("no", id)).toMatchObject({ kind: "discarded" });
     expect(await takePendingReview(id)).toBeFalsy();
     expect(writes).toEqual([]);
@@ -169,8 +174,10 @@ describe("Sprach-Brücke: reine KNOWLEDGE-Antwort", () => {
     const outcome = await processVoiceIntents(`Laut Seite ... ${TAG}`, WEBFETCH, "111", quiet);
     expect(outcome).toBe("staged");
     expect(writes).toEqual([]);
-    expect(sent).toHaveLength(1);
-    expect(sent[0].text).toContain("• Wissen speichern: reference | Rahmengröße | Der Rahmen hat 56 cm | Rad");
+    expect(sent).toEqual([]);
+    const pending = await listPendingReviews();
+    expect(pending).toHaveLength(1);
+    expect(pendingReviewProposal(pending[0]).text).toContain("• Vorgeschlagen wird: Wissen speichern: „Rahmengröße“ für Rad: Der Rahmen hat 56 cm.");
   });
 
   test("ohne Tags: nichts", async () => {

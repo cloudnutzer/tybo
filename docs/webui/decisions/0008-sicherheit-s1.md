@@ -85,3 +85,45 @@ Herkunftsprüfung verfolgt nicht jedes Textstück: Nach einem neuen Gespräch
 oder Leerlauf können ältere Verlaufstexte, Suchtreffer anderer Gespräche
 und Destillate im Prompt stehen. Sie ist kein vollständiger Schutz vor
 Prompt-Injection.
+
+## Nachtrag 29.11.2026: weniger Merk-Vorschläge (Issue #877)
+
+Entschieden von: Maintainer.
+
+`memoryReview.trustedGithubOwners` in `config/settings.json` überschreibt
+`TYBO_TRUSTED_GITHUB_OWNERS`, auch als leere Liste. Ohne beide Angaben gilt
+kein Konto als eigen. Die Liste enthält Kontonamen, keine Muster.
+Bei `gh` ohne `-R` gilt der Arbeitsordner als Nachweis, wenn alle möglichen
+Git-Remotes zu demselben freigegebenen GitHub-Konto gehören. Unbekannte
+Optionen, Änderungen des Arbeitsordners in einer Befehlskette und andere
+GitHub-Hosts bleiben fremd. Die bekannten Repo-Unterbefehle umfassen auch
+Bearbeiten, Schließen, PR-Erstellung und Workflow-Läufe.
+
+Skriptinhalte werden weiterhin nicht analysiert. Die feste Liste eigener
+Projektbefehle ergänzt Typprüfung und Qualitätsprüfungen aus `package.json`.
+Sie gilt nur im Projektordner. `bun run job log` gibt möglicherweise fremde
+Ausgaben wieder und gilt deshalb als fremd; nur Start, Liste, Stop und
+Fortsetzen sind feste eigene Job-Befehle. Beliebige Skripte bleiben fremd.
+
+Nur Vorschläge aus dem Intent-Gate werden bis zur täglichen Sammelfrage
+zurückgehalten. Session-Rückblicke und Routine-Angebote behalten ihren
+Zustellweg. Enthält ein Vorschlag eine gültige Erinnerung, kommt er insgesamt
+sofort; der Zeitpunkt wird wie bisher beim Ablegen fixiert. Bereits gestellte
+Einzelfragen erscheinen nicht noch einmal in der Sammlung.
+
+Der Bot stellt die Sammelfrage zur Einstellung `memoryReview.dailyAt`
+(Standard 19:00 in `USER_TIMEZONE`, sonst UTC), nie die Sprach-Brücke.
+Tagesgrenze je Gespräch und Mitgliedschaft stehen unter Prozesssperre in
+`data/pending-reviews.json.batches.json`. Verpasste Fragen werden nachgeholt;
+ein Nachholen verbraucht die Frage des aktuellen Tages. Ohne Vorschläge gibt
+es keine Frage. Die Frist ist der früheste Ablauf ihrer Einträge.
+Entscheidungen entnehmen jeden Vorschlag einmal und verwenden dessen Gespräch.
+Teilfehler werden gemeldet. Nach einem unklaren Versand verhindert die bereits
+angelegte Rückfrage im Register eine zweite Frage; es gibt keinen blinden
+erneuten Versand.
+
+Herkunft und Empfehlung stammen nur aus Werkzeugdaten, nicht aus den
+Merk-Texten. Suchanfragen, URLs und Herkunftsgründe werden vor der Ausgabe
+maskiert und gekürzt. Ohne belegbare Herkunft einer konkreten Aussage lautet
+die Empfehlung „Prüfen“. Eine Zusicherung „aus deiner eigenen Aussage“ wird
+nicht abgeleitet. Das Gesprächskennzeichen bleibt bis `/new` oder Leerlauf.

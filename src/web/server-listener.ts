@@ -4,6 +4,8 @@ import type { WebConfig } from "./config";
 
 import { finalize, SECURITY_HEADERS, text, UPGRADED } from "./server-http";
 import { route, type ServerRequestContext } from "./server-request";
+import { discardBody, json } from "./route-http";
+import { INBOX_PATH } from "./inbox";
 
 export function startServerListener({ config, context, callManager, log }: {
   config: Pick<WebConfig, "host" | "port">;
@@ -31,6 +33,10 @@ export function startServerListener({ config, context, callManager, log }: {
       } catch (e) {
         // Nur der Fehlername: Meldungen können Inhalte aus Anfragen oder Dateien tragen (Issue #50, Prompts)
         log(`Fehler bei ${req.method} ${path} (${e instanceof Error ? e.name : typeof e})`);
+        if (path === INBOX_PATH) {
+          await discardBody(req);
+          return finalize(json({ error: "Inbox ist gerade nicht verfügbar. Bitte später erneut versuchen." }, 500), path);
+        }
         return finalize(text("Interner Fehler", 500), path);
       }
     },

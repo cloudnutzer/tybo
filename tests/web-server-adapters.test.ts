@@ -165,7 +165,7 @@ test("Meldung nach einem Turn bleibt trotz Push-Fehler abgelegt", async () => {
     config: { host: "127.0.0.1" }, deps: {}, store, hub, telegramHub: hub, hubs: [hub], hubFor: () => hub,
     presence: { isVisible: () => false }, onReply() {},
     push: { notifier: { reply: async () => {}, choice: async () => {}, async notice() { throw new TypeError("PRIVATE-FEHLERMELDUNG"); } } },
-    subscriptions: { flushNotices: () => undefined, stop() {} }, accessState: { cliToken: null }, callManager: null,
+    subscriptions: { flushNotices: () => undefined, stop() {} }, accessState: { cliToken: null, sessions: { flush: async () => {} } }, callManager: null,
     server: { port: 3199, stop: async () => {} }, log: line => logs.push(line),
   });
   cleanups.push(() => lifecycle.stop());

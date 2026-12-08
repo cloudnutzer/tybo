@@ -1,6 +1,6 @@
 /**
  * Abschluss eines Motor-Prozesses (Issue #325, Entscheidung A), gemeinsam
- * für Claude, Codex und OpenCode: ein Zustandsautomat mit genau einem
+ * für die CLI-Motoren einschließlich agy: ein Zustandsautomat mit genau einem
  * Abschluss.
  *
  * Zustände: running (läuft), stopping (beendet, mit Ursache) und settled
@@ -18,8 +18,10 @@
  * stdout gilt dann als fertig.
  */
 
+import { createByteTail } from "./lines";
+
 /** Warum ein Lauf beendet wurde; die erste Ursache gilt */
-export type StopCause = "total" | "idle" | "abort" | "input" | "read";
+export type StopCause = "total" | "idle" | "abort" | "input" | "read" | "complete";
 
 export type RunPhase = "running" | "stopping" | "settled";
 
@@ -47,8 +49,14 @@ export interface SuperviseOptions {
    * Lesefehler. Ohne Angabe wird stdout als Text gesammelt.
    */
   onChunk?: (chunk: Uint8Array) => void;
+  /** Optionaler Wächter auf stderr; ein Wurf beendet den Prozess wie ein stdout-Lesefehler. */
+  onStderrChunk?: (chunk: Uint8Array) => void;
   /** stdout ist regulär zu Ende (nicht abgeschnitten); wirft er, Lesefehler */
   onEnd?: () => void;
+  /** Optional begrenzter Diagnosepuffer; weitere stderr-Bytes werden weiter gelesen und verworfen. */
+  maxStderrBytes?: number;
+  /** Statt des Anfangs nur die letzten Bytes sammeln (agy meldet AGY_ERROR am Ende). */
+  stderrTailBytes?: number;
 }
 
 export interface RunEnd {
@@ -87,6 +95,8 @@ export function superviseRun(proc: RunProcess, opts: SuperviseOptions): RunContr
   let pending = 3; // stdout, stderr, Prozessende
   let stdoutText = "";
   let stderrText = "";
+  const stderrTail = opts.stderrTailBytes === undefined ? undefined : createByteTail(opts.stderrTailBytes);
+  let stderrFailed = false;
 
   const settled = () => phase === "settled";
   const out = proc.stdout.getReader();
@@ -103,7 +113,8 @@ export function superviseRun(proc: RunProcess, opts: SuperviseOptions): RunContr
       // Beendet auch ein laufendes read(): die Leser-Schleifen enden dann von selbst
       for (const reader of [out, err]) reader.cancel().catch(() => {});
     }
-    resolveDone({ stdout: stdoutText, stderr: stderrText, exitCode, ...(readError ? { readError: readError.error } : {}), cutOff });
+    resolveDone({ stdout: stdoutText, stderr: stderrTail && !stderrFailed ? stderrTail.text() : stderrText,
+      exitCode, ...(readError ? { readError: readError.error } : {}), cutOff });
   };
 
   const arrived = () => {
@@ -150,11 +161,24 @@ export function superviseRun(proc: RunProcess, opts: SuperviseOptions): RunContr
 
   void (async () => {
     const decoder = new TextDecoder();
+    let remaining = opts.maxStderrBytes ?? Infinity;
     try {
-      if (!(await drain(err, (chunk) => (stderrText += decoder.decode(chunk, { stream: true }))))) return;
+      if (!(await drain(err, (chunk) => {
+        opts.onStderrChunk?.(chunk);
+        if (stderrTail) { stderrTail.push(chunk); return; }
+        const take = chunk.subarray(0, Math.max(0, remaining));
+        remaining -= take.byteLength;
+        stderrText += decoder.decode(take, { stream: true });
+      }))) return;
       stderrText += decoder.decode();
-    } catch {
+    } catch (error) {
+      stderrFailed = true;
       stderrText = "";
+      if (opts.onStderrChunk && !settled()) {
+        readError = { error };
+        err.cancel().catch(() => {});
+        stop("read");
+      }
     }
     arrived();
   })();

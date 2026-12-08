@@ -112,7 +112,7 @@ test("Stopp sperrt sofort neue Aufrufe, widerruft den spät gesetzten Schlüssel
   const tokenRemoved = new Promise<void>(resolve => { releaseToken = resolve; });
   let releaseHub!: () => void;
   const hubStopped = new Promise<void>(resolve => { releaseHub = resolve; });
-  const accessState: { cliToken: CliToken | null } = { cliToken: null };
+  const accessState: { cliToken: CliToken | null; sessions: { flush: () => Promise<void> } } = { cliToken: null, sessions: { flush: async () => {} } };
   const lifecycle = createServerLifecycle({
     config: { host: "127.0.0.1" }, deps: { uploads: { stop() { events.push("uploads"); } } },
     store, hub, telegramHub: hub, hubFor: () => hub,
@@ -120,6 +120,7 @@ test("Stopp sperrt sofort neue Aufrufe, widerruft den spät gesetzten Schlüssel
     presence: { isVisible: () => false }, push: { notifier: null }, onReply() {},
     subscriptions: { flushNotices: () => undefined, stop() { events.push("subscriptions"); } },
     accessState, callManager: { stopAll() { events.push("calls"); } },
+    askRoute: { close() { events.push("ask"); } },
     server: { port: 3199, async stop(force) { expect(force).toBe(true); events.push("server"); } }, log() {},
   });
   accessState.cliToken = {
@@ -128,15 +129,15 @@ test("Stopp sperrt sofort neue Aufrufe, widerruft den spät gesetzten Schlüssel
   };
   const stopping = lifecycle.stop({ graceMs: 25 });
   try {
-    expect(events).toEqual(["token"]);
+    expect(events).toEqual(["ask", "token"]);
     expect(await lifecycle.postToConversation(conversation.id, { text: "zu spät" })).toBe(false);
     expect(await lifecycle.postLive("dm", { text: "zu spät" })).toBe(false);
     releaseToken();
     await Bun.sleep(0);
-    expect(events).toEqual(["token", "subscriptions", "uploads", "calls", "hubs"]);
+    expect(events).toEqual(["ask", "token", "subscriptions", "uploads", "calls", "hubs"]);
     releaseHub();
     await stopping;
-    expect(events).toEqual(["token", "subscriptions", "uploads", "calls", "hubs", "server"]);
+    expect(events).toEqual(["ask", "token", "subscriptions", "uploads", "calls", "hubs", "server"]);
   } finally {
     releaseToken();
     releaseHub();
@@ -152,7 +153,7 @@ test("ein nicht auflösender Bun-Stopp endet begrenzt und gibt keine neuen Nachr
   const lifecycle = createServerLifecycle({
     config: { host: "::1" }, deps: {}, store, hub, telegramHub: hub, hubs: [hub], hubFor: () => hub,
     presence: { isVisible: () => false }, push: { notifier: null }, onReply() {},
-    subscriptions: { flushNotices: () => undefined, stop() {} }, accessState: { cliToken: null }, callManager: null,
+    subscriptions: { flushNotices: () => undefined, stop() {} }, accessState: { cliToken: null, sessions: { flush: async () => {} } }, callManager: null,
     server: { port: 3199, stop: () => new Promise<void>(() => {}) }, log() {},
   });
   expect(lifecycle.url).toBe("http://[::1]:3199");

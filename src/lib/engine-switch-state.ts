@@ -17,7 +17,7 @@ import { z } from "zod";
 import { atomicWriteFile } from "./atomic-file";
 import type { FailureCounter, StageId, SwitchBlock, SwitchHint, SwitchNotices, SwitchState } from "./engine-switch";
 import { ENGINE_IDS, type EngineId } from "./engines/types";
-import { isUsageWindowId, type UsageWindowId } from "./engines/usage";
+import { agyGroupAvailabilitySchema, agyUsageBindingSchema, isUsageWindowId, usageModelsSchema, type UsageWindowId } from "./engines/usage";
 import { acquireFileLock, releaseFileLock, tryAcquireFileLock } from "./file-lock";
 
 const LOCK_WAIT_MS = 2_000;
@@ -37,6 +37,8 @@ const blockSchema = z.object({
   window: z.custom<UsageWindowId>(isUsageWindowId).optional(),
   family: z.enum(["fable", "opus", "sonnet", "haiku"]).optional(),
   model: nonempty.optional(),
+  agy: agyUsageBindingSchema.optional(),
+  models: usageModelsSchema.optional(),
 }).refine(block => [block.window, block.family, block.model].filter(value => value !== undefined).length <= 1);
 const counterSchema = z.object({
   engine,
@@ -197,14 +199,16 @@ function parseState(value: unknown): SwitchState {
     counters: parseEntries(raw.counters, counterSchema) as FailureCounter[],
   };
   // Ungültige optionale Felder vollständig entfernen, nicht als undefined behalten.
-  const { released: _released, auto: _auto, notices: _notices, ...rest } = state;
+  const { agyGroups, agyReleased, released: _released, auto: _auto, notices: _notices, ...rest } = state;
   const released = releasedSchema.safeParse(raw.released);
+  const parsedAgyReleased = z.record(z.string().regex(/^[a-f0-9]{64}$/), timestamp).safeParse(agyReleased);
+  const parsedAgyGroups = z.array(agyGroupAvailabilitySchema).safeParse(agyGroups);
   const auto = autoSchema.safeParse(raw.auto);
   if ((raw.released !== undefined && !released.success) || (raw.auto !== undefined && !auto.success)) {
     warn("Ungültige optionale Zustandsfelder werden ausgelassen.");
   }
   const notices = parseNotices(raw.notices);
-  return { ...rest, ...(released.success ? { released: released.data } : {}), ...(auto.success ? { auto: auto.data } : {}),
+  return { ...rest, ...(parsedAgyGroups.success ? { agyGroups: parsedAgyGroups.data } : {}), ...(parsedAgyReleased.success ? { agyReleased: parsedAgyReleased.data } : {}), ...(released.success ? { released: released.data } : {}), ...(auto.success ? { auto: auto.data } : {}),
     ...(notices ? { notices } : {}) };
 }
 

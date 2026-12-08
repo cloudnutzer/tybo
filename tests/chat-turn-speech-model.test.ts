@@ -72,7 +72,7 @@ async function putSettings(content: Settings): Promise<void> {
 }
 
 function setup() {
-  const engines: Record<EngineId, Engine> = { claude: fakeEngine("claude"), codex: fakeEngine("codex"), opencode: fakeEngine("opencode") };
+  const engines: Record<EngineId, Engine> = { claude: fakeEngine("claude"), codex: fakeEngine("codex"), opencode: fakeEngine("opencode"), api: fakeEngine("api"), agy: fakeEngine("agy") };
   const notices: string[] = [];
   const infos: TurnInfo[] = [];
   const metas: TurnSessionMeta[] = [];

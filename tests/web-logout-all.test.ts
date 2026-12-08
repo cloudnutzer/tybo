@@ -107,7 +107,7 @@ describe("POST /api/logout-all", () => {
     expect(c.server.isConversationVisible(c.other)).toBe(true);
     expect(c.server.eventStreamCount()).toBe(6);
     const res = await c.api(own, "/api/logout-all", "POST");
-    expect(await res.json()).toEqual({ ok: true, revoked: 2, loggedOut: false });
+    expect(await res.json()).toEqual({ ok: true, revoked: 2, loggedOut: false, revokedDevices: 0 });
     expect(res.headers.get("set-cookie")).toBeNull();
     await Promise.all(streams.slice(2).map(s => s.done));
     expect(streams.map(s => s.isClosed())).toEqual([false, false, true, true, true, true]);
@@ -136,7 +136,7 @@ describe("POST /api/logout-all", () => {
     const cookie = await c.login();
     const events = await stream(c.server.url + "/api/telegram/events", { cookie });
     const res = await c.api(cookie, "/api/logout-all", "POST", { keepCurrent: false });
-    expect(await res.json()).toEqual({ ok: true, revoked: 1, loggedOut: true });
+    expect(await res.json()).toEqual({ ok: true, revoked: 1, loggedOut: true, revokedDevices: 0 });
     expect(res.headers.get("set-cookie")).toContain("Max-Age=0");
     await events.done;
     expect(events.isClosed()).toBe(true);
@@ -151,7 +151,7 @@ describe("POST /api/logout-all", () => {
     const browser = await stream(c.server.url + "/api/telegram/events", { cookie });
     // Auch mit mitgegebenem Cookie darf der Terminal-Schlüssel keinen Browser ausnehmen.
     const res = await c.api(cookie, "/api/logout-all", "POST", { keepCurrent: true }, { authorization });
-    expect(await res.json()).toEqual({ ok: true, revoked: 1, loggedOut: false });
+    expect(await res.json()).toEqual({ ok: true, revoked: 1, loggedOut: false, revokedDevices: 0 });
     await browser.done;
     expect(browser.isClosed()).toBe(true);
     expect(terminal.isClosed()).toBe(false);
@@ -166,7 +166,7 @@ describe("POST /api/logout-all", () => {
     const demo = await stream(c.server.url + "/api/telegram/events", {});
     expect((await c.api(cookie, "/api/logout-all", "POST", { keepCurrent: false })).status).toBe(200);
     const res = await c.api("", "/api/logout-all", "POST", { keepCurrent: false });
-    expect(await res.json()).toEqual({ ok: true, revoked: 0, loggedOut: false });
+    expect(await res.json()).toEqual({ ok: true, revoked: 0, loggedOut: false, revokedDevices: 0 });
     expect(demo.isClosed()).toBe(false);
     expect((await c.api("", "/api/me")).status).toBe(200);
     expect(c.server.eventStreamCount()).toBe(1);

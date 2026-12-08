@@ -48,7 +48,7 @@ export interface BotTurnsDeps<Ctx> {
 export interface BotTurns<Ctx> {
   ask(prompt: string, chatId: string, agent?: string, topicId?: number, extras?: TurnExtras): Promise<string>;
   askWithProgress(ctx: Ctx, prompt: string, chatId: string, agent: string, topicId?: number, extras?: TurnExtras): Promise<string>;
-  /** Session-ID an den Turn und den globalen Stand melden */
+  /** Session-ID samt Laufbindung unverändert an den Turn; global nur für die Statusanzeige. */
   trackSession(listener?: SessionIdListener): (id: string, meta: TurnSessionMeta) => Promise<void>;
 }
 

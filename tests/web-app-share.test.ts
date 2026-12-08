@@ -6,6 +6,7 @@ import { clickDeviceLogout } from "./settings-device-fixture";
 import { describe, expect, test } from "bun:test";
 import { draftKeys, fakeCaches, fakeLocks, handoffId, html, loginSource, MINUTE, ORIGIN, png, putHandoff, settle, setup, SHARE_CACHE, shareKeys, source, WEB2 } from "./app-mobile-fixture";
 import { DOCUMENTS } from "./document-fixture";
+import { fakeClock } from "./call-fixture";
 
 /** Uhr für die Dauer von fn vorstellen (Verfall geteilter Inhalte) */
 async function later<T>(ms: number, fn: () => Promise<T> | T): Promise<T> {
@@ -199,11 +200,14 @@ describe("Worker schreibt noch", () => {
     const id = handoffId();
     const cache = await caches.open(SHARE_CACHE);
     await cache.put(`${ORIGIN}/teilen/${id}/0`, new Response(png("a.png"), { headers: { "Content-Type": "image/png" } }));
-    const app = setup({ caches, timers: true });
+    const clock = fakeClock(Date.now());
+    const app = setup({ caches, clock });
     await settle();
+    expect(app.chipNames()).toEqual([]);
+    expect(clock.pending()).toBeGreaterThan(0);
     const meta = { v: 1, id, at: Date.now(), title: "", text: "fertig", url: "", rejected: [], files: [{ n: 0, name: "a.png", type: "image/png", size: 40, kind: "image" }] };
     await cache.put(`${ORIGIN}/teilen/${id}`, new Response(JSON.stringify(meta), { headers: { "Content-Type": "application/json" } }));
-    await Bun.sleep(700);
+    await clock.advance(700);
     await settle();
     expect(app.input.value).toBe("fertig");
     expect(app.chipNames()).toEqual(["a.png"]);
@@ -909,11 +913,15 @@ describe("Entwürfe über den Seitenwechsel beim Teilen", () => {
     app.setVisibility("hidden");
     await settle();
     expect((await draftKeys(caches)).length).toBe(1);
-    const second = setup({ caches, locks: null, timers: true });
+    const clock = fakeClock(Date.now());
+    const second = setup({ caches, locks: null, clock });
     await settle();
-    await Bun.sleep(50);
+    await clock.advance(50);
+    expect(second.chipNames()).toEqual([]);
+    expect(clock.pending()).toBeGreaterThan(0);
     release();
-    await Bun.sleep(700);
+    await settle();
+    await clock.advance(700);
     await settle();
     expect(second.input.value).toBe("Mein Entwurf");
     expect(second.chipNames()).toEqual(["eigen.png", "zwei.png"]);
@@ -967,6 +975,10 @@ describe("Entwürfe und Anmeldung", () => {
       expect(keep(file, "#/teilen/fehler")).toBe("#/teilen/fehler");
       expect(keep(file, "#/teilen/x")).toBe("");
       expect(keep(file, "#/teilenx")).toBe("");
+      // Ein Aufnahmeauftrag übersteht die Anmeldung nie (Issue #886).
+      expect(keep(file, "#/aufnahme")).toBe("");
+      expect(keep(file, "#/gespraech/topic%2D9/aufnahme")).toBe("#/gespraech/topic%2D9");
+      expect(keep(file, "#/gespraech/topic-9")).toBe("#/gespraech/topic-9");
     }
   });
 

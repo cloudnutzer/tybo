@@ -275,6 +275,30 @@ describe("Rückfrage des Registers: wann erinnert wird", () => {
     expect(sends).toEqual([]);
   });
 
+  test("Altlast: neuere Rückfrage im selben Gespräch schon entschieden, keine Erinnerung an die ältere (Issue #923)", async () => {
+    const old = await asked();
+    const otherTopic = await asked({ type: "telegram", chatId: GROUP, topicId: 444 });
+    later(MIN);
+    // Wie vor dem Fix: die neue Frage lässt die alte offen (keine Ablösung beim Anbieten)
+    const telegram = createTelegramChoices({ api: fakeApi, owner: OWNER, telegram: () => telegramOn, send, log: () => {} });
+    const legacyOffer = createAskOffer({ sendChoice: c => telegram.sendChoice(c), tasks: () => tasks.open(), listChoices: async () => [], log: () => {} });
+    const newer = await legacyOffer({
+      conversation: topicConv, question: "Messlauf starten?", options: ["Ja", "Nein"], originalPrompt: "Messlauf",
+      agent: "research", engine: "claude", model: "", sessionId: "sess-neu",
+    });
+    if (newer.status !== "offered") throw new Error(newer.status);
+    expect((await getChoice(old.choice.id))!.state).toBe("open");
+    later(TASK_REMINDER_AFTER_MS);
+    // Noch offen: an beide wird erinnert
+    expect(await reminders().remindAsks()).toBe(3);
+    // Neuere entschieden: an die ältere desselben Gesprächs nicht mehr, ein anderes Topic bleibt
+    for (const r of [old, otherTopic]) row(r.taskId).metadata = { ...row(r.taskId).metadata, ask_reminded: undefined };
+    expect((await port.port.decide("topic-443", newer.choice.id, "o0", "web")).status).toBe("decided");
+    sends = [];
+    expect(await reminders().remindAsks()).toBe(1);
+    expect(sends.map(x => x.choiceId)).toEqual([otherTopic.choice.id]);
+  });
+
   test("Ruhezeit: nachts nichts, danach in der ersten Runde", async () => {
     await asked();
     later(TASK_REMINDER_AFTER_MS);

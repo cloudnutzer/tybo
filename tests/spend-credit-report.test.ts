@@ -18,7 +18,7 @@ import { storeEngineRun } from "../src/lib/spend/engine-runs";
 import { creditReport, planReport, subscriptionMetering } from "../src/lib/spend/credit";
 import { addCycleSpend, resetSubscriptionStateForTests, setObservedCeiling } from "../src/lib/spend/subscription";
 
-const KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_AUTH", "BUDGET_DB_PATH", "CREDIT_CEILING_USD", "CREDIT_GUARD", "CREDIT_PLAN", "CREDIT_RESET_DAY", "CREDIT_WARN_PCT", "GO_PROJECT_ROOT"] as const;
+const KEYS = ["ANTHROPIC_API_KEY", "CLAUDE_AUTH", "AGY_AUTH", "BUDGET_DB_PATH", "CREDIT_CEILING_USD", "CREDIT_GUARD", "CREDIT_PLAN", "CREDIT_RESET_DAY", "CREDIT_WARN_PCT", "GO_PROJECT_ROOT"] as const;
 let saved: Record<string, string | undefined> = {};
 let dir = "";
 
@@ -44,6 +44,22 @@ afterEach(() => {
 
 const ENGINES_EMPTY = "⚙️ **Motoren seit 15.05.2026**\nNoch keine Läufe in diesem Zyklus.";
 const HELP_URL = "https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan";
+
+test("agy-Bericht trennt Abo, Schätzung und unbekannte Altbestände auch nach Moduswechsel", () => {
+  storeEngineRun({ engine: "agy", origin: "chat" });
+  storeEngineRun({ engine: "agy", origin: "chat", accounting: { auth: "account", billing: "subscription" }, costUsd: 99 });
+  storeEngineRun({ engine: "agy", origin: "chat", accounting: { auth: "apiKey", billing: "usage" }, costUsd: 0.056493 });
+  const report = creditReport();
+  expect(report).toContain("Kosten nicht gemeldet (Abrechnungsart unbekannt)");
+  expect(report).toContain("Abo, keine Tokenrechnung (account, Abo)");
+  expect(report).toContain("0,06 $ (apiKey, Listenpreis-Schätzung)");
+  expect(report).not.toContain("99,00");
+  process.env.AGY_AUTH = "account";
+  expect(creditReport().split("⚙️")[1]).toBe(report.split("⚙️")[1]);
+  expect(creditReport()).not.toContain("Schlüsselbudget (agy)");
+  process.env.AGY_AUTH = "apiKey";
+  expect(creditReport()).toBe(report);
+});
 
 test.each([{}, { CLAUDE_AUTH: "apiKey" }, { CREDIT_GUARD: "off" }, { CREDIT_RESET_DAY: "abc" }])(
   "Berichte verlinken die Abrechnungsquelle auch bei deaktiviertem Zähler: %j",
@@ -95,7 +111,7 @@ describe("/credit: Abschnitt Claude-Abo", () => {
     process.env.ANTHROPIC_API_KEY = "sk-test-nur-attrappe";
     storeEngineRun({ engine: "claude", origin: "chat", costUsd: 0.5 });
     expect(creditReport()).toContain("Eigener API-Schlüssel (ANTHROPIC_API_KEY): diese Läufe zählen nicht in den Abo-Zähler.");
-    expect(creditReport()).toEndWith("⚙️ **Motoren seit 15.05.2026**\n- Claude Code: 1 Lauf, Tokens nicht gemeldet, 0,50 $");
+    expect(creditReport()).toEndWith("⚙️ **Motoren seit 15.05.2026**\n- Claude Code: 1 Lauf, Tokens nicht gemeldet, 0,50 $ (Abrechnungsart unbekannt)");
   });
 
   // Issue #349: die Messung folgt CLAUDE_AUTH, nicht der Anwesenheit des Schlüssels
@@ -128,7 +144,7 @@ describe("/credit: Abschnitt Claude-Abo", () => {
     storeEngineRun({ engine: "codex", origin: "chat", usage: { inputTokens: 1200, outputTokens: 34 } });
     expect(creditReport()).toContain("Messung ist aus (CREDIT_GUARD): kein Abo-Zähler, keine Warnung.");
     expect(creditReport()).toContain("https://claude.ai/settings/usage");
-    expect(creditReport()).toEndWith("⚙️ **Motoren seit 15.05.2026**\n- Codex: 1 Lauf, 1.234 Tokens (1.200 ein, 34 aus), Kosten nicht gemeldet");
+    expect(creditReport()).toEndWith("⚙️ **Motoren seit 15.05.2026**\n- Codex: 1 Lauf, 1.234 Tokens (1.200 ein, 34 aus), Kosten nicht gemeldet (Abrechnungsart unbekannt)");
   });
 
   test("Speicherfehler: kein Wurf, ehrlicher Hinweis", async () => {
@@ -156,16 +172,16 @@ describe("/credit: Abschnitt Motoren", () => {
     storeEngineRun({ engine: "claude", origin: "voice" });
     expect(creditReport().split("\n").slice(-4)).toEqual([
       "⚙️ **Motoren seit 15.05.2026**",
-      "- Claude Code: 4 Läufe, Tokens nicht gemeldet, 0,30 $ (2 Läufe ohne Kostenmeldung)",
-      "- Codex: 2 Läufe, 19 Tokens (15 ein, 4 aus), Kosten nicht gemeldet",
-      "- OpenCode: 1 Lauf, 17 Tokens (14 ein, 3 aus), 0,00 $",
+      "- Claude Code: 4 Läufe, Tokens nicht gemeldet, 0,30 $ (2 Läufe ohne Kostenmeldung) (Abrechnungsart unbekannt)",
+      "- Codex: 2 Läufe, 19 Tokens (15 ein, 4 aus), Kosten nicht gemeldet (Abrechnungsart unbekannt)",
+      "- OpenCode: 1 Lauf, 17 Tokens (14 ein, 3 aus), 0,00 $ (Abrechnungsart unbekannt)",
     ]);
   });
 
   test("ein einzelner Lauf ohne Kostenmeldung erscheint nie als 0 $", () => {
     storeEngineRun({ engine: "claude", origin: "fallback" });
     const engines = creditReport().split("⚙️")[1];
-    expect(engines).toContain("- Claude Code: 1 Lauf, Tokens nicht gemeldet, Kosten nicht gemeldet");
+    expect(engines).toContain("- Claude Code: 1 Lauf, Tokens nicht gemeldet, Kosten nicht gemeldet (Abrechnungsart unbekannt)");
     expect(engines).not.toContain("$");
   });
 
@@ -174,7 +190,7 @@ describe("/credit: Abschnitt Motoren", () => {
     storeEngineRun({ engine: "openrouter", origin: "agent-sdk", costUsd: 0.2 }, Date.parse("2026-05-15T00:00:00Z"));
     expect(creditReport().split("\n").slice(-2)).toEqual([
       "⚙️ **Motoren seit 15.05.2026**",
-      "- OpenRouter (Agent SDK): 1 Lauf, Tokens nicht gemeldet, 0,20 $",
+      "- OpenRouter (Agent SDK): 1 Lauf, Tokens nicht gemeldet, 0,20 $ (Abrechnungsart unbekannt)",
     ]);
   });
 });

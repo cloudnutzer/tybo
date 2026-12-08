@@ -9,6 +9,18 @@
  * "sending"); jede Änderung läuft unter der Sperre der Ablage (updateThreads).
  *
  * Je fälligem offenem Faden (nextReminderAt <= jetzt):
+ * 0. Prüfung vor der Erinnerung (recheck.ts, Nachtrag zu Entscheidung 0025),
+ *    nur mit deps.recheck und nur, wenn wirklich eine Erinnerung anstünde:
+ *    keine Stufe begonnen (kein Auftrag), noch keine zwei Erinnerungen, nicht
+ *    ohne Telegram verschoben. Das Nebenmodell bekommt, was seit dem Anlegen
+ *    in allen Gesprächen, im Gedächtnis und in Hintergrund-Jobs passiert ist.
+ *    Sagt es „erledigt“, wird der Faden unter Sperre still geschlossen
+ *    ("anderswo erledigt"), aber nur, wenn er noch offen ist, kein Auftrag
+ *    besteht und Stufe und Termin unverändert sind; sonst nichts überschreiben.
+ *    Jedes andere Ergebnis, auch ein Fehler: weiter mit Schritt 1. Die Prüfung
+ *    läuft vor dem Anlegen des Auftrags, berührt also weder einen Auftrag noch die
+ *    Wiederaufnahme. Höchstens REMIND_RECHECK_MAX Prüfungen je Durchgang, der
+ *    Rest wartet auf den nächsten.
  * 1. Unter Sperre: noch offen und fällig, kein Auftrag in "sending". Hat er
  *    schon zwei Erinnerungen, wird er still geschlossen ("keine Antwort").
  *    Telegram-Gespräch ohne Telegram: nur verschoben, einmal ins Log. Sonst
@@ -82,6 +94,11 @@ export const REMIND_FIRST_DELAY_MS = 30_000;
 export const REMIND_BATCH_MAX = 5;
 export const REMIND_MAX_ATTEMPTS = 3;
 export const REMIND_MAX_STEPS = 2;
+/** Höchstens so viele Prüfungen vor einer Erinnerung je Durchgang (je eine Nebenmodell-Anfrage) */
+export const REMIND_RECHECK_MAX = 10;
+
+/** Ergebnis der Prüfung vor einer Erinnerung; nur "done" schließt */
+export type RecheckVerdict = "open" | "done";
 
 export interface RemindDeps {
   now(): number;
@@ -96,6 +113,12 @@ export interface RemindDeps {
   createChoice?(input: CreateChoiceInput, options?: CreateChoiceOptions): Promise<Choice>;
   expireChoice?(id: string): Promise<unknown>;
   listChoices?(): Promise<Choice[]>;
+  /**
+   * Prüfung vor einer Erinnerung (Schritt 0, recheck.ts): "done" schließt still
+   * mit „anderswo erledigt“; alles andere und jeder Fehler erinnert. Fehlt:
+   * keine Prüfung (so in Tests, die sie nicht brauchen).
+   */
+  recheck?(thread: Thread): Promise<RecheckVerdict>;
   log?(line: string): void;
 }
 
@@ -137,7 +160,7 @@ export function createThreadReminders(deps: RemindDeps) {
   };
 
   /** Ein fälliger Faden; gibt zurück, ob gesendet wurde und was mit ihm geschah */
-  async function processThread(id: string, sendingAllowed: boolean): Promise<"sent" | "closed" | "deferred" | "quiet" | "none"> {
+  async function processThread(id: string, sendingAllowed: boolean, budget: { rechecks: number }): Promise<"sent" | "closed" | "deferred" | "quiet" | "none"> {
     const env = deps.env();
     const now = deps.now();
 
@@ -172,6 +195,35 @@ export function createThreadReminders(deps: RemindDeps) {
       });
       if (closed) log(`[faeden] Faden ${id} geschlossen (Gespräch weg)`);
       return closed ? "closed" : "none";
+    }
+
+    // 0. Noch offen, oder anderswo erledigt? Nur wenn wirklich eine Erinnerung anstünde
+    if (deps.recheck && !before.reminder && before.reminders < REMIND_MAX_STEPS && (isWebConversation(before.conversation) || deps.telegram())) {
+      if (budget.rechecks >= REMIND_RECHECK_MAX) return "none";
+      budget.rechecks++;
+      let verdict: RecheckVerdict = "open";
+      try {
+        verdict = (await deps.recheck({ ...before })) === "done" ? "done" : "open";
+      } catch {
+        log(`[faeden] Faden ${id}: Prüfung vor der Erinnerung gescheitert, wird erinnert`);
+      }
+      if (verdict === "done") {
+        const closed = await updateThreads<boolean>(threads => {
+          const t = threads[id];
+          // Während der Prüfung geändert (Klick, Auflösen, anderer Durchgang): nichts überschreiben
+          if (!t || t.state !== "open" || t.reminder || t.reminders !== before.reminders || t.nextReminderAt !== before.nextReminderAt) {
+            return { result: false, changed: false };
+          }
+          closeThreadIn(t, CLOSED_REASON.doneElsewhere, deps.now());
+          return { result: true, changed: true };
+        });
+        if (closed) {
+          log(`[faeden] Faden ${id} still geschlossen (anderswo erledigt)`);
+          return "closed";
+        }
+        log(`[faeden] Faden ${id}: während der Prüfung geändert, nichts überschrieben`);
+        return "none";
+      }
     }
 
     // 1. Auftrag anlegen
@@ -337,6 +389,7 @@ export function createThreadReminders(deps: RemindDeps) {
       return result;
     }
     const now = deps.now();
+    const budget = { rechecks: 0 };
     const due = threads
       .filter(t => t.state === "open" && (t.reminder?.state === "sending" || (t.nextReminderAt !== undefined && t.nextReminderAt <= now)))
       .sort((a, b) => (a.reminder?.state === "sending" ? 0 : 1) - (b.reminder?.state === "sending" ? 0 : 1) || (a.nextReminderAt ?? 0) - (b.nextReminderAt ?? 0));
@@ -350,7 +403,7 @@ export function createThreadReminders(deps: RemindDeps) {
       if (!sendingAllowed && t.reminder?.state !== "sending") continue;
       busy.add(t.id);
       try {
-        const r = await processThread(t.id, sendingAllowed);
+        const r = await processThread(t.id, sendingAllowed, budget);
         if (r === "sent") result.sent++;
         else if (r === "closed") result.closed++;
         else if (r === "deferred") result.deferred++;

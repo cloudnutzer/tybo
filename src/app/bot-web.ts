@@ -22,7 +22,8 @@ import { listOpenCodeModels } from "../lib/engines/opencode";
 import { getGoal, isGoalLoopRunning, onAgentTurnForGoal, onGoalChange } from "../lib/goal-engine";
 import { runGoalAction } from "../lib/goal-actions";
 import { processTurnIntents } from "../lib/intent-gate";
-import { sendAndRecord } from "../lib/outbox";
+import { outboxDelivered, sendAndRecord, type OutboxSender } from "../lib/outbox";
+import { LOGIN_GLOBAL_LOCK_TEXT } from "../web/auth";
 import { resetSession } from "../lib/session-manager";
 import { isVoiceEnabled, textToSpeech } from "../lib/speech";
 import { getStore, storeOr } from "../lib/store";
@@ -45,13 +46,14 @@ import { createConversationDeleteGuard } from "../web/bot-conversation-delete";
 import { createBotGoals } from "../web/bot-goals";
 import { createBotKeys } from "../web/bot-keys";
 import { prepareBotPush } from "../web/bot-push";
+import { createApnsSender, prepareApns } from "../web/apns";
 import { createBotReminders } from "../web/bot-reminders";
 import { createBotJobs } from "../web/bot-jobs";
 import { createBotPipelines } from "../web/bot-pipelines";
 import { createJobDeps } from "../lib/jobs/default-deps";
 import { createBotRoutines } from "../web/bot-routines";
 import { createBotSessionReset } from "../web/bot-session-reset";
-import { botInstructions, botSettings, botVoice } from "../web/bot-settings";
+import { botInstructions, botSettings, botVoice, agyWebModels } from "../web/bot-settings";
 import { createBotSpeech } from "../web/bot-speech";
 import { createVoiceAgentAdmin } from "../web/bot-voice-agent-admin";
 import { createVoiceAgentSessions } from "../web/bot-voice-agent-session";
@@ -70,10 +72,14 @@ import { createWebServer, type WebServer } from "../web/server";
 import { startWebUi } from "../web/startup";
 import { createOpenRouterKey, type OpenRouterKeyOptions } from "../web/openrouter-key";
 import { UploadStore } from "../web/uploads";
+import { createBotInbox } from "../web/bot-inbox";
+import { timed } from "../lib/turn-timing";
 
 type Env = Record<string, string | undefined>;
 
 export interface BotWebDeps {
+  /** Meldungen über Sicherheit, in Tests ohne echten Versand. */
+  noticeSender?: OutboxSender;
   root: string;
   env: Env;
   runtime: TelegramRuntime;
@@ -139,9 +145,10 @@ export async function startBotWeb(deps: BotWebDeps): Promise<WebServer | null> {
     ...turnBase,
     ...threads,
     ...conversationOf,
-    sendPlain,
+    // Spiegeln nach Telegram: nur dafür nutzt der Web-Turn sendPlain und sendFile (Phasenzeiten, Issue #933)
+    sendPlain: (chatId, text, topicId) => timed("mirror", () => sendPlain(chatId, text, topicId)),
     sendAsAgent,
-    sendFile: (chatId, file, options) => runtime.sendFile(chatId, file, options),
+    sendFile: (chatId, file, options) => timed("mirror", () => runtime.sendFile(chatId, file, options)),
     uploads,
     // [INVOKE:] wie in Telegram (Issue #76)
     invokeBudget: deps.invokeBudget,
@@ -175,6 +182,14 @@ export async function startBotWeb(deps: BotWebDeps): Promise<WebServer | null> {
   const voiceAgentSessions = createVoiceAgentSessions({ env, paths: voiceAgentPaths });
 
   return (deps.start ?? startWebUi)({
+    notifyLoginLock: async () => {
+      const result = await (deps.noticeSender ?? sendAndRecord)({
+        chatId: dmChatId(env), source: "webui-sicherheit", format: "plain", text: LOGIN_GLOBAL_LOCK_TEXT,
+      });
+      if (!outboxDelivered(result)) throw new Error("Sicherheitsmeldung nicht zugestellt");
+    },
+    inboxFile: join(deps.root, "data", "web-inbox.sqlite"),
+    inboxStorage: createBotInbox({ ...conversationOf, uploads, sendPlain, sendFile: (chatId, file, options) => runtime.sendFile(chatId, file, options) }),
     env,
     createServer: createWebServer,
     chat: webChat,
@@ -221,7 +236,8 @@ export async function startBotWeb(deps: BotWebDeps): Promise<WebServer | null> {
       speak: elevenLabsSpeak(env),
     }),
     opencodeModels: listOpenCodeModels,
-    status: createBotStatus(env),
+    agyModels: agyWebModels,
+    status: createBotStatus(env, { projectRoot: deps.root }),
     routines: createBotRoutines(env, deps.choices.routineChoices),
     jobs: createBotJobs({ deps: createJobDeps({ root: deps.root, env }), userId: dmChatId(env), groupId: () => botGroupId(env) }),
     pipelines: createBotPipelines({ root: deps.root }),
@@ -234,6 +250,8 @@ export async function startBotWeb(deps: BotWebDeps): Promise<WebServer | null> {
     keys: createBotKeys(env),
     // Web Push (Issue #225): fehlen die VAPID-Schlüssel, legt der Bot sie einmal an
     push: (await prepareBotPush(env)) ?? undefined,
+    apns: await prepareApns(env, { root: deps.root, log: message => console.log(`[web] ${message}`) })
+      .then(config => config ? createApnsSender(config) : undefined),
     files: createBotFiles(env),
     uploads,
     commands,

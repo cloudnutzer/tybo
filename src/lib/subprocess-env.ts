@@ -33,23 +33,17 @@
 
 import { readFileSync, statSync } from "fs";
 import { dirname, isAbsolute, join, resolve } from "path";
+import { readClaudeChatMcp } from "./claude/mcp-config";
 import { CLAUDE_KEY_VAR, resolveClaudeAuth } from "./engines/claude-auth";
+import { isAgyProtectedEnv, resolveAgyAuth, withAgyAuth, type AgyAuth } from "./engines/agy-auth";
 import { MODELS_DEV_PROVIDER_ENV } from "./engines/opencode-provider-env";
 import type { EngineId } from "./engines/types";
 import { currentJobChain } from "./jobs/chain-context";
+import { isSecretName } from "./secret-names";
+
+export { isSecretName };
 
 type Env = Record<string, string | undefined>;
-
-/** Namen, die nach Geheimnis aussehen (Groß-/Kleinschreibung egal) */
-const SECRET_PATTERNS: RegExp[] = [
-  /_TOKEN$/i,
-  /_KEY$/i,
-  /_SECRET$/i,
-  /PASSWORD/i,
-  /_PASS$/i,
-  /^SUPABASE_/i,
-  /^TELEGRAM_/i,
-];
 
 /**
  * Gespräch eines Aufrufs. Vererbte Werte werden immer entfernt, bevor das
@@ -178,22 +172,25 @@ const PROTECTED_SUBPROCESS_VARS = new Set([
 
 /** Geschützte Werte auch unter anderem Namen nicht durch MCP wieder einführen. */
 export function isProtectedSubprocessSecret(name: string, engine: EngineId): boolean {
-  return ALWAYS_REMOVED_SECRETS.has(name) || (engine === "codex" && codexAllowOnly(name));
+  if (engine === "agy") name = name.toUpperCase();
+  return /^APNS_/i.test(name) || ALWAYS_REMOVED_SECRETS.has(name) || (["codex", "agy"].includes(engine) && codexAllowOnly(name))
+    || (engine === "agy" && (isAgyProtectedEnv(name) || name.toUpperCase().startsWith("AGY_")))
+    || name.toUpperCase().startsWith("TYBO_AGY_MCP_");
 }
 
 /** Verweise dürfen keine grundsätzlich entfernte Variable anfordern. */
 export function isProtectedSubprocessReference(name: string, engine: EngineId): boolean {
-  return ALWAYS_REMOVED.has(name) || (engine === "codex" && codexAllowOnly(name));
+  if (engine === "agy") name = name.toUpperCase();
+  return ALWAYS_REMOVED.has(name) || isProtectedSubprocessSecret(name, engine);
 }
 
 /** Schutz für ergänzte MCP-Umgebungen; der bestehende Filter bleibt unverändert. */
 export function isProtectedSubprocessVar(name: string, engine: EngineId): boolean {
-  return isProtectedSubprocessReference(name, engine) || PROTECTED_SUBPROCESS_VARS.has(name) || name.startsWith("DYLD_");
+  if (engine === "agy") name = name.toUpperCase();
+  return isProtectedSubprocessReference(name, engine) || PROTECTED_SUBPROCESS_VARS.has(name) || name.startsWith("DYLD_")
+    || (engine === "agy" && ["LANG", "TMPDIR"].includes(name));
 }
 
-export function isSecretName(name: string): boolean {
-  return SECRET_PATTERNS.some(p => p.test(name));
-}
 
 /** Kommagetrennte Freigabeliste aus TYBO_SUBPROCESS_ENV_ALLOW */
 export function allowList(env: Env): Set<string> {
@@ -555,8 +552,10 @@ export function opencodeProviderCredentialRefs(configDir: string, cwd: string, e
 
 type McpReader = (cwd: string, home: string, engine: EngineId, env: Env) => Set<string>;
 
-/** MCP-Verweise des Motors: Codex aus seiner config.toml, OpenCode aus opencode.json(c), sonst die Claude-Dateien */
+/** MCP-Verweise des Motors: Codex/OpenCode aus eigenen Dateien, sonst Claude-Dateien. */
 function defaultMcpReader(cwd: string, home: string, engine: EngineId, env: Env): Set<string> {
+  // agy erhält MCP-Werte ausschließlich pro Server über den Laufplan, nie als allgemeine Freigabe.
+  if (engine === "agy") return new Set();
   if (engine === "opencode") return opencodeMcpReferencedVars(opencodeConfigDir(env, home), cwd);
   return engine === "codex" ? codexMcpReferencedVars(codexHomeDir(env, home)) : mcpReferencedVars(cwd, home);
 }
@@ -585,6 +584,14 @@ export interface SubprocessEnvOptions {
   jobChain?: number;
   /** Motor des Subprozesses, Standard claude */
   engine?: EngineId;
+  /** agy: unveränderliche Anmeldung desselben Starts, auch nach späteren MCP-Ergänzungen. */
+  agyAuth?: AgyAuth;
+  /** agy-Start: erst die gefilterte Basis, dann MCP, zuletzt withAgyAuth. */
+  deferAgyAuth?: boolean;
+  /** Explizite strikte MCP-Liste: leer heißt keine Freigaben aus MCP, undefined nutzt die bisherigen Quellen. */
+  mcpServers?: Record<string, unknown>;
+  /** Hilfsaufrufe verbrauchen nicht die einmalige Diagnose des Chat-Motors. */
+  logFilter?: boolean;
 }
 
 export interface EnvFilterResult {
@@ -607,7 +614,10 @@ export function filterSubprocessEnv(opts: SubprocessEnvOptions = {}): EnvFilterR
   const allowed = allowList(source);
   let mcp: Set<string>;
   try {
-    mcp = mcpReader(cwd, home, engine, source);
+    if (opts.mcpServers !== undefined) {
+      mcp = new Set();
+      refsFromServers(opts.mcpServers, mcp);
+    } else mcp = mcpReader(cwd, home, engine, source);
   } catch {
     mcp = new Set();
   }
@@ -634,6 +644,12 @@ export function filterSubprocessEnv(opts: SubprocessEnvOptions = {}): EnvFilterR
   const removed: string[] = [];
   for (const [name, value] of Object.entries(source)) {
     if (value === undefined || ALWAYS_REMOVED.has(name)) continue;
+    // APNs gehört ausschließlich zum Web-Server, auch nicht per Freigabe oder MCP weitergeben.
+    if (/^APNS_/i.test(name)) { removed.push(name); continue; }
+    if (engine === "agy" && (isAgyProtectedEnv(name) || name.toUpperCase().startsWith("TYBO_AGY_MCP_"))) {
+      if (isSecretName(name)) removed.push(name);
+      continue;
+    }
     if (engine === "opencode" && isOpenCodeProviderCredential(name, providerVars, credentialRefs)) {
       // Anbieter-Zugangsdaten nur über die Freigabeliste, nie über eine MCP-Referenz
       if (!allowed.has(name)) {
@@ -666,7 +682,9 @@ export function filterSubprocessEnv(opts: SubprocessEnvOptions = {}): EnvFilterR
   Object.assign(env, conversationEnv(opts.conversationKey));
   const jobChain = opts.jobChain ?? currentJobChain();
   if (jobChain !== undefined) env.TYBO_JOB_CHAIN = String(jobChain);
-  return { env, removed: removed.sort(), ...(keyWithheld ? { keyWithheld: true as const } : {}) };
+  // Nach Freigabeliste und MCP entscheidet ausschließlich die erfasste Anmeldung.
+  const finalEnv = engine === "agy" && !opts.deferAgyAuth ? withAgyAuth(env, opts.agyAuth ?? resolveAgyAuth(source)) : env;
+  return { env: finalEnv, removed: removed.filter(name => !(name in finalEnv)).sort(), ...(keyWithheld ? { keyWithheld: true as const } : {}) };
 }
 
 // ---------------------------------------------------------------------------
@@ -685,7 +703,7 @@ export function setSubprocessEnvLoggerForTests(fn: ((line: string) => void) | nu
 }
 
 // api startet keinen Subprozess, der Eintrag hält nur den Typ vollständig
-const LOG_LABEL: Record<EngineId, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode", api: "Anthropic API" };
+const LOG_LABEL: Record<EngineId, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode", api: "Anthropic API", agy: "agy" };
 
 /**
  * Schreibt einmal pro Prozess und Motor die Namen (nie Werte) der entfernten
@@ -696,7 +714,9 @@ export function logSubprocessEnvFilter(opts: SubprocessEnvOptions = {}): void {
   const engine = opts.engine ?? "claude";
   if (logged.has(engine)) return;
   logged.add(engine);
-  const { removed } = filterSubprocessEnv(opts);
+  const { removed } = filterSubprocessEnv({ ...opts,
+    ...(engine === "claude" && opts.mcpServers === undefined ? { mcpServers: readClaudeChatMcp(opts.cwd) } : {}),
+  });
   logger(
     removed.length
       ? `[subprocess-env] ${LOG_LABEL[engine]}-Subprozesse erben ${removed.length} Geheimnis-Variablen nicht: ${removed.join(", ")} (Freigabe: TYBO_SUBPROCESS_ENV_ALLOW)`
@@ -713,7 +733,7 @@ export function logSubprocessEnvFilter(opts: SubprocessEnvOptions = {}): void {
  * process.env bleibt unverändert.
  */
 export function subprocessEnv(opts: SubprocessEnvOptions = {}): Record<string, string> {
-  logSubprocessEnvFilter(opts);
+  if (opts.logFilter !== false) logSubprocessEnvFilter(opts);
   const result = filterSubprocessEnv(opts);
   if (result.keyWithheld && !withheldLogged) {
     withheldLogged = true;

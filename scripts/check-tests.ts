@@ -1,5 +1,5 @@
 import { repositoryRoot } from "./check-graph";
-import { processSignals, runProcesses, TEST_FLAGS } from "./check-processes";
+import { MAX_PROCESSES, processSignals, runProcesses, TEST_FLAGS } from "./check-processes";
 import { testAreas } from "./test-areas";
 
 if (import.meta.main) {
@@ -7,7 +7,7 @@ if (import.meta.main) {
   try {
     const root = repositoryRoot();
     const areas = testAreas(root);
-    console.log(`Voller Testlauf: ${areas.reduce((n, area) => n + area.files.length, 0)} Dateien in ${areas.length} Bereichen, höchstens zwei Prozesse.`);
+    console.log(`Voller Testlauf: ${areas.reduce((n, area) => n + area.files.length, 0)} Dateien in ${areas.length} Bereichen, höchstens ${MAX_PROCESSES} Prozesse.`);
     process.exitCode = await runProcesses(areas.map(area => ({
       name: area.name, command: [process.execPath, ...TEST_FLAGS, ...area.files.map(file => `./${file}`)],
     })), { cwd: root, signal: signals.signal });

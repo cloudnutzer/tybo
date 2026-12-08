@@ -61,7 +61,13 @@ for (const streaming of [false, true]) {
 for (const [model, limit] of [
   ["claude-fable-5-2", API_MAX_TOKENS], ["claude-fable-5-2-20261109", API_MAX_TOKENS],
   ["claude-opus-5-5", 16_000], ["claude-opus-4-1", 16_000], ["claude-haiku-4-5-20251001", 16_000],
-  ["claude-3-haiku-20240307", 4096], ["claude-unbekannt-9", 4096],
+  ["claude-3-haiku-20240307", 4096], ["claude-unbekannt-9", 16_000],
+  ["claude-opus-6", 16_000], ["claude-sonnet-6-1-20270101", 16_000],
+  ["claude-fable-5-3", 16_000], ["claude-fable-6", 16_000], ["claude-mythos-6", 16_000],
+  ["claude-30-opus", 16_000],
+  ["claude-3-opus-20240229", 4096], ["claude-3-5-sonnet-20241022", 4096],
+  ["claude-3-7-sonnet-latest", 4096], ["claude-2.1", 4096], ["claude-2.0", 4096],
+  ["claude-instant-1.2", 4096],
 ] as const) test(`Ausgabegrenze für ${model}: ${limit}`, async () => {
   fake.respond(textReply("ok"));
   await createApiEngine().run(request({ model }));

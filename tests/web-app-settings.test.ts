@@ -17,6 +17,8 @@ import { TOOL_GAP_IDS, type EngineToolsResponse } from "../src/web/tool-parity-t
 import { TYBO_BRAND } from "./brand-fixture";
 import { speechHarness, SPEECH_SOURCE } from "./speech-mode-fixture";
 import { CALL_SOURCE, CALL_STATUS } from "./call-mode-fixture";
+import { createDemoStatus } from "../src/web/demo";
+import { cleanClaudePermissions } from "../src/web/claude-permission-status";
 
 const publicDir = resolve(import.meta.dir, "..", "src", "web", "public");
 const settingsSource = await readFile(resolve(publicDir, "settings.js"), "utf8");
@@ -310,6 +312,12 @@ function setup(options: Options = {}) {
     instructionsWrite: null as null | { status: number; body: any },
     restart: { status: 202, body: { requested: true, supervisor: "launchd", message: "Neustart angefordert." } } as { status: number; body: any },
     logoutAll: { status: 200, body: { ok: true, loggedOut: false } } as { status: number; body: any } | "offline",
+    devices: [] as { id: string; name: string; createdAt: string; lastUsedAt: string | null }[],
+    devicesCode: 200,
+    sessions: [] as { id: string; createdAt: number; lastUsedAt: number; origin: string; current: boolean }[],
+    sessionsCode: 200,
+    sessionDeleteCode: 200,
+    deviceDelete: null as null | "offline" | { status: number; body: any },
     /** /api/models (Issue #39); modelsFails: HTTP 500, modelsOffline: Netzwerkfehler */
     models: structuredClone(options.models ?? { claude: { models: CLAUDE, custom: true }, openrouter: { models: [] }, ollama: { models: [] } }),
     modelsFails: options.modelsFail ?? false,
@@ -613,7 +621,21 @@ function setup(options: Options = {}) {
     }
     if (path === "/api/logout-all") {
       if (server.logoutAll === "offline") throw new TypeError("offline");
+      if (server.logoutAll.status === 200) server.devices = [];
       return Response.json(server.logoutAll.body, { status: server.logoutAll.status });
+    }
+    if (path === "/api/sessions") return Response.json({ sessions: server.sessions }, { status: server.sessionsCode });
+    if (path.startsWith("/api/sessions/") && method === "DELETE") {
+      const target = server.sessions.find(s => s.id === path.split("/").at(-1));
+      if (server.sessionDeleteCode === 200) server.sessions = server.sessions.filter(s => s !== target);
+      return Response.json({ ok: server.sessionDeleteCode === 200, loggedOut: target?.current }, { status: server.sessionDeleteCode });
+    }
+    if (path === "/api/devices") return Response.json({ devices: server.devices }, { status: server.devicesCode });
+    if (path.startsWith("/api/devices/") && method === "DELETE") {
+      if (server.deviceDelete === "offline") throw new TypeError("offline");
+      if (server.deviceDelete) return Response.json(server.deviceDelete.body, { status: server.deviceDelete.status });
+      server.devices = server.devices.filter(d => d.id !== path.split("/").at(-1));
+      return Response.json({ ok: true });
     }
     const inst = path.match(/^\/api\/agents\/([^/]+)\/instructions(\/last)?$/);
     if (inst) {
@@ -2410,7 +2432,167 @@ const facts = (app: ReturnType<typeof setup>) => {
 const statusRequests = (app: ReturnType<typeof setup>) => app.requests("GET", "/api/status").length;
 const restartPosts = (app: ReturnType<typeof setup>) => app.requests("POST", "/api/restart").length;
 
+describe("Statusseite: Claude-Dateirechte (Issue #946)", () => {
+  test("Demo-Warnungen mit Datum sichtbar, Aktualisieren liest neu, keine Schreibanfrage", async () => {
+    const report = cleanClaudePermissions(await createDemoStatus().claudePermissions!());
+    const app = await openStatus({ status: statusBody({ claudePermissions: report }) });
+    expect(app.texts("settings-label")).toContain("Claude-Dateirechte");
+    expect(app.texts("settings-permission-warning")).toEqual(report!.warnings.map(warning => "Warnung: " + warning.text));
+    expect(app.texts("actions-hint").join(" ")).toContain("Werkzeugliste vom 2026-11-29");
+    expect(app.texts("actions-hint").join(" ")).toContain("Änderungen erfolgen von Hand");
+    app.server.status.claudePermissions = { ...report, warnings: [] };
+    const before = statusRequests(app);
+    app.click("status-refresh");
+    await settle();
+    expect(statusRequests(app)).toBe(before + 1);
+    expect(app.texts("settings-permission-warning")).toEqual([]);
+    expect(app.texts("actions-hint")).toContain("Keine Auffälligkeiten in den bekannten Regeln.");
+    expect(app.requests("POST", "/api/status")).toHaveLength(0);
+    expect(restartPosts(app)).toBe(0);
+  });
+
+  test("fehlende Dateien, unbekannte Quelle und gekürzte Ausgabe bleiben unterscheidbar", async () => {
+    for (const [value, expected] of [
+      [undefined, "Claude-Dateirechte sind gerade nicht prüfbar."],
+      [null, "Claude-Dateirechte sind gerade nicht prüfbar."],
+      [{ filesRead: 0, warnings: [], truncated: false }, "Keine Claude-Einstellungsdatei gefunden. Keine Dateirechte zu bewerten."],
+      [{ filesRead: 1, warnings: [], truncated: true }, "Nicht alle Befunde sind darstellbar. Den vollständigen Prüfbericht mit tybo pruefen ansehen."],
+    ] as const) {
+      const app = await openStatus({ status: statusBody({ claudePermissions: value }) });
+      expect(app.texts("actions-hint")).toContain(expected);
+      expect(app.texts("actions-hint")).not.toContain("Keine Auffälligkeiten in den bekannten Regeln.");
+    }
+  });
+
+  test("Texte nur als Textknoten, begrenzte Länge und Anzahl; keine fremden Zusatzfelder", async () => {
+    const text = "<img src=x onerror=alert(1)>";
+    const app = await openStatus({ status: statusBody({ claudePermissions: {
+      filesRead: 1, warnings: Array.from({ length: 101 }, () => ({ text: text + "x".repeat(400), secret: SECRET })), truncated: true,
+    } }) });
+    expect(app.texts("settings-permission-warning")).toHaveLength(100);
+    expect(app.texts("settings-permission-warning")[0]).toBe("Warnung: " + (text + "x".repeat(400)).slice(0, 300));
+    expect(app.all().some(n => n.tagName === "IMG")).toBe(false);
+    expect(htmlWrites.join(" ")).not.toContain(text);
+    expect(app.all().map(n => n.textContent).join(" ")).not.toContain(SECRET);
+  });
+});
+
 describe("Reiter „Status\"", () => {
+  test("Sitzungen: Herkunft, Kennung, eigene Markierung, Abbrechen und einzelne Abmeldung", async () => {
+    const app = await openStatus();
+    app.document.querySelector = (selector: string) => app.byKey(selector.match(/data-focus-key="([^"]+)"/)?.[1] ?? "");
+    app.server.sessions = [
+      { id: "eigene-kennung", createdAt: 1_790_000_000_000, lastUsedAt: 1_790_000_001_000, origin: "loopback", current: true },
+      { id: "werkzeug-kennung", createdAt: 1_790_000_000_000, lastUsedAt: 1_790_000_001_000, origin: "werkzeug", current: false },
+    ];
+    app.click("sessions-refresh");
+    await settle();
+    expect(app.all().map(n => n.textContent).join(" ")).toContain("Loopback · Dieser Browser");
+    expect(app.texts("settings-device-meta").join(" ")).toContain("Kennung werkzeug-kennung");
+    expect(app.texts("settings-device-meta").join(" ")).toContain("Zuletzt benutzt");
+    app.click("session-revoke-werkzeug-kennung");
+    await settle();
+    expect(app.byKey("session-cancel-werkzeug-kennung")!.focused).toBeGreaterThan(0);
+    app.click("session-cancel-werkzeug-kennung");
+    expect(app.requests("DELETE", "/api/sessions/werkzeug-kennung")).toHaveLength(0);
+    app.click("session-revoke-werkzeug-kennung");
+    const confirm = app.byKey("session-confirm-werkzeug-kennung")!;
+    confirm.dispatch("click");
+    confirm.dispatch("click");
+    await settle();
+    expect(app.requests("DELETE", "/api/sessions/werkzeug-kennung")).toHaveLength(1);
+    expect(app.byKey("session-revoke-werkzeug-kennung")).toBeUndefined();
+    expect(app.byKey("sessions-refresh")!.focused).toBeGreaterThan(0);
+    app.click("session-revoke-eigene-kennung");
+    app.click("session-confirm-eigene-kennung");
+    await settle();
+    expect(app.window.location.href.startsWith("/login")).toBe(true);
+  });
+
+  test("Sitzungen: Lade- und Schreibfehler erhalten die Liste, erneuter Versuch ist möglich", async () => {
+    const app = await openStatus();
+    expect(app.texts("actions-hint")).toContain("Keine Browser-Sitzungen.");
+    app.server.sessions = [{ id: "test", createdAt: 1_790_000_000_000, lastUsedAt: 1_790_000_001_000, origin: "unbekannt", current: false }];
+    app.click("sessions-refresh");
+    await settle();
+    app.server.sessionsCode = 500;
+    app.click("sessions-refresh");
+    await settle();
+    expect(app.byKey("session-revoke-test")!.disabled).toBe(true);
+    expect(app.texts("actions-error")).toContain("Sitzungen konnten nicht geladen werden.");
+    app.server.sessionsCode = 200;
+    app.click("sessions-refresh");
+    await settle();
+    app.server.sessionDeleteCode = 500;
+    app.click("session-revoke-test");
+    app.click("session-confirm-test");
+    await settle();
+    expect(app.texts("actions-error")).toContain("Die Sitzung konnte nicht abgemeldet werden.");
+    app.server.sessionDeleteCode = 200;
+    app.click("session-confirm-test");
+    await settle();
+    expect(app.texts("actions-hint")).toContain("Keine Browser-Sitzungen.");
+  });
+
+  test("Gekoppelte Apps: Datum, Nutzung, Klartext, Rückfrage, Abbrechen und einmaliger Widerruf", async () => {
+    const app = await openStatus();
+    app.server.devices = [
+      { id: "test-app", name: "<img src=x>", createdAt: "2026-11-28T12:00:00Z", lastUsedAt: null },
+      { id: "zweite-app", name: "Zweite App", createdAt: "2026-11-27T12:00:00Z", lastUsedAt: "2026-11-28T13:00:00Z" },
+    ];
+    app.click("app-devices-refresh");
+    await settle();
+    app.document.querySelector = (selector: string) => app.byKey(selector.match(/data-focus-key="([^"]+)"/)?.[1] ?? "");
+    expect(app.all().some(n => n.textContent === "<img src=x>" && n.tagName === "SPAN")).toBe(true);
+    expect(app.texts("settings-device-meta").join(" ")).toContain("Gekoppelt am");
+    expect(app.texts("settings-device-meta").join(" ")).toContain("Noch nie genutzt");
+    expect(app.texts("settings-device-meta").join(" ")).toContain("Zuletzt genutzt");
+    expect(app.all().filter(n => n.tagName === "IMG")).toHaveLength(0);
+    app.click("app-device-revoke-test-app");
+    expect(app.byKey("app-device-cancel-test-app")!.focused).toBeGreaterThan(0);
+    app.click("app-device-cancel-test-app");
+    expect(app.requests("DELETE", "/api/devices/test-app")).toHaveLength(0);
+    app.click("app-device-revoke-test-app");
+    const confirm = app.byKey("app-device-confirm-test-app")!;
+    confirm.dispatch("click");
+    confirm.dispatch("click");
+    await settle();
+    expect(app.requests("DELETE", "/api/devices/test-app")).toHaveLength(1);
+    expect(app.byKey("app-device-revoke-test-app")).toBeUndefined();
+    expect(app.byKey("app-device-revoke-zweite-app")).toBeDefined();
+    expect(app.texts("settings-status").join(" ")).toContain("Die App ist widerrufen");
+    expect(app.byKey("app-devices-refresh")!.focused).toBeGreaterThan(0);
+    app.click("status-logout-all");
+    app.click("status-logout-yes");
+    await settle();
+    expect(app.texts("actions-hint")).toContain("Keine gekoppelten Apps.");
+  });
+
+  test("Gekoppelte Apps: Lesefehler sperrt alte Liste, Widerrufsfehler bleibt sichtbar und ist wiederholbar", async () => {
+    const app = await openStatus();
+    app.server.devices = [{ id: "app", name: "Test-App", createdAt: "2026-11-28T12:00:00Z", lastUsedAt: null }];
+    app.click("app-devices-refresh");
+    await settle();
+    app.server.devicesCode = 500;
+    app.click("app-devices-refresh");
+    await settle();
+    expect(app.byKey("app-device-revoke-app")!.disabled).toBe(true);
+    expect(app.texts("actions-error").join(" ")).toContain("Gekoppelte Apps konnten nicht geladen werden");
+    app.server.devicesCode = 200;
+    app.click("app-devices-refresh");
+    await settle();
+    app.click("app-device-revoke-app");
+    app.server.deviceDelete = "offline";
+    app.click("app-device-confirm-app");
+    await settle();
+    expect(app.texts("actions-error").join(" ")).toContain("Server nicht erreichbar");
+    expect(app.byKey("app-device-confirm-app")!.disabled).toBe(false);
+    app.server.deviceDelete = null;
+    app.click("app-device-confirm-app");
+    await settle();
+    expect(app.texts("actions-hint")).toContain("Keine gekoppelten Apps.");
+  });
+
   test("Alle Geräte abmelden: Rückfrage, sichere Vorauswahl, Abbrechen und kein doppelter POST", async () => {
     const app = await openStatus();
     app.document.querySelector = (selector: string) => app.byKey(selector.match(/data-focus-key="([^"]+)"/)?.[1] ?? "");
@@ -2428,7 +2610,7 @@ describe("Reiter „Status\"", () => {
     yes.dispatch("click");
     await settle();
     expect(app.requests("POST", "/api/logout-all").map(r => r.body)).toEqual([{ keepCurrent: true }]);
-    expect(app.texts("settings-status")).toContain("Die anderen Geräte sind abgemeldet. Dieses Gerät bleibt angemeldet.");
+    expect(app.texts("settings-status")).toContain("Die anderen Browser sind abgemeldet und alle gekoppelten Apps widerrufen. Dieser Browser bleibt angemeldet.");
     expect(app.window.location.href).toBe("/");
   });
 
@@ -3319,6 +3501,11 @@ describe("Statusseite: Werkzeug-Hilfen (Issue #667)", () => {
     for (const entry of DEMO_STATUS_ENGINES) {
       const text = summary(entry.engine, entry.tools);
       if (entry.engine === "claude") expect(text).toBe("2 MCP-Server, 1 Skill, Notizen · Maßstab");
+      else if (entry.engine === "agy") {
+        const lines = details(entry.engine, entry.tools).flatMap((g: any) => g.items).map((i: any) => i.text);
+        expect(lines).toContain("Version für Skills nicht geprüft");
+        expect(lines).not.toContain("Plugins von Claude Code: 2");
+      }
       else {
         if (entry.engine !== "codex") expect(text).toContain("Fehlt: 1 MCP-Server, Notizen");
         else expect(text).toContain("1 Hinweis");
@@ -3332,9 +3519,9 @@ describe("Statusseite: Werkzeug-Anzeige (Issue #667)", () => {
   test("eine zweite Zeile und ein Aufklapper je Demo-Motor im selben li; Agenten bleiben unverändert", async () => {
     const app = await openStatus({ status: statusBody({ engines: DEMO_STATUS_ENGINES }) });
     const list = app.byClass("settings-status-engines")[0];
-    expect(list.children).toHaveLength(4);
-    expect(app.texts("settings-key-name", list)).toEqual(["Claude Code", "Codex", "OpenCode", "Anthropic API"]);
-    expect(app.texts("settings-engine-tools-label", list)).toEqual(Array(4).fill("Werkzeuge"));
+    expect(list.children).toHaveLength(5);
+    expect(app.texts("settings-key-name", list)).toEqual(["Claude Code", "Codex", "OpenCode", "Anthropic API", "Google Antigravity"]);
+    expect(app.texts("settings-engine-tools-label", list)).toEqual(Array(5).fill("Werkzeuge"));
     for (const [i, entry] of DEMO_STATUS_ENGINES.entries()) {
       const li = list.children[i];
       expect(app.texts("settings-engine-tools-summary", li)).toEqual([modelHelpers.engineToolsSummary(entry.engine, entry.tools)]);
@@ -3456,22 +3643,25 @@ describe("Statusseite: Motoren (Issue #126)", () => {
             ? { engine: "opencode", checked: true, installed: true, loggedIn: true, version: "1.18.33" }
             : id === "api"
               ? { engine: "api", checked: true, installed: true, loggedIn: false, message: "ANTHROPIC_API_KEY fehlt" }
+              : id === "agy"
+                ? { engine: "agy", checked: true, installed: false, loggedIn: false, message: "agy ließ sich nicht prüfen" }
               : { engine: "claude", checked: true, installed: true, loggedIn: true, version: "2.1.281" },
     });
     const body = (await createStatusApi(port, () => {}).get()).body;
     const app = await openStatus({ status: statusBody({ engines: body.engines }) });
     const section = app.all().find(n => n.attributes["aria-labelledby"] === "settings-g-title-engines")!;
     expect(app.texts("settings-label", section)).toEqual(["Motoren"]);
-    expect(app.texts("settings-key-name", section)).toEqual(["Claude Code", "Codex", "OpenCode", "Anthropic API"]);
+    expect(app.texts("settings-key-name", section)).toEqual(["Claude Code", "Codex", "OpenCode", "Anthropic API", "Google Antigravity"]);
     expect(app.texts("settings-key-state", section)).toEqual([
       "angemeldet, Version 2.1.281",
       "nicht angemeldet: codex login im Terminal (Version 0.155.1)",
       "angemeldet, Version 1.18.33",
       "nicht angemeldet: ANTHROPIC_API_KEY in der .env setzen",
+      "nicht bereit; Anmeldeart unbekannt: Google Antigravity ist nicht bereit; Status nicht prüfbar.",
     ]);
     const items = app.byClass("settings-engines", section)[0].children;
-    expect(items.map((li: any) => li.attributes["data-set"])).toEqual(["true", "false", "true", "false"]);
-    expect(app.texts("settings-engine-tools-summary", section)).toEqual(Array(4).fill("nicht vollständig ermittelbar"));
+    expect(items.map((li: any) => li.attributes["data-set"])).toEqual(["true", "false", "true", "false", "false"]);
+    expect(app.texts("settings-engine-tools-summary", section)).toEqual(Array(5).fill("nicht vollständig ermittelbar"));
     expect(app.byClass("settings-engine-details", section)).toHaveLength(0);
   });
 
@@ -4686,6 +4876,23 @@ describe("Motor bei den Modellen: Reihenfolge und Live-Stand", () => {
     expect(app.server.settings.engine.backups.map((s: any) => s.engine)).toEqual(["claude", "claude", "opencode"]);
   });
 
+  for (const released of [false, true]) test(`agy als neue Ersatzstufe nur mit Serverfreigabe=${released}`, async () => {
+    const engineOptions = { ...ENGINE_OPTIONS,
+      engines: [...ENGINE_OPTIONS.engines, { id: "agy", label: "Google Antigravity" }],
+      agy: { auth: "apiKey" as const, released } };
+    const app = await openModels({ engineOptions });
+    app.click("engine-add");
+    const choices = app.select("settings-engine-add-engine").children;
+    expect(choices.some(choice => choice.value === "agy")).toBe(released);
+    if (released) {
+      expect(choices.find(choice => choice.value === "agy")!.textContent).toContain("Schlüssel, bezahlt je Verbrauch");
+      app.choose("settings-engine-add-engine", "agy");
+      app.click("engine-add-confirm");
+      app.click("save:section-engine"); await settle();
+      expect(patches(app)).toMatchObject([{ engine: { backups: [{ engine: "agy" }] } }]);
+    } else expect(app.requests("PATCH")).toHaveLength(0);
+  });
+
   test("Verschieben erhält Zustand und Fokus an der Stufe, live sagt neue Position; keine freie Stufe antwortet von selbst", async () => {
     const app = await open({ settings: { engine: { backups: [{ engine: "codex" }, { engine: "claude", model: "opus" }] } }, engineView: view() });
     const key = "engine-stage:claude:opus:up";
@@ -4857,7 +5064,7 @@ describe("Stand je Motor und Jetzt messen (Issue #673)", () => {
   test("Stand ohne Messungen, OpenCode und API ohne Prozent; genau ein POST, deaktiviert, Antwort und Eingaben bleiben", async () => {
     const app = await openModels({ engineOptions: { ...ENGINE_OPTIONS, engines: [...ENGINE_OPTIONS.engines, { id: "api", label: "Anthropic API" }] }, engineView: original });
     const usage = app.byClass("settings-motor-usage")[0];
-    expect(app.texts("actions-hint", usage)).toEqual(["noch nicht gemessen", "noch nicht gemessen", "keine Messung in Prozent", "keine Messung in Prozent"]);
+    expect(app.texts("actions-hint", usage)).toEqual(["unbekannt, noch nicht gemessen", "unbekannt, noch nicht gemessen", "keine Messung in Prozent", "keine Messung in Prozent"]);
     app.choose("settings-g-engine-codexEffort", "high");
     app.server.engineCheckedView = fresh();
     app.server.holdEngineMethods.add("POST");
@@ -5023,13 +5230,13 @@ describe("Offenes Motor-Menü bleibt aktuell (Issue #676)", () => {
     expect(choice(app, "claude").children[1].textContent).toBe("frei");
     expect(app.document.activeElement).toBe(choice(app, "claude"));
   });
-  test("Fehler beim Laden: feste Namen, keine Markierung und alle wählbar", async () => {
+  test("Fehler beim Laden: feste Namen, keine Markierung und agy bleibt gesperrt", async () => {
     const app = await menuApp();
     app.server.enginesFails = true;
     activity().emit("engine"); await settle();
     const rows = app.elements["engine-menu"].children.filter(n => n.attributes.role === "menuitemradio");
-    expect(rows.map(n => n.attributes["data-engine-choice"])).toEqual(["standard", "claude", "codex", "opencode", "api"]);
-    expect(rows.every(n => n.attributes["aria-checked"] === "false" && n.attributes["aria-disabled"] === "false")).toBe(true);
+    expect(rows.map(n => n.attributes["data-engine-choice"])).toEqual(["standard", "claude", "codex", "opencode", "api", "agy"]);
+    expect(rows.every(n => n.attributes["aria-checked"] === "false" && n.attributes["aria-disabled"] === String(n.attributes["data-engine-choice"] === "agy"))).toBe(true);
     expect(choice(app, "claude").children[1].textContent).toBe("");
   });
   test("verspätete Ausnahmen überschreiben keinen neueren Abruf; beim Öffnen immer neu laden", async () => {
@@ -5064,15 +5271,19 @@ describe("Motor im Agentenformular (M14-28)", () => {
     return app;
   }
 
-  test("Auswahl genau wie das Schema plus Standard; nicht bereite Motoren bleiben wählbar", async () => {
+  test("Auswahl mit Standard; agy folgt der Freigabe der Anmeldeart, übrige nicht bereite Motoren bleiben wählbar", async () => {
     const { SELECTABLE_ENGINES, settingsSchema } = await import("../src/lib/settings");
+    const { botSettings } = await import("../src/web/bot-settings");
+    // Seit 1.12.2026 sind beide Anmeldearten freigegeben; gesperrt bleibt agy nur ohne gültige Anmeldeart.
+    const agyOption = botSettings.engineOptions?.agy;
+    const agyLocked = !(agyOption?.auth && agyOption.released);
     const app = await open({}, [...AVAILABILITY.filter(a => a.engine !== "opencode"),
       { engine: "opencode", label: "OpenCode", installed: false, loggedIn: false }]);
     const options = app.select("settings-engine-research").children;
-    expect(options.map(o => o.value)).toEqual([helpers.MODEL_DEFAULT, ...SELECTABLE_ENGINES]);
+    expect(options.map(o => o.value)).toEqual([helpers.MODEL_DEFAULT, ...SELECTABLE_ENGINES, "agy"]);
     for (const option of options.slice(1)) {
       expect(settingsSchema.safeParse({ agents: { research: { engine: option.value } } }).success).toBe(true);
-      expect(option.disabled).toBe(false);
+      expect(option.disabled).toBe(option.value === "agy" && agyLocked);
     }
     expect(options[0].textContent).toBe("Standard (Claude Code)");
     expect(options.find(o => o.value === "codex")!.textContent).toBe("Codex (nicht angemeldet)");

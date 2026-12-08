@@ -64,6 +64,32 @@ Beispieldaten), steht anonymisiert in den Issues des Meilensteins.
     Bericht kommt auch ohne Bildschirm (`claude -p` mit Ereignisstrom), ohne
     Turn und ohne Kosten, mit den Fenstern `session`, `weekly_all` und
     `weekly_scoped`.
+  - Fortschreibung 1.12.2026 (Issue #936). Entschieden von: Maintainer.
+    Nach einem Claude-Turn und einer Knopf-Fortsetzung gilt für den eigenen
+    Bericht mehr als 60 Minuten Abstand zum letzten bekannten Bericht
+    (`report`) und zum letzten Versuch. Ein fehlender Bericht ist fällig;
+    frische Werte aus `stream` oder `extern` verlängern die Berichtsfrist
+    nicht. Der Dienst merkt einen gelesenen Bericht auch dann weiter, wenn
+    neuere Stromwerte seine Fenster überschreiben. Nach einem Neustart ohne
+    verbliebenen Bericht wird vorsichtshalber neu gemessen. Damit bleiben
+    Teil-Limits auch ohne privaten Messdienst sichtbar. Liegt ein noch nicht
+    zurückgesetztes Fenster über `engineAuto().returnBelow` (Standard
+    Schwelle minus 15, also 80 %), bleibt es bei mehr als zehn Minuten
+    Abstand. Die Grenze gilt je Fenster einschließlich Teil-Limits, mit der
+    jüngsten Messung aller Quellen; genau an der Grenze gelten 60 Minuten.
+    Auch gescheiterte Versuche zählen für den jeweiligen Abstand, und es
+    läuft höchstens ein Messprozess gleichzeitig. Die Fenster aller
+    Claude-Läufe eines Turns werden der Entscheidung direkt übergeben, ohne
+    auf die Ablage zu warten; je Kennung zählt das jüngste Fenster. Nur
+    verwertbare Einträge in `rateLimit.windows` sind Messwerte. Kopffelder
+    ohne Prozentwert und JSON-Läufe lassen den alten Stand stehen und
+    unterliegen derselben Altersregel. Zwischen zwei Berichten kann ein
+    Teil-Limit bis zu 60 Minuten unbemerkt steigen, bei fehlenden oder
+    gescheiterten Messungen länger; dann greift das Einspringen nach einem
+    Limit-Fehler im selben Turn. Der 30-Minuten-Zeitgeber während einer
+    Sperre, `/motor pruefen`, „Jetzt messen“ und das Einliefern eigener
+    Messwerte bleiben unverändert. Ein privater stündlicher Messdienst ist
+    davon unabhängig und keine Voraussetzung für diese Regel.
   - Claude Code während einer Sperre: Ein gesperrter Motor läuft nicht und
     misst deshalb nicht selbst. Solange ein Fenster von Claude Code gesperrt
     ist, misst tybo alle 30 Minuten mit einem eigenen Messlauf nach, über den

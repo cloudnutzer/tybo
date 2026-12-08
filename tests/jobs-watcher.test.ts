@@ -5,7 +5,7 @@
  */
 
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createJobDeps, jobCodexEnv } from "../src/lib/jobs/default-deps";
 import { descendantsOf, parseProcessList, realProcessOps, type ProcInfo } from "../src/lib/jobs/process";
@@ -19,6 +19,8 @@ import { setSettingsPath } from "../src/lib/settings";
 const repo = resolve(import.meta.dir, "..");
 const { root, cleanup } = tempRoot();
 afterAll(cleanup);
+// Jeder Fall hat eigene Jobs; die Platzvergabe räumt sonst absichtlich alte Abstürze auf.
+afterEach(() => rmSync(join(root, "data", "jobs"), { recursive: true, force: true }));
 
 let counter = 0;
 
@@ -165,7 +167,7 @@ describe("Claude-Notizen für Codex-Jobs (Issue #664)", () => {
     deps.secrets = real.secrets;
     deps.proc = { ...realProcessOps, listProcesses: () => [] };
     deps.spawnClaude = spec => (child = real.spawnClaude({ ...spec,
-      cmd: [process.execPath, "--no-env-file", "-e", "process.stdout.write(await Bun.stdin.text())"],
+      cmd: [process.execPath, "--no-env-file", "-e", 'console.log(JSON.stringify({ type: "item.completed", item: { id: "1", type: "agent_message", text: await Bun.stdin.text() } }))'],
     }));
     deps.sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     await runWatcher(id, deps);
@@ -502,7 +504,7 @@ describe("Wächter: Zeitüberschreitung mit echtem Prozessbaum (sh als Attrappe)
     deps.timeoutMsFor = () => 300;
     deps.spawnClaude = (spec: ClaudeSpawnSpec): SpawnedClaude => {
       // Kind im Hintergrund plus Vordergrund, beide müssen sterben
-      const child = real.spawnClaude({ ...spec, cmd: ["sh", "-c", "echo gestartet; sleep 30 & echo $! > kind.pid; sleep 30; wait"], cwd: root, env: { PATH: process.env.PATH ?? "" } });
+      const child = real.spawnClaude({ ...spec, cmd: ["sh", "-c", "echo gestartet >&2; sleep 30 & echo $! > kind.pid; sleep 30; wait"], cwd: root, env: { PATH: process.env.PATH ?? "" } });
       pids.push(child.pid);
       return child;
     };

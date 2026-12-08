@@ -35,6 +35,7 @@ import type { TaskStore } from "../src/lib/store/ports";
 import type { AsyncTask, TaskChanges } from "../src/lib/store/types";
 import { resumeMacTask, type TaskResumeDeps } from "../src/lib/task-resume";
 import { useChoiceFile } from "./choices-fixture";
+import { agySidepath } from "./agy-sidepath-fixture";
 
 const OWNER = "4711";
 const GROUP = "-1001234567890";
@@ -122,6 +123,37 @@ afterAll(() => {
 
 const topic = { chatId: GROUP, threadId: 443 };
 const dm = { chatId: OWNER };
+
+test("alter agy-Knopf ohne Übergabe beachtet Kontingentsperre: 0 Spawns und kein Erfolgsbericht", async () => {
+  const s = agySidepath("account");
+  try {
+    const task = await oldTask(topic, { session_id: s.task.session_id, metadata: s.task.metadata });
+    const m = macDeps({ type: "telegram", chatId: GROUP, topicId: 443 }, {
+      resume: (t, chatId, answer) => resumeMacTask(t, chatId, answer, { ...s.resume,
+        getSettings: () => ({ engine: { backups: [{ engine: "codex" }] } }), readSwitchState: s.quota }),
+    });
+    expect(await resumeLegacyMacTask(task, "Montag", topic, m.deps)).toEqual({ status: "ended" });
+    expect(s.fake.modelSpawns).toHaveLength(0);
+    expect(m.replies).toEqual([]);
+    expect(row(task.id).status).toBe("failed");
+  } finally { s.restore(); }
+});
+
+test("alter agy-Knopf erhält auch für die nächste Registerfrage Modell, Effort und Bindung", async () => {
+  const s = agySidepath();
+  try {
+    const task = await oldTask(topic, { session_id: s.task.session_id, metadata: s.task.metadata });
+    const m = macDeps({ type: "telegram", chatId: GROUP, topicId: 443 }, {
+      resume: (t, chatId, answer) => resumeMacTask(t, chatId, answer, { ...s.resume, resolveEffort: () => "high" }),
+    });
+    s.reply("Gut. [FRAGE: Weiter? | Ja | Nein]");
+    expect((await resumeLegacyMacTask(task, "Montag", topic, m.deps)).status).toBe("replied");
+    expect(s.fake.modelSpawns).toHaveLength(1);
+    expect(row(task.id).metadata).toMatchObject(s.task.metadata);
+    expect(m.offers).toMatchObject([{ engine: "agy", model: s.session.model, effort: "medium",
+      sessionId: s.session.engineSessionId, sessionBinding: s.session.sessionBinding }]);
+  } finally { s.restore(); }
+});
 
 async function oldTask(place: { chatId: string; threadId?: number } = topic, patch: Partial<AsyncTask> = {}): Promise<AsyncTask> {
   const t = (await tasks.store.create(place.chatId, "Plane die Woche", place.threadId))!;
@@ -409,6 +441,16 @@ describe("Fortsetzen im Mac-Zweig", () => {
     expect(await resumeLegacyMacTask(b.task, b.answer, topic, m2.deps)).toEqual({ status: "ended" });
     expect(m2.notices).toEqual([ASK_TEXT.failed]);
     expect(row(b.task.id).status).toBe("failed");
+  });
+
+  test("Kostenbericht aus der Fortsetzung erreicht auch alte Telegram-Knöpfe", async () => {
+    const c = await claimed();
+    const budgetReport = "Kostengrenze erreicht. Datei angelegt. Zuletzt: Write /tmp/synthetisch-852";
+    const m = macDeps(conv, { resume: async () => ({ status: "aborted", budgetReport }) });
+    expect(await resumeLegacyMacTask(c.task, c.answer, topic, m.deps)).toEqual({ status: "ended" });
+    expect(m.notices).toEqual([budgetReport]);
+    expect(m.intents).toEqual([]); expect(m.saved).toEqual([]); expect(m.offers).toEqual([]);
+    expect(row(c.task.id)).toMatchObject({ status: "failed", result: "Kostengrenze erreicht" });
   });
 
   /** Klick-Context im Topic mit Telegram-Attrappe; sendMessage antwortet nach answer */

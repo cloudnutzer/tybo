@@ -39,6 +39,9 @@ import {
 } from "../src/lib/review-choices";
 import {
   distillSession,
+  listPendingReviews,
+  notifyReviewProposal,
+  pendingReviewProposal,
   parseStorageKey,
   REVIEW_MAX_AGE_MS,
   setPendingReviewsFileForTests,
@@ -248,6 +251,11 @@ const pendingOnDisk = () => (existsSync(pendingFile) ? JSON.parse(readFileSync(p
 const edits = () => w.api.filter(c => c.method === "editMessageText").map(c => ({ chatId: c.args[0], messageId: c.args[1], text: String(c.args[2]) }));
 /** Die Frage im Register und die Nachricht mit ihren Knöpfen */
 async function onlyChoice(): Promise<{ choice: Choice; messageId: number; chatId: string }> {
+  // Diese Tests prüfen die Einzelfrage nach dem Ansehen. Das Tor stellt
+  // sie seit #877 nur bereit; die Sammelentscheidung ist separat getestet.
+  if (!(await listChoices()).length) {
+    for (const review of await listPendingReviews()) await notifyReviewProposal(pendingReviewProposal(review));
+  }
   const list = await listChoices();
   expect(list).toHaveLength(1);
   const ref = list[0].telegram![0];
@@ -644,7 +652,7 @@ describe("Alte rev|-Knöpfe", () => {
 });
 
 describe("Sprach-Brücke (eigener Prozess)", () => {
-  test("Vorschlag aus dem anderen Prozess: Frage im selben Register, Klick im Bot wendet genau einmal an", async () => {
+  test("Sprach-Brücke legt nur ab; Einzelfrage im Bot wendet genau einmal an", async () => {
     const script = join(base, "bruecke.ts");
     const src = join(import.meta.dir, "..", "src", "lib");
     writeFileSync(
@@ -668,16 +676,18 @@ if (outcome !== "staged") process.exit(3);
     );
     const child = Bun.spawn(["bun", script, join(base, `choices-${counter}.json`), pendingFile, USER], { stdout: "ignore", stderr: "pipe" });
     expect(await child.exited).toBe(0);
+    expect(await listChoices()).toEqual([]);
+    expect(w.sent).toEqual([]);
 
     const { choice, messageId, chatId } = await onlyChoice();
     expect(choice.conversation).toEqual({ type: "telegram", chatId: USER });
-    expect([chatId, messageId]).toEqual([USER, 777]);
+    expect(chatId).toBe(USER);
     // Browser zeigt die Frage im Direktchat mit Knöpfen
     expect((await w.port.view(choice.id, "dm")).options).toHaveLength(2);
     // Klick im Bot-Prozess: Vorschlag aus der Datei des anderen Prozesses
-    await w.click(`ch|${choice.id}|ok`, 777, USER);
+    await w.click(`ch|${choice.id}|ok`, messageId, USER);
     expect(w.applied).toEqual(["[REMEMBER: aus dem Telefonat]"]);
-    expect(edits()).toEqual([{ chatId: USER, messageId: 777, text: `${choice.text}\n\n✓ Übernehmen (in Telegram)` }]);
+    expect(edits()).toEqual([{ chatId: USER, messageId, text: `${choice.text}\n\n✓ Übernehmen (in Telegram)` }]);
     expect((await w.browser("dm", choice.id, "ok")).status).toBe("already");
     expect(w.applied).toHaveLength(1);
   });

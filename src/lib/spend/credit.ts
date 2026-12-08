@@ -9,7 +9,8 @@
  * angemeldet (CLAUDE_AUTH, src/lib/engines/claude-auth.ts; Issue #349). Mit
  * CLAUDE_AUTH=subscription misst er also auch bei gesetztem
  * ANTHROPIC_API_KEY, mit apiKey nie. Codex, OpenCode und OpenRouter zählen nie
- * dort hinein; das Tagesbudget (`costs`) berührt dieses Modul nicht.
+ * dort hinein. Diese Buchungen verändern das Tagesbudget (`costs`) nicht;
+ * /credit liest zusätzlich dessen Restbudget für agy im Schlüsselmodus.
  *
  * Gelerntes Limit: endet ein Claude-Lauf mit einem Limit-Fehler, wird erst
  * dessen Kostenanteil gebucht und danach der Stand als Limit des Zyklus
@@ -22,7 +23,11 @@
 import { BRAND } from "../../brand";
 import { isCreditLimitError } from "../claude/result";
 import { claudeUsesSubscription } from "../engines/claude-auth";
-import type { EngineUsage } from "../engines/types";
+import { resolveAgyAuth } from "../engines/agy-auth";
+import { agyBudgetSettings } from "../settings";
+import { agyBudgetRemaining, dailyLimitUsd } from "./ledger";
+import type { EngineAccounting, EngineUsage } from "../engines/types";
+import { scheduleAgyUsageAfterTurn } from "../engines/agy-usage-hooks";
 import { engineTallies, storeEngineRun, type EngineRun, type EngineTally, type RunEngine, type RunOrigin } from "./engine-runs";
 import { addCycleSpend, cycleStartUtc, markCycleWarned, readCycle, setObservedCeiling, type CycleSpend } from "./subscription";
 
@@ -225,18 +230,25 @@ export function claudeUsage(raw: unknown): EngineUsage | undefined {
 /** Ergebnis eines Laufs, wie es Motoren und callClaude liefern */
 export interface RunOutcome {
   isError: boolean;
+  modelStarted?: boolean;
   text?: string;
   costUsd?: number;
   usage?: EngineUsage;
+  accounting?: EngineAccounting;
+  accessBinding?: string;
+  aborted?: boolean;
 }
 
 /** bookEngineRun für ein Motor- oder callClaude-Ergebnis; model wie übergeben, fehlt es: leer */
 export function bookRunOutcome(origin: RunOrigin, engine: RunEngine, model: string | undefined, outcome: RunOutcome): Promise<void> {
+  if (engine === "agy" && outcome.modelStarted === false) return Promise.resolve();
+  if (engine === "agy") scheduleAgyUsageAfterTurn({ engine, accounting: outcome.accounting, accessBinding: outcome.accessBinding, aborted: outcome.aborted });
   return bookEngineRun({
     engine,
     origin,
     ...(model ? { model } : {}),
     ...(outcome.usage ? { usage: outcome.usage } : {}),
+    ...(outcome.accounting ? { accounting: outcome.accounting } : {}),
     ...(outcome.costUsd !== undefined ? { costUsd: outcome.costUsd } : {}),
     isError: outcome.isError,
     text: outcome.text ?? "",
@@ -254,6 +266,7 @@ const ENGINE_NAMES: Record<string, string> = {
   codex: "Codex",
   opencode: "OpenCode",
   api: "Anthropic API",
+  agy: "agy",
   openrouter: "OpenRouter (Agent SDK)",
 };
 
@@ -301,6 +314,7 @@ function tokenText(tally: EngineTally): string {
 
 /** Gemeldete 0 $ bleiben 0 $; ohne jede Meldung nie 0 $, sondern „Kosten nicht gemeldet" */
 function costText(tally: EngineTally): string {
+  if (tally.engine === "agy" && tally.billingKind === "subscription") return "Abo, keine Tokenrechnung";
   if (tally.pricedRuns === 0) return "Kosten nicht gemeldet";
   const unpriced = tally.runs - tally.pricedRuns;
   const sum = dollars(tally.reportedUsd);
@@ -317,12 +331,35 @@ function engineLines(settings: CreditSettings, nowMs: number): { since: number; 
   return {
     since,
     lines: tallies.map(
-      (tally) => `- ${ENGINE_NAMES[tally.engine] ?? tally.engine}: ${counted(tally.runs, "Lauf", "Läufe")}, ${tokenText(tally)}, ${costText(tally)}`,
+      (tally) => {
+        const kind = tally.engine === "agy" && tally.authMode === "apiKey" && tally.billingKind === "usage" ? "apiKey, Listenpreis-Schätzung"
+          : tally.engine === "agy" && tally.authMode === "account" && tally.billingKind === "subscription" ? "account, Abo"
+          : "Abrechnungsart unbekannt";
+        return `- ${ENGINE_NAMES[tally.engine] ?? tally.engine}: ${counted(tally.runs, "Lauf", "Läufe")}, ${tokenText(tally)}, ${costText(tally)} (${kind})`;
+      },
     ),
   };
 }
 
-/** Text für /credit: Claude-Abo und Motoren im laufenden Zyklus (Markdown). Wirft nie. */
+function agyBudgetLines(nowMs: number): string[] {
+  if (resolveAgyAuth().mode !== "apiKey") return [];
+  const lines = ["💳 **Schlüsselbudget (agy)**"];
+  try {
+    const limits = { ...agyBudgetSettings(), globalUsd: dailyLimitUsd() };
+    const remaining = agyBudgetRemaining(limits, nowMs);
+    lines.push(`Gemeinsam noch ${dollars(remaining.globalUsd)} von ${limitDollars(limits.globalUsd)} pro Tag.`,
+      `agy noch ${dollars(remaining.agyUsd)} von ${limitDollars(limits.dailyUsd)} pro Tag.`,
+      `Je Lauf bis ${dollars(limits.runUsd)}, ohne Nachreservierung. Offene Reservierungen sind bereits abgezogen.`);
+  } catch {
+    lines.push("Restbudget nicht prüfbar. Neue agy-Schlüsselläufe bleiben gesperrt.");
+  }
+  lines.push("Tageswechsel: 00:00 UTC (in Deutschland 1 Uhr im Winter, 2 Uhr im Sommer).",
+    "Laufende Modellarbeit kann die Lauf- und Tagesgrenzen überschreiten. Gestoppt wird nach abgeschlossenen Schritten.",
+    "Die Kosten sind Listenpreis-Schätzungen, keine Abrechnung des Anbieters.", "");
+  return lines;
+}
+
+/** Text für /credit: Claude-Abo, agy-Schlüsselbudget und Motoren im laufenden Zyklus. Wirft nie. */
 export function creditReport(nowMs: number = Date.now()): string {
   const settings = creditSettings();
   const engines = engineLines(settings, nowMs);
@@ -333,6 +370,7 @@ export function creditReport(nowMs: number = Date.now()): string {
     SUBSCRIPTION_INFO,
     LIMIT_WINDOWS,
     "",
+    ...agyBudgetLines(nowMs),
     `⚙️ **Motoren seit ${dateOf(engines.since)}**`,
     ...engines.lines,
   ].join("\n");

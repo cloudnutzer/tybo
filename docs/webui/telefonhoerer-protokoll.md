@@ -18,10 +18,12 @@ Konstanten), `src/web/call-session.ts` (Gespräch als Zustandsmaschine),
 | `played` | `id` (ganze Zahl ab 1) | Abschnitt `id` ist abgespielt (bzw. von der Browser-Stimme gesprochen) |
 | `mute` | `on` (true/false) | Mikrofon stumm: Ton wird verworfen |
 | `hangup` | | auflegen |
+| `diag` | siehe [Diagnose](#diagnose-diag) | Zustand des Tons im Browser, nur fürs Log (Hotfix #1031); jederzeit nach `start`, nie ein Protokollfehler |
 | binär | PCM16 LE mono 16 kHz | Aufnahme in Stücken von 20 ms, nur während der Nutzer spricht (mit Vorlauf) |
 
 Jede Textnachricht ist ein JSON-Objekt mit genau den genannten Feldern,
-höchstens 4 KB. Alles andere schließt die Verbindung.
+höchstens 4 KB. Alles andere schließt die Verbindung. Ausnahme `diag`: dort
+fallen unbekannte oder ungültige Felder nur weg.
 
 ## Server an Browser
 
@@ -54,6 +56,15 @@ Mit `tts: "browser"` kommen nur `sentence`-Nachrichten, kein Ton.
 4. Browser bestätigt jeden Abschnitt mit `played`. Erst wenn alles bestätigt
    ist (oder nach Tondauer plus 3 s), ist der Turn fertig: `state hoert-zu`.
    Nur Bestätigtes gilt als gesprochen.
+
+Begrüßung: Nach `ready` sagt der Server „Hallo <Name>, ich höre.“ wie eine
+Ansage. Für sie wartet er auf `played` bis Tondauer plus 10 s, nicht 3 s:
+Die installierte iPhone-App fragt bei jedem Gespräch nach dem Mikrofon, und
+erst danach steht der Spieler im Browser. Ton, der vor dem Spieler ankommt,
+hält der Browser zurück (höchstens 2 MB) und spielt ihn, sobald der Spieler
+steht; kommt vorher `state hoert-zu`, verwirft er ihn. Im Log stehen
+`Begrüßung gesendet (N Bytes)` und `Begrüßung abgespielt nach N ms` bzw.
+`Begrüßung nicht bestätigt (kein played nach N ms)` (Hotfix #1031).
 
 Ansagen außerhalb eines Turns (Ergebnis eines Denkauftrags, Freigabe nötig)
 laufen genauso: `state spricht`, `sentence`, mit Server-Stimme
@@ -110,8 +121,10 @@ Denkauftrag „Das arbeite ich in Ruhe aus und schreibe es dir ins
 Gespräch.“; Rechnen hat keinen Satz. Ist der Satz gesprochen und das
 Werkzeug läuft noch, kommt wieder `state denkt` und `tool`.
 
-- Suche: `history_search`, Ergebnis höchstens 6.000 Zeichen, Zeitlimit 8 s,
-  danach „Dazu finde ich gerade nichts.“.
+- Suche: `history_search`, Ergebnis höchstens 6.000 Zeichen, Zeitlimit 15 s.
+  Dauert sie länger als 3 s, kommt einmal „Ich suche noch.“; nach dem
+  Zeitlimit „Die Suche dauert zu lange, ich finde es gerade nicht.“, bei
+  einem Fehler „Dazu finde ich gerade nichts.“ (Issue #914).
 - Rechnen: eigener Auswerter, kein `eval`.
 - Denkauftrag: ein Turn im selben Gespräch über den Chat-Kern (Warteschlange,
   Fortschritt, Push), nie nach Telegram. Kommt seine Antwort, solange das
@@ -126,3 +139,40 @@ einmal „Dafür brauche ich deine Freigabe, tipp bitte auf den Knopf.“
 Erkannter Text geht nur an das Gehirn, nie an das Rückfragen-Register: ein
 gesprochenes „ja“ gibt nichts frei. Nach dem Auflegen steht im Gespräch eine
 Meldung (Absender „Telefonhörer“), was gemerkt wurde.
+
+## Diagnose (`diag`)
+
+Hotfix #1031. Der Browser meldet den Zustand seines Tons, damit ein stummes
+Gespräch im Log erklärbar ist: gleich nach `ready` (`bereit`), 6 s danach
+(`pruefung`), bei jedem Eingriff des Wächters (`ton-steht`, `mikrofon-still`,
+`neu-aufgebaut`, `aufgegeben`) und beim Auflegen (`aufgelegt`), höchstens 10
+je Gespräch. Der Server schreibt je Nachricht eine Zeile
+`Telefonhörer: Diagnose (<moment>) feld=wert …`, höchstens 12 je Gespräch.
+Nur Zustände und Zahlen, nie Text oder Ton.
+
+| Feld | Werte | Bedeutung |
+| --- | --- | --- |
+| `moment` | `bereit`, `pruefung`, `ton-steht`, `mikrofon-still`, `neu-aufgebaut`, `aufgegeben`, `aufgelegt` | Anlass |
+| `context` | `running`, `suspended`, `interrupted`, `closed`, `keiner`, `unbekannt` | Zustand des AudioContext |
+| `rate` | Zahl | Abtastrate des AudioContext |
+| `clock` | ja/nein | Die Uhr des AudioContext lief in den letzten 2 s |
+| `capture` | ja/nein | Mikrofon, Worklets und Spieler stehen |
+| `track`, `trackRate`, `trackMuted`, `trackEnabled`, `trackMutes` | `live`/`ended`/`keine`, Zahl, ja/nein, ja/nein, Zahl | Mikrofon-Spur: Zustand, Rate laut `getSettings()`, vom System stumm, vom Nutzer an, wie oft das System sie stumm schaltete |
+| `blocks`, `channels`, `peak` | Zahl, Zahl, 0 bis 1 | Blöcke des Aufnahme-Worklets seit dem Aufbau, größte Kanalzahl am Eingang, höchster Pegel |
+| `speechStarts`, `chunks`, `speechEnds` | Zahlen | Sprechbeginn, gesendete Stücke, Sprechende |
+| `begins`, `played` | Zahlen | Wiedergabe begonnen bzw. bestätigt |
+| `greeting` | `keine`, `erhalten`, `begonnen`, `gespielt` | Stand der Begrüßung im Browser |
+| `env` | `huelle`, `webapp`, `safari`, `browser` | tybo-ios, installierte Web-App, Safari am iPhone/iPad, sonst |
+| `session`, `sessionState` | Typ bzw. Zustand von `navigator.audioSession` oder `keine` | Audio-Sitzung (#280) |
+| `route` | `audio`, `direkt` | Ton über `<audio>` (#280) oder direkt aus dem AudioContext |
+| `resumes`, `rebuilds`, `fallback` | Zahl, Zahl, ja/nein | Eingriffe des Wächters: fortgesetzt, neu aufgebaut, Browser-Stimme statt Server-Ton |
+| `muted`, `hidden` | ja/nein | Stumm per Knopf, Seite im Hintergrund |
+
+Wächter im Browser: Steht die Uhr des AudioContext oder schweigt das
+Aufnahme-Worklet 2,5 s, setzt er den Kontext fort; hilft das nicht, baut er
+die Aufnahme einmal neu auf (neuer AudioContext, das offene Mikrofon bleibt).
+Bleibt der Ton danach stehen, zeigt der Hörer „Ich höre dich nicht: Mikrofon
+prüfen“, ein Tipp auf die Ansicht baut neu auf, und die Sätze spricht die
+Browser-Stimme (bestätigt mit `played`, der Server-Ton fällt weg). Ist die
+Mikrofon-Spur 5 s vom System stumm oder kommt kein Kanal an, baut er einmal
+neu auf (mit neuem Mikrofon), danach der Hinweis.

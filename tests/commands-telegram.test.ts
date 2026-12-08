@@ -18,6 +18,11 @@ import { runFallbackChain } from "../src/lib/fallback/chain";
 import { goalsList } from "../src/lib/memory/format";
 import { setSettingsPath } from "../src/lib/settings";
 import { tmpdir } from "node:os";
+import { createBotCommandServices } from "../src/app/command-services";
+import { getTopicPurposesForChat } from "../src/agents/base";
+import { createRoutineFromSession } from "../src/lib/session-routine";
+import { agySidepath } from "./agy-sidepath-fixture";
+import { AGY_ERROR_TEXT } from "../src/lib/engines/agy-errors";
 
 type Sent = { text: string; other?: Record<string, unknown> };
 
@@ -91,6 +96,24 @@ async function run(
 
 const html = (markdown: string): Sent => ({ text: markdownToTelegramHTML(markdown), other: { parse_mode: "HTML" } });
 
+test.each(["budget", "account", "quota"] as const)("/routine meldet agy-%s im Telegram-Befehl konkret, ohne Erfolgsbericht oder falschen Log-Verweis", async reason => {
+  const s = agySidepath(reason === "budget" ? "apiKey" : "account");
+  try {
+    if (reason === "budget") process.env.DAILY_API_BUDGET = "0";
+    if (reason === "account") s.block();
+    const replies = await run("/routine", { services: fakeServices({ sessionsForKey: async () => [s.session],
+      createRoutine: () => createRoutineFromSession(s.session, "", { getEngine: s.getEngine, log: async () => {},
+        getSettings: () => ({ engine: { backups: reason === "quota" ? [{ engine: "codex" }] : [] } }), readSwitchState: s.quota }),
+    }) });
+    expect(replies).toHaveLength(2);
+    if (reason === "quota") expect(replies[1].text).toContain("gesperrt bis");
+    else expect(replies[1]).toEqual(html(AGY_ERROR_TEXT[reason === "budget" ? "budget_exhausted" : "account_blocked"]));
+    expect(replies[1].text).not.toContain("telegram-relay.error.log");
+    expect(replies[1].text).not.toContain("Routine erfolgreich");
+    expect(s.fake.modelSpawns).toHaveLength(0);
+  } finally { s.restore(); }
+});
+
 test("/start begrüßt auf Deutsch mit /help, /new und /stop; Payload startet keinen Turn", async () => {
   const agentTurns: string[] = [];
   const expected = [{ text: "Hallo! Ich bin tybo. Schreib mir, wobei ich dir helfen kann.\n\n/help zeigt alle Befehle.\n/new startet das Gespräch mit frischem Kontext.\n/stop bricht die laufende Antwort oder Ziel-Arbeit ab." }];
@@ -129,12 +152,31 @@ describe("Telegram: feste Antworttexte", () => {
   test("/topics mit und ohne Topic", async () => {
     const inTopic = await run("/topics", { topicId: 3 });
     const expected =
-      "**Topic-Mapping fuer diesen Chat:**\n- Geld (3) → finance\n- Topic 12 → research\n\nDieses Topic: **Geld (3)** (Agent: finance).\n\nAnpassen: `config/topics.json` (greift ohne Neustart), Format siehe `config/topics.example.json`.";
+      "**Topic-Mapping fuer diesen Chat:**\n- Geld (3) → finance\n- Topic 12 → research\n\nDieses Topic: **Geld (3)** (Agent: finance).\n\nAgent und optionaler Zweck: `config/topics.json`. Änderungen greifen ohne Neustart, der Zweck ab dem nächsten Turn auch in laufenden Sessions. Format siehe `config/topics.example.json`.";
     expect(inTopic).toEqual([html(expected)]);
     const noMap = await run("/topics", { topicId: 99 });
     expect(noMap[0].text).toBe(markdownToTelegramHTML(expected.replace("Dieses Topic: **Geld (3)** (Agent: finance).", "Dieses Topic: **Topic 99** (kein Mapping, Agent: general).")));
     const dm = await run("/topics");
     expect(dm[0].text).toContain("Dieser Chat hat keine Topics (DM/Gruppe ohne Foren-Modus).");
+  });
+
+  test.each(["telegram", "web", "terminal"] as const)("/topics zeigt den Zweck über den gemeinsamen Dienst: %s", async channel => {
+    const replies: string[] = [];
+    const match = commandRegistry.match("/topics", channel)!;
+    await match.command.run({
+      channel, chatId: "-1001", topicId: 3, sessionKey: "topic:-1001:3", agent: "general", name: "topics", args: "", text: "/topics",
+      services: fakeServices({ topicPurposes: (chat): Record<string, string> => chat === "-1001" ? { "3": "Haushalt und Sparplan" } : {} }),
+      reply: async text => { replies.push(text); }, notice: async () => {}, buttons: async () => {}, working: () => () => {},
+      resetSession: async () => ({ status: "unavailable" }), agentTurn: async () => undefined, boardMeeting: async () => {},
+    });
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toContain("Geld (3) → finance\n  Zweck: Haushalt und Sparplan");
+    expect(replies[0]).toContain("Topic 12 → research\n\n");
+    expect(replies[0]).not.toContain("[object Object]");
+  });
+
+  test("Produktions-Dienste liefern den frisch gelesenen Zweck getrennt vom Agenten", () => {
+    expect(createBotCommandServices({ routineMenu: async () => false }).topicPurposes).toBe(getTopicPurposesForChat);
   });
 
   test("/new und /reset", async () => {
@@ -171,7 +213,7 @@ describe("Telegram: feste Antworttexte", () => {
     expect(hints).toEqual(["neu|jeden Montag"]);
     const failing = fakeServices({ sessionsForKey: async () => sessions, createRoutine: async () => ({ isError: true, text: "x" }) });
     expect((await run("/routine", { services: failing }))[1]).toEqual(
-      html("Die Routine-Destillation ist fehlgeschlagen. Details: logs/telegram-relay.error.log")
+      html("Die Routine-Destillation ist fehlgeschlagen.")
     );
   });
 

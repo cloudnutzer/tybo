@@ -66,6 +66,7 @@
 
 import { join } from "node:path";
 import { loadWebConfig } from "../src/web/config";
+import { askTimeoutMs } from "../src/web/ask";
 import { DEFAULT_PUSH_SUBJECT, generateVapidKeys } from "../src/web/push";
 import type { PushDeps } from "../src/web/push-api";
 import {
@@ -73,6 +74,7 @@ import {
   createDemoInstructions,
   createDemoCommands,
   createDemoEngines,
+  demoSessionKey,
   DEMO_ENGINE_HINT,
   createDemoVoice,
   createDemoSpeech,
@@ -95,6 +97,7 @@ import { DEMO_VOICE_AGENT_SDK } from "../src/web/demo-voice-sdk";
 import { createFakeChat } from "../src/web/fake-chat";
 import { createWebServer } from "../src/web/server";
 import { UploadStore } from "../src/web/uploads";
+import { createDemoInbox } from "../src/web/demo-inbox";
 import type { TelegramLiveEvent } from "../src/web/telegram";
 
 const result = loadWebConfig(process.env);
@@ -133,11 +136,15 @@ if (process.env.WEB_DEV_PIPELINES_STALE === "1") {
 }
 
 let stop: () => Promise<void>;
+const askWaitMs = askTimeoutMs(process.env.WEB_ASK_TIMEOUT_MS);
+// Nur der Schein-Motor: gezielt schnelle oder langsame Antworten für Kurzbefehle.
+const delay = Number(process.env.WEB_DEV_CHAT_DELAY_MS);
+const chatTiming = Number.isFinite(delay) && delay >= 0 ? { delayMs: delay, stepMs: 0 } : {};
 if (process.env.WEB_DEV_DEMO === "1") {
   let demo;
   try {
-    const engineExample = { notice: DEMO_ENGINE_HINT, replyInfo: { engine: "codex" as const, model: "gpt-6-astra" } };
-    demo = await startDemoServer(result.config, { chat: createFakeChat(engineExample), telegramChat: createFakeChat(engineExample), pipelines, push: await devPush() });
+    const engineExample = { ...chatTiming, notice: DEMO_ENGINE_HINT, replyInfo: { engine: "codex" as const, model: "gpt-6-astra" } };
+    demo = await startDemoServer(result.config, { chat: createFakeChat(engineExample), telegramChat: createFakeChat(engineExample), askTimeoutMs: askWaitMs, pipelines, push: await devPush() });
   } catch (e) {
     console.error(`[web] Demo startet nicht: ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);
@@ -150,7 +157,14 @@ if (process.env.WEB_DEV_DEMO === "1") {
   const dataRoot = join(import.meta.dir, "..", "data");
   // Topics, Agenten-Katalog und Einstellungen als eine Attrappe im Speicher (Issue #50)
   const demoChoices = createDemoChoices(Date.now(), 1);
-  const demoAgents = createDemoAgents({ seed: false });
+  const agyAuth = process.env.WEB_DEV_AGY_ACCOUNT === "1" ? "account" : "apiKey";
+  const demoAgents = createDemoAgents({ seed: false, agyAuth });
+  const demoChatOptions = { ...chatTiming, replyInfo: (id: string, agent: string) => {
+    const data = demoAgents.settings.data();
+    const key = demoSessionKey(id);
+    const engine = (key && data.engine?.topics?.[key]) || data.agents?.[agent]?.engine || data.engine?.default;
+    return engine === "agy" && agyAuth === "apiKey" ? { engine: "agy" as const, model: data.engine?.agy?.model ?? "gemini-4-neon", accounting: "usage" as const } : {};
+  } };
   const demoTopics = demoAgents.topics;
   const { telegram, topics } = demoTopics;
   // Sprechmodus mit echter Sprach-Schnittstelle (Issue #250): nur geladen, wenn der Schalter gesetzt ist
@@ -171,11 +185,16 @@ if (process.env.WEB_DEV_DEMO === "1") {
     ...(process.env.WEB_DEV_WIZARD_STEP_MS ? { stepMs: Number(process.env.WEB_DEV_WIZARD_STEP_MS) } : {}),
   });
   const server = await createWebServer(result.config, {
+    notifyLoginLock: async () => { console.log("[web:dev] Login-Gesamtsperre: Nutzermeldung nur protokolliert."); },
+    askTimeoutMs: askWaitMs,
+    inboxStorage: createDemoInbox(),
+    inboxFile: join(dataRoot, "web-dev", "web-inbox.sqlite"),
     sessionFile: join(dataRoot, "web-sessions.json"),
+    deviceFile: join(dataRoot, "web-devices.json"),
     // Terminal-Zugang (Issue #59): eigene Datei, nie data/cli-token des Bots
     cliTokenFile: join(dataRoot, "web-dev", "cli-token"),
     dataDir: join(dataRoot, "web"),
-    chat: createFakeChat(),
+    chat: createFakeChat(demoChatOptions),
     telegram,
     telegramConfigured: true,
     telegramLive: {
@@ -184,12 +203,12 @@ if (process.env.WEB_DEV_DEMO === "1") {
         return () => listeners.delete(listener);
       },
     },
-    telegramChat: withDemoAutoTitle(createFakeChat(), demoTopics, event => {
+    telegramChat: withDemoAutoTitle(createFakeChat(demoChatOptions), demoTopics, event => {
       for (const listener of [...listeners]) listener(event);
     }),
     topics,
     // Status-Attrappe: "Jetzt neu starten" schreibt nie den echten Marker (Issue #37)
-    status: createDemoStatus(),
+    status: createDemoStatus({ agyAuth }),
     // Routinen (Issue #284): feste Beispieldaten, nie launchctl oder pm2 des Rechners
     routines: createDemoRoutines(),
     jobs: createDemoJobs(demoChoices, { id: "topic-1", name: "General" }),
@@ -203,7 +222,7 @@ if (process.env.WEB_DEV_DEMO === "1") {
     // nie config/settings.json oder config/agent-overrides.json des Checkouts
     settings: realSpeech ? realSpeech.settings : demoAgents.settings,
     // Motor (Issue #126): Standard und Ausnahmen aus denselben Demo-Einstellungen, feste Verfügbarkeit
-    engines: createDemoEngines(demoAgents.settings),
+    engines: createDemoEngines(demoAgents.settings, { agyAuth }),
     // Sprechmodus (Issue #248): feste Demo-Anbieter, keine echte Prüfung; mit WEB_DEV_SPEECH=real die echte Kette
     voice: realSpeech ? realSpeech.voice : createDemoVoice(demoAgents.settings),
     // Sprechmodus (Issue #249): jede Äußerung ergibt einen festen Text, vorgelesen wird im Browser;
@@ -211,7 +230,7 @@ if (process.env.WEB_DEV_DEMO === "1") {
     speech: realSpeech ? realSpeech.port : createDemoSpeech(),
     agentCatalog: demoAgents.catalog,
     instructions: createDemoInstructions(),
-    models: createDemoModels(),
+    models: createDemoModels(agyAuth),
     // /new aus tybo (Issue #61): keine echten Sessions in web:dev
     resetConversation: demoSessionReset,
     // Befehlsliste (Issue #77): echtes Register, ausgeführt wird nichts

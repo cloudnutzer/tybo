@@ -1,8 +1,10 @@
 /** Rechte im Chat: nur Projekteinstellungen und Netzadressen lesen, keine Motoren starten. */
 import { BRAND } from "../../brand";
 import { codexSandbox } from "../../lib/engines/codex";
-import { DEFAULT_OPENCODE_PERMISSION, engineBackups, type SelectableEngine } from "../../lib/settings";
-import { readSetupSettings, SETUP_ENGINE_LABELS, setupEngine } from "../engine";
+import { agyRightsProblem } from "../../lib/engines/agy-release";
+import { AGY_RIGHTS_TEXT } from "../../web/tool-parity-types";
+import { DEFAULT_OPENCODE_PERMISSION, engineBackups, type ConfiguredEngine } from "../../lib/settings";
+import { readSetupSettings, SETUP_ENGINE_LABELS, setupAgySelected, setupEngine } from "../engine";
 import { publicNetwork } from "../network";
 import type { Finding, SpecialCheck } from "./report";
 
@@ -28,7 +30,9 @@ export const rightsCheck: SpecialCheck = {
     const { engine } = await setupEngine(ctx, settings);
     const backups = engineBackups(settings);
     const agentEngines = [...new Set(Object.values(settings.agents ?? {}).flatMap(agent => agent.engine ? [agent.engine] : []))];
-    const selected = new Set<SelectableEngine>([engine, ...backups.map(stage => stage.engine), ...agentEngines]);
+    const topicEngines = [...new Set(Object.values(settings.engine?.topics ?? {}))];
+    const selected = new Set<ConfiguredEngine>([engine, ...backups.map(stage => stage.engine), ...agentEngines, ...topicEngines]);
+    if (await setupAgySelected(ctx)) selected.add("agy");
     found.push({ label: "Standard-Motor", status: "pass", detail: SETUP_ENGINE_LABELS[engine] });
     if (!backups.length) found.push({ label: "Ersatzstufen", status: "pass", detail: "Keine eingestellt." });
     backups.forEach((stage, i) => found.push({
@@ -37,10 +41,14 @@ export const rightsCheck: SpecialCheck = {
       detail: `${SETUP_ENGINE_LABELS[stage.engine]}${stage.engine === "claude" && stage.model ? ` (${stage.model})` : ""}${stage.engine === "claude" && stage.effort ? `, Effort ${stage.effort}` : ""}`,
     }));
     if (agentEngines.length) found.push({ label: "Motoren je Agent", status: "pass", detail: agentEngines.map(id => SETUP_ENGINE_LABELS[id]).join(", ") });
+    if (topicEngines.length) found.push({ label: "Motoren je Gespräch", status: "pass", detail: topicEngines.map(id => SETUP_ENGINE_LABELS[id]).join(", ") });
     // Auch bei abgeschalteter Limit-Automatik springen Ersatzstufen bei Fehlern ein.
-    const selectionNote = (id: SelectableEngine) => selected.has(id)
-      ? "Als Standard, Ersatzstufe oder je Agent eingestellt."
-      : `Nicht als Standard, Ersatzstufe oder je Agent eingestellt; gilt auch bei /motor ${id}.`;
+    const selectionNote = (id: ConfiguredEngine) => selected.has(id)
+      ? "Als Standard, Ersatzstufe, je Agent oder Gespräch eingestellt."
+      : `Nicht als Standard, Ersatzstufe, je Agent oder Gespräch eingestellt; gilt auch bei /motor ${id}.`;
+
+    found.push({ label: "agy", status: selected.has("agy") ? "warn" : "pass",
+      detail: `${agyRightsProblem(settings.engine?.agy?.sandbox) ?? AGY_RIGHTS_TEXT} ${selectionNote("agy")}` });
 
     const sandbox = codexSandbox(settings);
     const sandboxText = {

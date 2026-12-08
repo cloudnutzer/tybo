@@ -18,7 +18,7 @@ import {
   takeExpiredSession,
   type BotSession,
 } from "../src/lib/session-manager";
-import { prepareClaudeCall, runJsonTurn, type ChatTurnDeps } from "../src/lib/chat-turn";
+import { finalizeClaudeSession, prepareClaudeCall, runJsonTurn, type ChatTurnDeps } from "../src/lib/chat-turn";
 import { createClaudeEngine, type Engine, type EngineId, type EngineRequest } from "../src/lib/engines";
 import type { ClaudeOptions, ClaudeResult } from "../src/lib/claude";
 import { sessionKeyFor } from "../src/lib/store/message-rules";
@@ -70,6 +70,48 @@ async function writeLegacy(entries: ReturnType<typeof legacyEntry>[]) {
 }
 
 const onDisk = async () => JSON.parse(await readFile(file, "utf8")) as Record<string, Record<string, unknown>>;
+
+describe("Kontext je Session (Issue #934)", () => {
+  const key = "dm:934";
+  const save = (id: string, value?: number) => finalizeClaudeSession(key, "general", {
+    engine: "claude", sessionId: id, text: "fertig", lastRequestContextTokens: value,
+  }, undefined, MODEL, { isSessionModeEnabled: () => true });
+
+  test("speichern, neu laden, bei fehlender Angabe behalten und bei neuer ID zurücksetzen", async () => {
+    await save("alt", 210000);
+    setSessionsFileForTests(file);
+    expect((await getSessionsForKey(key))[0].lastRequestContextTokens).toBe(210000);
+    await save("alt");
+    expect((await getSessionsForKey(key))[0].lastRequestContextTokens).toBe(210000);
+    await save("alt", 40000);
+    expect((await getSessionsForKey(key))[0].lastRequestContextTokens).toBe(40000);
+    await save("neu");
+    expect((await getSessionsForKey(key))[0].lastRequestContextTokens).toBeUndefined();
+    await save("neu", 0);
+    expect((await onDisk())[`${key}:general`].lastRequestContextTokens).toBe(0);
+  });
+
+  test("normalizeSession akzeptiert nur endliche nichtnegative Zahlen", () => {
+    for (const lastRequestContextTokens of [-1, NaN, Infinity, "200000", null]) {
+      const raw = { ...legacyEntry(key, "general", "alt"), lastRequestContextTokens };
+      expect(normalizeSession(raw as never).lastRequestContextTokens).toBeUndefined();
+    }
+    for (const lastRequestContextTokens of [0, 200000]) {
+      expect(normalizeSession({ ...legacyEntry(key, "general", "alt"), lastRequestContextTokens }).lastRequestContextTokens).toBe(lastRequestContextTokens);
+    }
+  });
+
+  test("Turnverbrauch der anderen Motoren wird nicht als Kontext gespeichert", async () => {
+    for (const engine of ["codex", "opencode", "api", "agy"] as const) {
+      const result = { engine, sessionId: `s-${engine}`, text: "ok", usage: { inputTokens: 900000 } };
+      const recorded: unknown[][] = [];
+      await finalizeClaudeSession(key, "general", result, undefined, MODEL, {
+        isSessionModeEnabled: () => true, recordSessionTurn: async (...args) => { recorded.push(args); return true; },
+      });
+      expect(recorded[0][11]).toEqual({ lastRequestContextTokens: undefined, timedOut: undefined });
+    }
+  });
+});
 
 describe("Übergabenotizen (Issue #658)", () => {
   const key = "topic:-100658:1";

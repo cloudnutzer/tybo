@@ -8,6 +8,7 @@ import { addAgentOverride, clearAgentOverrides, getAgentOverrides, listAllOverri
 import { isActiveAgent, listAgentNames } from "../agents/catalog";
 import { resolveCommandAgentName } from "../agents/command-agent";
 import { getTopicMappingForChat } from "../agents";
+import { getTopicPurposesForChat } from "../agents/base";
 import { requestBoardStop } from "../lib/board-meeting";
 import type { CommandServices } from "../lib/commands/types";
 import { engineCommandServices } from "../lib/engine-choice";
@@ -47,6 +48,7 @@ export function createBotCommandServices(deps: BotCommandServicesDeps): CommandS
     clearAgentOverrides: (agent, onWriteStart) => clearAgentOverrides(agent, undefined, onWriteStart),
     removeLastAgentOverride: (agent, onWriteStart) => removeLastAgentOverride(agent, undefined, onWriteStart),
     topicMapping: getTopicMappingForChat,
+    topicPurposes: getTopicPurposesForChat,
     topicNames: getTopicNames,
     learn: learnFromSource,
     // /credit und /plan (Issue #346): Abo-Zähler und Motorläufe aus spend/credit.ts

@@ -58,10 +58,11 @@ import { whenText } from "./lib/routines/format";
 import { summarizePunctuality, type PunctualSummary } from "./lib/routines/punctual";
 import { systemTimeZone } from "./lib/routines/schedule";
 import { evaluateTokenScan, scanLogsForTokens } from "./lib/log-token-scan";
-import { telegramTokensFromEnv } from "./lib/telegram-token-mask";
+import { logSecretsFromEnv } from "./lib/telegram-token-mask";
 import { outboxDelivered } from "./lib/channels";
 import type { SendAndRecordInput, SendAndRecordResult } from "./lib/outbox";
 import { describeStatus, fetchRelayStatus, STATUS_TIMEOUT_MS, type CommandRunner as RelayRunner, type RelayStatus } from "./lib/sip-relay/status";
+import { AUDIT_CHECK, AUDIT_CHECK_TIMEOUT_MS, checkDependencyAudit, type AuditDeps } from "./lib/health/dependency-audit";
 
 // ---------------------------------------------------------------------------
 // Typen und Rahmen
@@ -323,8 +324,8 @@ async function checkLogFresh(now: number): Promise<CheckResult> {
 }
 
 /**
- * Log-Stände für das 24-Stunden-Fenster: die Logs haben keine Zeitstempel
- * pro Zeile. Jeder Lauf merkt sich die Dateigröße; gezählt wird ab dem Stand,
+ * Log-Stände für das 24-Stunden-Fenster: ältere Logzeilen haben keine
+ * Zeitstempel (erst seit Issue #933). Jeder Lauf merkt sich die Dateigröße; gezählt wird ab dem Stand,
  * der mindestens 24 Stunden alt ist (sonst ab dem ältesten), neue Datei oder
  * kleiner geworden: ab Anfang.
  */
@@ -335,6 +336,8 @@ export interface LogSnapshot {
 
 export interface HealthState {
   logs: Record<string, LogSnapshot[]>;
+  /** Erst nach zugestelltem Bericht gespeichert; alte Stände haben das Feld noch nicht. */
+  auditReported?: string[];
 }
 
 export function pickBaseline(snapshots: LogSnapshot[], size: number, now: number): { offset: number; since: number | null } {
@@ -362,11 +365,14 @@ export function nextSnapshots(snapshots: LogSnapshot[], size: number, now: numbe
 export function readState(path: string = STATE_FILE): HealthState {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
-    if (parsed && typeof parsed.logs === "object") return parsed as HealthState;
+    if (parsed && parsed.logs && typeof parsed.logs === "object" && !Array.isArray(parsed.logs)) return {
+      logs: parsed.logs,
+      auditReported: Array.isArray(parsed.auditReported) ? parsed.auditReported.filter((id: unknown) => typeof id === "string") : [],
+    };
   } catch {
     // erster Lauf oder kaputt: von vorn
   }
-  return { logs: {} };
+  return { logs: {}, auditReported: [] };
 }
 
 function readFrom(path: string, offset: number): string {
@@ -420,11 +426,12 @@ export async function checkErrorLog(now: number, state: HealthState, nextState: 
 }
 
 /**
- * Bot-Token in logs/ (Issue #526): alle Dateien samt .gz-Archiven, Muster
- * und bekannte Werte; gemeldet werden nur Datei und Anzahl
+ * Geheimnisse in logs/ (Issue #526, #948): alle Dateien samt .gz-Archiven,
+ * Muster und bekannte Werte (Bot-Tokens, geheim benannte Variablen der .env);
+ * gemeldet werden nur Datei und Anzahl, ein Fund als Problem
  */
 export async function checkTokenInLogs(env: Env, logsDir: string = join(PROJECT_ROOT, "logs")): Promise<CheckResult> {
-  return { name: "Telegram-Token im Log", ...evaluateTokenScan(await scanLogsForTokens(logsDir, telegramTokensFromEnv(env))) };
+  return { name: "Geheimnis im Log", ...evaluateTokenScan(await scanLogsForTokens(logsDir, logSecretsFromEnv(env))) };
 }
 
 // ---------------------------------------------------------------------------
@@ -907,15 +914,15 @@ function pidAlive(pid: number | undefined): boolean {
 
 /** Laufende Jobs über ihrer Frist oder ohne lebenden Wächter */
 export function findStuckJobs(jobs: JobStatus[], now: number, alive: (pid: number | undefined) => boolean = pidAlive): { running: number; stuck: string[] } {
-  const active = jobs.filter(j => j.phase === "starting" || j.phase === "running");
+  const active = jobs.filter(j => j.phase === "queued" || j.phase === "starting" || j.phase === "running");
   const stuck: string[] = [];
   for (const j of active) {
     const start = Date.parse(j.startedAt ?? j.runCreatedAt ?? j.createdAt);
-    const over = Number.isFinite(start) && now - start + (j.budgetUsedMs ?? 0) > j.maxHours * 60 * 60 * 1000 + JOB_GRACE_MS;
+    const over = j.phase === "running" && Number.isFinite(start) && now - start + (j.budgetUsedMs ?? 0) > j.maxHours * 60 * 60 * 1000 + JOB_GRACE_MS;
     const orphaned = j.watcher ? !alive(j.watcher.pid) : false;
     if (over || orphaned) stuck.push(`${j.title.slice(0, 40)} (${over ? "über der Frist" : "Wächter tot"})`);
   }
-  return { running: active.length, stuck };
+  return { running: active.filter(j => j.phase !== "queued").length, stuck };
 }
 
 async function checkJobs(now: number): Promise<CheckResult> {
@@ -1092,6 +1099,7 @@ export function plannedChecks(options: {
   alive?: BotAliveDeps;
   /** Standard-Motor und Probeaufruf; fehlt: echte Zugriffe */
   engine?: EngineLineDeps;
+  audit?: AuditDeps;
 }): PlannedCheck[] {
   const { withModel, env, now, state, nextState, maintenance } = options;
   const alive = options.alive ?? realBotAliveDeps(env);
@@ -1102,7 +1110,7 @@ export function plannedChecks(options: {
     { name: BOT_HEALTH_CHECK, fn: () => checkHealthPort(env, alive) },
     { name: "Bot-Log frisch", fn: () => checkLogFresh(now) },
     { name: "Fehler im Log (24h)", fn: () => checkErrorLog(now, state, nextState) },
-    { name: "Telegram-Token im Log", fn: () => checkTokenInLogs(env), timeoutMs: 60_000 },
+    { name: "Geheimnis im Log", fn: () => checkTokenInLogs(env), timeoutMs: 60_000 },
     { name: "Telegram", fn: () => checkTelegram(env) },
     { name: ENGINE_CHECK, fn: () => checkEngineLine(withModel, engine), timeoutMs: CLAUDE_TIMEOUT_MS },
     { name: "Supabase REST", fn: () => checkSupabaseRest(sb, env) },
@@ -1122,6 +1130,7 @@ export function plannedChecks(options: {
     { name: "Datenablagen", fn: () => checkStoredData(maintenance.root), timeoutMs: 60_000 },
     { name: "Wartung", fn: () => checkMaintenance(now, maintenance) },
     { name: "Software-Updates", fn: () => checkSoftwareUpdate(now) },
+    { name: AUDIT_CHECK, fn: () => checkDependencyAudit(now, state, nextState, options.audit ?? { root: PROJECT_ROOT, run }), timeoutMs: AUDIT_CHECK_TIMEOUT_MS },
     { name: "Dienst-Versionen", fn: () => checkServiceVersions(maintenance), timeoutMs: 60_000 },
     { name: "Hintergrund-Jobs", fn: () => checkJobs(now) },
     { name: "Routinen", fn: async () => evaluateRoutines(readRoutinesSummary(PROJECT_ROOT)) },
@@ -1133,7 +1142,7 @@ export async function runHealthChecks(options: { withModel: boolean; env?: Env; 
   const env = options.env ?? process.env;
   const now = options.now ?? Date.now();
   const state = readState();
-  const nextState: HealthState = { logs: { ...state.logs } };
+  const nextState: HealthState = { logs: { ...state.logs }, auditReported: [...(state.auditReported ?? [])] };
 
   const checks = plannedChecks({ withModel: options.withModel, env, now, state, nextState, maintenance: realMaintenanceCheckDeps() });
   const groups = await Promise.all(checks.map(c => runCheck(c.name, c.fn, c.timeoutMs)));
@@ -1157,8 +1166,8 @@ export interface NightlyDeps {
 }
 
 /**
- * Ein Lauf: prüfen, Bericht bauen, Stand speichern, Bericht genau einmal
- * senden (außer mit --no-send). Ein stehender Bot ist eine ❌-Zeile in
+ * Ein Lauf: prüfen, Bericht bauen, genau einmal senden und dann den Stand
+ * speichern. --no-send verbraucht keine Meldung. Ein stehender Bot ist eine ❌-Zeile in
  * diesem Bericht, keine eigene Meldung.
  */
 export async function runNightly(argv: string[], deps: NightlyDeps, now: Date = new Date()): Promise<number> {
@@ -1168,7 +1177,6 @@ export async function runNightly(argv: string[], deps: NightlyDeps, now: Date = 
   const report = formatReport(results, now, deps.timeZone);
   deps.out(`[${now.toISOString()}] Nachtcheck`);
   deps.out(report);
-  await deps.saveState(state).catch(err => deps.err(`[health] Stand nicht gespeichert: ${errorText(err)}`));
   if (!send) return 0;
 
   const sent = await deps.send({ source: "nachtcheck", text: report, format: "plain" });
@@ -1176,6 +1184,7 @@ export async function runNightly(argv: string[], deps: NightlyDeps, now: Date = 
     deps.err(`[health] Report nicht zugestellt: ${redact(sent.error?.message ?? "unbekannt")}`);
     return 1;
   }
+  await deps.saveState(state).catch(err => deps.err(`[health] Stand nicht gespeichert: ${errorText(err)}`));
   deps.out("[health] Report gesendet");
   return 0;
 }

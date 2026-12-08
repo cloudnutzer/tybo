@@ -73,22 +73,22 @@ function readLedger(path: string, onError = () => console.error("[Codex] Skill-L
 }
 
 /** Nur den begrenzten Dateianfang lesen, niemals den Skill-Inhalt umschreiben. */
-function skillHead(path: string): { name?: string } | undefined {
+export function skillHead(path: string, onError?: (error?: unknown) => void): { name?: string } | undefined {
   let fd: number | undefined;
   try {
-    if (!statSync(path).isFile()) return;
+    if (!statSync(path).isFile()) { onError?.(); return; }
     fd = openSync(path, "r");
     const buffer = Buffer.alloc(HEAD_BYTES);
     const text = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString("utf8").replace(/^\uFEFF/, "");
     const lines = text.split(/\r?\n/);
-    if (lines[0] !== "---") return;
+    if (lines[0] !== "---") { onError?.(); return; }
     const end = lines.findIndex((line, index) => index > 0 && line === "---");
-    if (end < 0) return;
+    if (end < 0) { onError?.(); return; }
     const head = Bun.YAML.parse(lines.slice(1, end).join("\n")) as Record<string, unknown> | null;
-    if (!head || typeof head.description !== "string" || !head.description.trim()) return;
-    if (head.name !== undefined && (typeof head.name !== "string" || !head.name.trim())) return;
+    if (!head || typeof head.description !== "string" || !head.description.trim()) { onError?.(); return; }
+    if (head.name !== undefined && (typeof head.name !== "string" || !head.name.trim())) { onError?.(); return; }
     return { name: typeof head.name === "string" ? head.name.trim() : undefined };
-  } catch { return; } finally { if (fd !== undefined) closeSync(fd); }
+  } catch (error) { onError?.(error); return; } finally { if (fd !== undefined) closeSync(fd); }
 }
 
 function children(path: string): string[] {

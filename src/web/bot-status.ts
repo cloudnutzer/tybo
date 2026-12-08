@@ -13,18 +13,23 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { activeEngineCallCount, inspectEngine, type EngineId, type EngineStatus } from "../lib/engines";
-import { configuredEngine, agentEngineSetting, engineLabel, engineModelAndEffort, SELECTABLE_ENGINES, sessionModel } from "../lib/engine-choice";
+import { configuredEngine, agentEngineSetting, engineLabel, engineModelAndEffort, TOOL_STATUS_ENGINES, sessionModel } from "../lib/engine-choice";
 import { toAvailability } from "./bot-engines";
 import { activeExecutionCount } from "../lib/execution-context";
 import { detectSupervisor, RESTART_MARKER, requestRestart } from "../lib/restart-request";
 import { isSessionModeEnabled, listStoredSessions, SESSION_IDLE_MS } from "../lib/session-manager";
+import { sessionMaxContextTokens } from "../lib/session-context";
 import { searchDisplayState } from "../setup/search-record";
 import { currentIntakeView, intakeStatePath } from "../lib/telegram-intake";
-import { createToolParitySnapshot, toolGapsResponse, type ToolParitySnapshot } from "../lib/engines/tool-parity";
+import { createToolParityInput, createToolParitySnapshot, toolGapsResponse, type ToolParitySnapshot } from "../lib/engines/tool-parity";
+import { getSettings } from "../lib/settings";
+import { inspectClaudePermissions } from "../lib/claude-permissions";
+import type { ClaudePermissions } from "./claude-permission-types";
 import {
   countResumableSessions,
   keyStatus,
   storageBackend,
+  statusEngine,
   type SessionCounts,
   type StatusPort,
   type StoredSession,
@@ -83,6 +88,7 @@ export async function restartMarkerPresent(file: string): Promise<boolean> {
 export interface BotStatusDeps {
   env: Env;
   projectRoot: string;
+  home: string;
   gitHead(): Promise<string>;
   readPackageJson(): string;
   startedAt: number;
@@ -106,14 +112,17 @@ export interface BotStatusDeps {
   toolParity(): ToolParitySnapshot;
   /** Zustand des Telegram-Eingangs dieses Prozesses (Issue #562), Standard aus data/telegram-intake.json */
   telegramIntake(): Promise<TelegramIntakeStatus | null>;
+  claudePermissions(): Promise<ClaudePermissions>;
   now(): number;
 }
 
 export function createBotStatus(env: Env = process.env, overrides: Partial<BotStatusDeps> = {}): StatusPort {
   const root = overrides.projectRoot ?? (env.GO_PROJECT_ROOT || process.cwd());
+  const home = overrides.home ?? env.HOME;
   const d: BotStatusDeps = {
     env,
     projectRoot: root,
+    home: home ?? "",
     gitHead: async () =>
       (await execFileAsync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, timeout: 5000 })).stdout,
     readPackageJson: () => readFileSync(join(root, "package.json"), "utf8"),
@@ -132,9 +141,14 @@ export function createBotStatus(env: Env = process.env, overrides: Partial<BotSt
     requestRestart: note => requestRestart(note),
     semanticSearch: () => searchDisplayState(root, env),
     inspectEngine,
-    toolParity: createToolParitySnapshot,
+    toolParity: () => createToolParitySnapshot(createToolParityInput(root, env, getSettings())),
     // Nur der Zustand, den dieser Prozess geschrieben hat
     telegramIntake: () => currentIntakeView(intakeStatePath(root), pid => pid === process.pid),
+    claudePermissions: async () => {
+      // Ohne Home im übergebenen Kontext keine Daten aus dem echten Benutzerordner lesen.
+      if (!home) throw new Error("Benutzerordner für Claude-Dateirechte unbekannt");
+      return inspectClaudePermissions({ root, home });
+    },
     now: Date.now,
     ...overrides,
   };
@@ -164,6 +178,7 @@ export function createBotStatus(env: Env = process.env, overrides: Partial<BotSt
         resumable: countResumableSessions(list, {
           sessionMode,
           idleMs: d.idleMs,
+          maxContextTokens: sessionMaxContextTokens(d.env.SESSION_MAX_CONTEXT_TOKENS ?? ""),
           modelFor: d.modelFor,
           engineFor: d.engineFor,
           now: d.now(),
@@ -180,7 +195,7 @@ export function createBotStatus(env: Env = process.env, overrides: Partial<BotSt
       let tools: ToolParitySnapshot | null;
       try { tools = d.toolParity(); } catch { tools = null; }
       return Promise.all(
-        SELECTABLE_ENGINES.map(async id => {
+        TOOL_STATUS_ENGINES.map(async id => {
           let availability: StatusEngineAvailability;
           try {
             availability = toAvailability(await d.inspectEngine(id));
@@ -188,13 +203,14 @@ export function createBotStatus(env: Env = process.env, overrides: Partial<BotSt
             availability = { engine: id, label: engineLabel(id), installed: false, loggedIn: false, message: `${engineLabel(id)} ließ sich nicht prüfen` };
           }
           try {
-            availability.tools = tools ? { inventory: tools.inventory(id), gaps: toolGapsResponse(tools.gaps(id)) } : null;
+            availability.tools = tools ? { inventory: tools.inventory(id), gaps: toolGapsResponse(tools.gaps(id), id) } : null;
           } catch { availability.tools = null; }
-          return availability;
+          return statusEngine(availability);
         })
       );
     },
     telegramIntake: () => d.telegramIntake(),
+    claudePermissions: () => d.claudePermissions(),
     now: () => d.now(),
   };
 }

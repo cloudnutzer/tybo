@@ -33,6 +33,7 @@ import { supabaseMessages } from "./supabase/messages";
 import { supabaseKnowledge } from "./supabase/knowledge";
 import { supabaseAssets } from "./supabase/assets";
 import { supabaseTasks } from "./supabase/tasks";
+import { withPromptMemoryCache } from "./prompt-memory-cache";
 import { fileMemory, memoryFilePath } from "./file/memory";
 
 export type { Backend, Store } from "./ports";
@@ -79,6 +80,7 @@ const MESSAGE_METHODS: MethodNames<MessageStore> = {
   search: true,
   searchWithFacts: true,
   history: true,
+  filePage: true,
   topicActivity: true,
   topicActivitySince: true,
   displayOnlyPage: true,
@@ -100,6 +102,7 @@ const MEMORY_METHODS: MethodNames<MemoryStore> = {
   completeGoal: true,
   cancelGoal: true,
   changedSince: true,
+  completedGoalsSince: true,
   factVectors: true,
   factSimilarities: true,
   matchingFacts: true,
@@ -159,9 +162,9 @@ function messagePart(backend: Backend): MessageStore {
 
 /** Gedächtnis: Supabase oder die Datei (#316), deren Ort beim Wählen gilt */
 function memoryPart(backend: Backend): MemoryStore {
-  if (backend === "supabase") return Object.freeze(supabaseMemory(getSupabase));
+  if (backend === "supabase") return Object.freeze(withPromptMemoryCache(supabaseMemory(getSupabase)));
   const path = memoryFilePath();
-  return Object.freeze(fileMemory(() => path));
+  return Object.freeze(withPromptMemoryCache(fileMemory(() => path)));
 }
 
 function buildStore(backend: Backend): Store {

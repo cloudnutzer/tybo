@@ -162,6 +162,8 @@ describe("Prüfung beim Start", () => {
       startSwitchWatch: () => () => {},
       installClaudeUsageMeasurement: () => () => {},
       startClaudeUsageWatch: () => () => {},
+      installAgyUsageMeasurement: () => () => {},
+      startAgyUsageWatch: () => () => {},
       every: () => {},
       log: l => void lines.push(l),
       warn: l => void lines.push(`WARN ${l}`),

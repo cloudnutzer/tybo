@@ -13,7 +13,7 @@ import type { GoalPort } from "./goals";
 import type { InstructionsPort } from "./instructions";
 import type { JobsPort } from "./jobs";
 import type { KeysPort } from "./keys";
-import type { ModelCatalog, OpenCodeModelsPort } from "./models";
+import type { ModelCatalog, OpenCodeModelsPort, AgyModelsPort } from "./models";
 import type { OpenRouterKeyPort } from "./openrouter-key";
 import type { PipelinesPort } from "./pipelines";
 import type { PushDeps } from "./push-api";
@@ -36,6 +36,18 @@ import type { VoiceClonePort } from "./voice-clone";
 import type { WebNoticeImportDeps } from "./web-notices";
 
 export interface WebServerDeps {
+  /** Einmal je Gesamtsperre an den Nutzer, im Bot über die Outbox. Ohne Meldeweg nur Log. */
+  notifyLoginLock?: () => Promise<unknown>;
+  /** Wartezeit der Kurzbefehle, Standard 20 Sekunden, höchstens 60 Sekunden. */
+  askTimeoutMs?: number;
+  askTiming?: import("./ask").AskTiming;
+  /** Dauerhafte Inbox-Annahme; ohne Port bleibt POST /api/inbox bei 503. */
+  inbox?: import("./inbox-types").InboxPort;
+  inboxStorage?: import("./inbox-storage").InboxStoragePort;
+  inboxFile?: string;
+  removeInboxConversation?: (id: string) => Promise<void>;
+  suspendInboxConversation?: (id: string) => Promise<() => void>;
+  reopenInboxConversation?: (id: string) => void;
   /** Tatsächlich gewählte Ablage, ohne Datenbank bleibt kein Nachrichtenverlauf dort. */
   storeBackend?: "file" | "supabase";
   deleteMessageHistory?: (chatId: string, sessionKey: string) => Promise<unknown>;
@@ -47,6 +59,10 @@ export interface WebServerDeps {
   files?: FilesDeps;
   /** Standard: data/web-sessions.json im Projekt */
   sessionFile?: string;
+  /** Gerätetokens; Standard neben der Sitzungsdatei, Demo im Temp-Ordner. */
+  deviceFile?: string;
+  /** Nur startDemoServer liefert diese Attrappe; im normalen Server keine Testroute. */
+  demoApns?: () => import("./demo-apns").DemoApnsMessage[];
   /**
    * Schlüsseldatei für den Terminal-Zugang (Issue #59). Nur wenn gesetzt,
    * legt der Server nach erfolgreichem Start einen neuen Schlüssel dort ab
@@ -201,6 +217,7 @@ export interface WebServerDeps {
    * meldet OpenCode als nicht abrufbar, das Feld bleibt frei eingebbar.
    */
   opencodeModels?: OpenCodeModelsPort;
+  agyModels?: AgyModelsPort;
   /**
    * Status und Neustart-Anforderung (Issue #37); in bot.ts createBotStatus
    * aus ./bot-status, in web:dev und Demo createDemoStatus (schreibt nie
@@ -277,6 +294,8 @@ export interface WebServerDeps {
    * Ohne ihn meldet GET /api/push available: false, die übrigen Routen 503.
    */
   push?: PushDeps;
+  /** APNs unabhängig von VAPID; ohne Sender bleiben vorhandene Anmeldungen verwaltbar. */
+  apns?: import("./apns").ApnsSender;
   /**
    * Meldungen für reine Web-Gespräche (Issue #227): Einträge unter web:<uuid>
    * aus dem Nachrichtenspeicher (notify, Jobs, pipeline-say mit
@@ -316,6 +335,8 @@ export interface WebServerDeps {
    * Verzeichnis (siehe src/web/demo.ts).
    */
   demo?: boolean;
+  /** Nur der eigene Prüf-Einstieg setzt dies zusammen mit demo; Passwort statt Demo-Sitzung und Access. */
+  review?: boolean;
 }
 
 /** Nachricht von außerhalb eines Turns in ein reines Web-Gespräch (Issue #117) */

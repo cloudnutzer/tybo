@@ -115,7 +115,7 @@ describe("createBotChat", () => {
     expect(state.coreCalls[0]).toMatchObject({ userMessage: "Was weißt du über mich?", chatId: "web:abc", agentName: "general" });
     expect(state.saved).toEqual([
       { chat_id: "web:abc", role: "user", content: "Was weißt du über mich?", metadata: { channel: "web", msgId: expect.any(String) } },
-      { chat_id: "web:abc", role: "assistant", content: reply, metadata: { agent: "general", channel: "web" } },
+      { chat_id: "web:abc", role: "assistant", content: reply, metadata: { agent: "general", channel: "web", timing: expect.any(Object) } },
     ]);
     // unverändert, mit Tag
     expect(state.intents).toEqual([reply]);
@@ -886,6 +886,19 @@ describe("startWebUi", () => {
     expect(passedChat).toBe(chat);
     expect(logs.at(-1)).toContain("http://localhost:3100, http://192.168.1.20:3100");
     expect(logs.join("\n")).not.toContain(PASSWORD);
+  });
+
+  test("Kurzbefehls-Wartezeit aus der Umgebung erreicht den Server, höchstens 60 Sekunden", async () => {
+    for (const [value, expected] of [[undefined, 20_000], ["1500", 1500], ["90000", 60_000], ["kaputt", 20_000]] as const) {
+      let passed: WebServerDeps | undefined;
+      await startWebUi({
+        env: { WEB_ENABLED: "true", WEB_PASSWORD: PASSWORD, WEB_ASK_TIMEOUT_MS: value },
+        chat: noChat,
+        createServer: async (_config, deps) => { passed = deps; return fakeServer("http://127.0.0.1:3100"); },
+        log() {},
+      });
+      expect(passed?.askTimeoutMs).toBe(expected);
+    }
   });
 
   test("Telegram-Quelle wird an den Server weitergereicht", async () => {

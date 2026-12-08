@@ -28,12 +28,16 @@ export const FAKE_MODEL = "attrappe";
 
 export interface FakeChatOptions {
   /** Wartezeit vor dem ersten Fortschritt, Standard 3 Sekunden */
-  delayMs?: number;
+  delayMs?: number | ((text: string) => number);
   /** Abstand zwischen Fortschritten und Antwort, Standard 0,5 Sekunden */
   stepMs?: number;
   /** Beispiel eines Turn-Hinweises und einer Ersatzantwort, etwa beim Motorwechsel. */
   notice?: string;
-  replyInfo?: Pick<ReplyInfo, "engine" | "model">;
+  /** Kurze feste Antworten für die App-Prüfung, ohne Modellaufruf. */
+  reply?: string | ((text: string) => string);
+  /** Im Prüf-Server keine vorgetäuschten Werkzeuge oder Gedanken anzeigen. */
+  progress?: boolean;
+  replyInfo?: Pick<ReplyInfo, "engine" | "model" | "accounting"> | ((conversationId: string, agent: string) => ReplyInfo);
 }
 
 export function createFakeChat(options: FakeChatOptions = {}): WebChat {
@@ -60,18 +64,20 @@ export function createFakeChat(options: FakeChatOptions = {}): WebChat {
   return {
     async runTurn({ conversationId, agent, text, sink }: RunTurnOptions) {
       const startedAt = Date.now();
+      const replyInfo = typeof options.replyInfo === "function" ? options.replyInfo(conversationId, agent) : options.replyInfo;
       const controller = new AbortController();
       running.set(conversationId, controller);
       const { signal } = controller;
       try {
-        if (!(await wait(delayMs, signal))) return { text: "", aborted: true };
-        await sink.progress({ kind: "tool", text: "Read" });
+        if (!(await wait(typeof delayMs === "function" ? delayMs(text) : delayMs, signal))) return { text: "", aborted: true };
+        if (options.progress !== false) await sink.progress({ kind: "tool", text: "Read" });
         if (!(await wait(stepMs, signal))) return { text: "", aborted: true };
-        await sink.progress({ kind: "snippet", text: `Ich denke über "${text.slice(0, 40)}" nach` });
+        if (options.progress !== false) await sink.progress({ kind: "snippet", text: `Ich denke über "${text.slice(0, 40)}" nach` });
         await sink.notice(options.notice ?? "Hinweis der Attrappe: kein echter Claude-Aufruf.");
         if (!(await wait(stepMs, signal))) return { text: "", aborted: true };
         // Angaben unter der Antwort (Issue #22): echte Dauer, als Modell die Attrappe selbst
-        return { text: FAKE_REPLY, info: { agent, model: FAKE_MODEL, ...options.replyInfo, durationMs: Date.now() - startedAt } };
+        const reply = typeof options.reply === "function" ? options.reply(text) : options.reply ?? FAKE_REPLY;
+        return { text: reply, info: { agent, model: FAKE_MODEL, ...replyInfo, durationMs: Date.now() - startedAt } };
       } finally {
         if (running.get(conversationId) === controller) running.delete(conversationId);
       }

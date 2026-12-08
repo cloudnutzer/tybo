@@ -22,8 +22,8 @@ export interface FakeServer {
   failStart?: string;
   /** Antwort auf tools/call; Standard: Textblock "ok:<name>" */
   answer?: (name: string, args: Record<string, unknown>) => { content: unknown[]; isError?: boolean };
-  /** tools/call antwortet mit diesem JSON-RPC-Fehler */
-  callError?: string;
+  /** tools/call antwortet mit diesem JSON-RPC-Fehler; als Funktion etwa mit den Argumenten im Text */
+  callError?: string | ((name: string, args: Record<string, unknown>) => string);
   /** Code des Fehlers aus callError; Standard -32000 */
   callErrorCode?: number;
   /** Bei tools/call bricht die Verbindung ab, ohne Antwort */
@@ -75,7 +75,7 @@ export class FakeTransport implements Transport {
       reply = { result: { tools: (this.server.tools ?? []).map((t) => ({ inputSchema: { type: "object" }, ...t })) } };
     } else if (msg.method === "tools/call") {
       reply = this.server.callError
-        ? { error: { code: this.server.callErrorCode ?? -32000, message: this.server.callError } }
+        ? { error: { code: this.server.callErrorCode ?? -32000, message: typeof this.server.callError === "function" ? this.server.callError(msg.params.name, msg.params.arguments ?? {}) : this.server.callError } }
         : { result: this.server.answer?.(msg.params.name, msg.params.arguments ?? {}) ?? { content: [{ type: "text", text: `ok:${msg.params.name}` }] } };
     } else {
       reply = { error: { code: -32601, message: "unbekannt" } };

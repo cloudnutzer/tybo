@@ -22,7 +22,7 @@ const MINUTE = 60_000;
 const at = (minutes: number) => new Date(NOW + minutes * MINUTE).toISOString();
 const auto: SwitchAuto = { enabled: true, threshold: 95, returnBelow: 80 };
 const ready: SwitchReady = {
-  claude: { ready: true }, codex: { ready: true }, opencode: { ready: true }, api: { ready: true },
+  claude: { ready: true }, codex: { ready: true }, opencode: { ready: true }, api: { ready: true }, agy: { ready: false },
 };
 const modelOf = (stage: Stage) => stage.model ?? (stage.engine === "claude" ? "fable" : undefined);
 const state = (changes: Partial<SwitchState> = {}): SwitchState => ({ version: 1, blocks: [], counters: [], ...changes });
@@ -31,7 +31,7 @@ const known = (percent: number, changes: Partial<UsageWindow> = {}): UsageReadin
 });
 const expired: UsageReading = { state: "expired", id: "weekly_all", measuredAt: at(-10), resetsAt: at(0), source: "extern" };
 const usageFor = (readings: readonly UsageReading[] = [], engine: EngineId = "claude"): SwitchUsage => ({
-  claude: [], codex: [], opencode: [], api: [], [engine]: readings,
+  claude: [], codex: [], opencode: [], api: [], agy: [], [engine]: readings,
 });
 function block(
   cause: SwitchBlock["cause"], scope: BlockScope = { window: "weekly_all" },
@@ -323,11 +323,22 @@ describe("Testtabelle: Messungen", () => {
     expect(withoutReset.blocks[0]).toMatchObject({ resetKnown: false, until: at(60), since: at(-10) });
   });
 
-  test("je Fenster zählt die jüngste Messung; Motoren bleiben getrennt", () => {
-    const usage: SwitchUsage = { ...usageFor([known(70), known(96, { measuredAt: at(-5) })]), codex: [known(96)] };
-    const next = applyMeasurement(state(), usage, NOW, auto);
-    expect(next.blocks).toHaveLength(1);
-    expect(next.blocks[0].engine).toBe("codex");
+  test.each(["stream", "report", "extern"] as const)("jüngste Quelle %s entscheidet je Fenster gleich über Sperre, Freigabe und Stufe", source => {
+    const readings = (["stream", "report", "extern"] as const).flatMap(source => [
+      known(96, { source, measuredAt: at(-5) }),
+      known(20, { source, id: "weekly_scoped:fable", measuredAt: at(-5) }),
+    ]);
+    readings.push(known(70, { source }), known(96, { source, id: "weekly_scoped:fable" }));
+    const previous = state({ blocks: [block("threshold")] });
+    const decide = (claude: UsageReading[]) => applyMeasurement(previous, { ...usageFor(claude), codex: [known(96)] }, NOW, auto);
+    const next = decide(readings);
+    expect(next).toEqual(decide([...readings].reverse()));
+    expect(next.blocks).toHaveLength(2);
+    expect(next.blocks).toMatchObject([
+      { engine: "claude", window: "weekly_scoped:fable", percent: 96, until: at(1440) },
+      { engine: "codex", window: "weekly_all", percent: 96 },
+    ]);
+    expect(pickStage([fable, opus, codex], modelOf, next, ready, NOW)).toMatchObject({ kind: "stage", stage: opus, index: 1 });
   });
 
   test("OpenCode und api haben auch bei gelieferten Prozentwerten keine Fenster", () => {

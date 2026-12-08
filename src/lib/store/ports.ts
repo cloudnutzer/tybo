@@ -19,6 +19,8 @@ import type {
   FactChange,
   FactSearchOptions,
   FactWish,
+  FilePageOptions,
+  FileRow,
   HitsWithFacts,
   HistoryOptions,
   HistoryRow,
@@ -68,6 +70,8 @@ export interface MessageStore {
   searchWithFacts(chatId: string, query: string, limit: number, facts: FactWish, options?: MessageSearchOptions): Promise<HitsWithFacts>;
   /** Verlauf für die WebUI, seitenweise */
   history(chatId: string, topicId: number | null, options: HistoryOptions): Promise<HistoryRow[]>;
+  /** Dateitragende Zeilen einer Sitzung, neueste zuerst, wirft bei jedem Lesefehler. */
+  filePage(chatId: string, topicId: number | null, options: FilePageOptions): Promise<FileRow[]>;
   /** Letzte Aktivität je Topic der letzten Tage */
   topicActivity(chatId: string, sinceDays: number): Promise<TopicActivity[]>;
   /**
@@ -122,7 +126,8 @@ export interface MemoryStore {
   /** Löscht den Fakt, der den Suchtext enthält */
   deleteFact(searchText: string): Promise<boolean>;
   addGoal(content: string, deadline?: Date): Promise<boolean>;
-  activeGoals(): Promise<MemoryItem[]>;
+  /** Fehler ergeben [], mit strict wirft jeder (zum Befüllen des Prompt-Speichers). */
+  activeGoals(options?: { strict?: boolean }): Promise<MemoryItem[]>;
   /** Markiert das Ziel, das den Suchtext enthält, als erreicht */
   completeGoal(searchText: string): Promise<boolean>;
   /** Streicht das Ziel, das den Suchtext enthält */
@@ -132,6 +137,13 @@ export interface MemoryStore {
    * zurückgeholt wurden, und aktive Ziele, die seitdem angelegt wurden
    */
   changedSince(since: Date): Promise<MemoryItem[]>;
+  /**
+   * Höchstens limit erreichte Ziele, die seit diesem Zeitpunkt abgehakt
+   * wurden, zuletzt erreichte zuerst (Prüfung vor einer Fäden-Erinnerung).
+   * Gestrichene Ziele sind gelöscht und fehlen. Wirft, wenn der Speicher die
+   * Abfrage nicht ausgeführt hat, damit „unbekannt“ nie als „keine“ gilt
+   */
+  completedGoalsSince(since: Date, limit: number): Promise<MemoryItem[]>;
   /**
    * Vektoren der Fakten (je Fakt-ID), die zu Anbieter und Modell dieses
    * Suchvektors passen; null, wenn es keine passenden gibt

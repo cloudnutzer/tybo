@@ -257,7 +257,7 @@ export function abortAllEngineCalls(options: EngineAbortOptions = {}): EnginePro
 
 /**
  * Höchstens so lange wartet das Beenden auf die abgebrochenen Motor-Prozesse.
- * Länger als der längste Weg bis SIGKILL (Codex und OpenCode: 3 Sekunden nach
+ * Länger als der längste Weg bis SIGKILL (Codex, OpenCode und agy: 3 Sekunden nach
  * SIGINT, Claude: 1,5 Sekunden nach SIGTERM), damit dessen Zeitgeber noch im
  * laufenden Bot feuert.
  */

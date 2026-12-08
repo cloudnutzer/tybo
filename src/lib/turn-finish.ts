@@ -34,6 +34,8 @@ import type { IntentTarget } from "./intent-gate";
 import { sessionKeyFor } from "./store/message-rules";
 import type { Message } from "./store/types";
 import type { TurnTools } from "./turn-tools";
+import { finishTopicHandoff, type TopicHandoffDeps } from "./topic-handoff";
+import { timed, withoutTurnTimer } from "./turn-timing";
 
 /**
  * Antwort eines befragten Agenten festhalten. Ohne metadata die Angaben des
@@ -46,6 +48,8 @@ export type KeepConsulted = (targetAgent: string, text: string, metadata?: Recor
 export type ConsultRunner = (invocation: ConsultRequest, keep: KeepConsulted) => Promise<unknown>;
 
 export interface TurnFinishDeps {
+  /** Ersetzbare Konfiguration und Outbox für isolierte Übergabetests. */
+  topicHandoff?: Partial<TopicHandoffDeps>;
   saveMessage(message: Message): Promise<unknown>;
   processIntents(text: string, tools: TurnTools | undefined, target: IntentTarget): Promise<unknown>;
   /** /goal des Gesprächs auf diese Antwort prüfen, ohne zu warten */
@@ -101,11 +105,13 @@ export interface FinishedTurn {
   /** Offene Fäden erkennen; fehlt bei Befehlen */
   threads?: { userText: string; startedAt: number };
   /** Text im Gespräch des Turns zeigen (Kanal entscheidet über Absender und Ziel) */
-  send(text: string): Promise<unknown>;
+  send(text: string, completeReply: string): Promise<unknown>;
 }
 
 /** Was nach Stufe 1 noch zu tun ist */
 export interface TurnStages {
+  /** Antwort nach der Topic-Übergabe, für den Verlauf im Browser. */
+  reply: string;
   /** Befragte Agenten, schon auf invokeBudget gekürzt; leer ohne [INVOKE:] */
   consultations: ConsultRequest[];
   /** Stufe 2: Konsultationen nacheinander, mit run statt deps.invoke, wenn angegeben */
@@ -125,25 +131,29 @@ export function createTurnStages(deps: TurnFinishDeps): (turn: FinishedTurn) => 
   const logError = deps.logError ?? ((message, error) => console.error(message, error));
 
   return async turn => {
-    const { chatId, topicId, agentName, reply } = turn;
-    await deps.saveMessage({ chat_id: chatId, role: "assistant", content: reply, metadata: turn.metadata });
+    const { chatId, topicId, agentName } = turn;
+    const reply = await finishTopicHandoff(turn, deps.topicHandoff);
+    await timed("save", () => deps.saveMessage({ chat_id: chatId, role: "assistant", content: reply, metadata: turn.metadata }).then(() => {}));
 
     const target: IntentTarget = { chatId, topicId, origin: turn.origin ?? "Telegram" };
     if (turn.foreignInput) target.foreignInput = turn.foreignInput;
     if (turn.noTelegram) target.noTelegram = turn.noTelegram;
     const notices: MemoryNotices = [];
     const intents = async () => {
-      await deferMemoryNotices(notices, () => deps.processIntents(reply, turn.tools, target));
-      deps.onGoalTurn(sessionKeyFor(chatId, topicId ?? null), agentName, reply);
+      // Nacharbeit, keine Phase des Turns (Issue #933): ohne dessen Zeitnehmer
+      await withoutTurnTimer(async () => {
+        await deferMemoryNotices(notices, () => deps.processIntents(reply, turn.tools, target));
+        deps.onGoalTurn(sessionKeyFor(chatId, topicId ?? null), agentName, reply);
+      });
     };
 
     const asked = extractConsults(reply);
     if (!deps.showBeforeIntents) await intents();
     if (asked.length > 0) {
       const own = stripConsultTags(reply);
-      if (own) await turn.send(own);
+      if (own) await timed("send", () => turn.send(own, reply));
     } else {
-      await turn.send(reply);
+      await timed("send", () => turn.send(reply, reply));
     }
     if (deps.showBeforeIntents) await intents();
     else await flushMemoryNotices(notices);
@@ -170,6 +180,7 @@ export function createTurnStages(deps: TurnFinishDeps): (turn: FinishedTurn) => 
     };
 
     return {
+      reply,
       consultations,
       async consult(run) {
         const runner: ConsultRunner | undefined =
@@ -207,7 +218,10 @@ export function createTurnFinish(deps: TurnFinishDeps): (turn: FinishedTurn) => 
   const commit = createTurnStages(deps);
   return async turn => {
     const stages = await commit(turn);
-    await stages.consult();
-    await stages.settle();
+    // Konsultationen, Rückfrage und Fäden zählen nicht zu den Phasen des Turns (Issue #933)
+    await withoutTurnTimer(async () => {
+      await stages.consult();
+      await stages.settle();
+    });
   };
 }

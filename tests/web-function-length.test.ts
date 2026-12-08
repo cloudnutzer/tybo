@@ -2,13 +2,14 @@ import { expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { checkFunctionBaselineAgainstBase, FUNCTION_BASELINE_FILE } from "./web-function-baseline";
 import {
   checkFunctionLengths, compareFunctionBaselines, functionKey, measureFunctions, scanWebFunctions,
   type FunctionLength,
 } from "./web-function-length-helper";
 
 const ROOT = resolve(import.meta.dir, "..");
-const BASELINE = join(ROOT, "tests/fixtures/web-function-lengths.json");
+const BASELINE = join(ROOT, FUNCTION_BASELINE_FILE);
 
 // Fester, am Commit db2f09f87ca433bf827590766a1d2174b5e1404e nachgemessener
 // Erstbestand aus #607. Nicht aus der veränderlichen JSON-Liste ableiten.
@@ -55,6 +56,17 @@ test("Web-Funktionen halten 300 Zeilen oder den exakten, nur sinkenden Altbestan
   }
   expect(compareFunctionBaselines(ORIGINAL, baseline)).toEqual([]);
   expect(checkFunctionLengths(await scanWebFunctions(ROOT), baseline)).toEqual([]);
+});
+
+test("Ausnahmen wachsen auch gegenüber dem Merge-Base des PR-Basis-Branches nicht", async () => {
+  const baseline: FunctionLength[] = JSON.parse(await readFile(BASELINE, "utf8"));
+  const result = checkFunctionBaselineAgainstBase(ROOT, baseline);
+  if (result.status === "skipped") {
+    console.log(`Funktionslängen: Basisprüfung übersprungen: ${result.reason}`);
+    return;
+  }
+  console.log(`Funktionslängen: Basis ${result.baseRef}, Merge-Base ${result.mergeBase}, ${result.errors.length} Fehler`);
+  expect(result.errors).toEqual([]);
 });
 
 test("300 Zeilen sind erlaubt, 301 ohne Ausnahme abgelehnt", () => {

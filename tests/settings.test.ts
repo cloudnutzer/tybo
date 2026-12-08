@@ -12,11 +12,13 @@ import {
   SettingsFileInvalidError,
   engineBackups,
   engineAuto,
+  agyBudgetSettings,
   settingsSchema,
   EFFORT_LEVELS,
   SELECTABLE_ENGINES,
   type Settings,
 } from "../src/lib/settings";
+import { engineModelAndEffort } from "../src/lib/engine-choice";
 
 // Jede Probe arbeitet in einem eigenen temporären Ordner, nie in config/.
 
@@ -44,6 +46,40 @@ afterEach(() => {
   setSettingsPath();
   chmodSync(dir, 0o700);
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe("agy-Einstellungen (M15-14)", () => {
+  test("alte Dateien bleiben unverändert lesbar, Neon/medium und sichere Budgets werden nur aufgelöst", async () => {
+    for (const settings of [{}, { engine: { default: "codex" as const } }, { engine: { agy: { mcp: { enabled: false } } } }]) {
+      await writeSettings(settings);
+      expect(getSettings()).toEqual(settings);
+      expect(engineModelAndEffort("agy", "general")).toEqual({ model: "gemini-4-neon", effort: "medium" });
+      expect(agyBudgetSettings()).toEqual({ dailyUsd: 5, runUsd: 0.5 });
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(settings);
+    }
+    await writeSettings({ engine: { agy: { budget: { dailyUsd: 7 } } } });
+    expect(agyBudgetSettings()).toEqual({ dailyUsd: 7, runUsd: 0.5 });
+    await writeSettings({ engine: { agy: { budget: { runUsd: 0.25 } } } });
+    expect(agyBudgetSettings()).toEqual({ dailyUsd: 5, runUsd: 0.25 });
+  });
+
+  test("Schema prüft nur Form; eine ungültige Kombination verwirft weder übrige Werte noch Kostenschutz", async () => {
+    const settings: Settings = { defaults: { effort: "high" }, engine: { agy: { model: "gemini-4-carbon", effort: "xhigh", budget: { runUsd: 0.2 } } } };
+    await writeSettings(settings);
+    setSettingsPath(file);
+    expect(getSettings()).toEqual(settings);
+    expect(agyBudgetSettings()).toEqual({ dailyUsd: 5, runUsd: 0.2 });
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  test("nur bekannte Form, Vollzugriff und keine Anmeldung oder Geheimnisse in der Datei", () => {
+    expect(settingsSchema.safeParse({ engine: { agy: { sandbox: "full" } } }).success).toBe(true);
+    for (const agy of [
+      { model: "gemini-4-neon-high" }, { model: "unbekannt" }, { effort: "max" },
+      { sandbox: "read-only" }, { sandbox: "workspace-write" },
+      { auth: "account" }, { accountEmail: "pilot@example.test" }, { apiKey: "synthetischer-schluessel" },
+    ]) expect(settingsSchema.safeParse({ engine: { agy } }).success).toBe(false);
+  });
 });
 
 describe("Motor je Agent (M14-28)", () => {

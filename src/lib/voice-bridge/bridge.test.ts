@@ -21,7 +21,8 @@ const env: BridgeEnv = {
   VOICE_ALLOWED_CALLERS: "+49 151 1234567",
 };
 
-const OWNER = { "x-voice-caller-id": "+491511234567", "x-voice-called-number": "+4930123456789", "x-voice-channel": "sip_trunk" };
+// Die bisherigen persönlichen Fälle laufen seit #947 mit einem ausgehenden Anruf.
+const OUTBOUND = { "x-voice-caller-id": "+4930123456789", "x-voice-called-number": "+491511234567", "x-voice-channel": "sip_trunk" };
 
 describe("classifyTurn", () => {
   test("Small Talk bleibt beim Default", () => {
@@ -183,7 +184,7 @@ describe("handleBridge", () => {
     return { hooks, log };
   }
 
-  async function run(messages: OAMessage[], streamList: string[], extra?: Record<string, unknown>, callerHeaders: Record<string, string> = OWNER) {
+  async function run(messages: OAMessage[], streamList: string[], extra?: Record<string, unknown>, callerHeaders: Record<string, string> = OUTBOUND) {
     calls.length = 0;
     streams = streamList;
     globalThis.fetch = mockFetch;
@@ -345,7 +346,7 @@ describe("handleBridge", () => {
     try {
       const req = new Request("https://bridge.test/v1/chat/completions", {
         method: "POST",
-        headers: { authorization: "Bearer secret-token", ...OWNER },
+        headers: { authorization: "Bearer secret-token", ...OUTBOUND },
         body: JSON.stringify({ stream: true, messages: [{ role: "user", content: "Hi" }] }),
       });
       const res = await handleBridge(req, env, {}, () => {});

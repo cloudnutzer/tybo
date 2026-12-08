@@ -424,14 +424,16 @@ export function supabaseMemory(clientSource: ClientSource): MemoryStore {
     return withClient<MemoryItem[]>([], client => listFacts(client, options.strict === true));
   };
   // Für Prompts und das Delta: leer statt Fehler, ein Turn hängt nicht daran; steht aber im Log
-  const activeGoals = () =>
-    withClient<MemoryItem[]>([], async client => {
+  const activeGoals = (options: { strict?: boolean } = {}) => {
+    if (options.strict) return readOpenGoals(clientSource);
+    return withClient<MemoryItem[]>([], async client => {
       try {
         return await readOpenGoals(() => client);
       } catch {
         return [];
       }
     });
+  };
 
   /** Erstes passendes offenes Ziel finden und mit change bearbeiten */
   const changeFirstGoal = (searchText: string, change: (client: SupabaseClient, id: string) => Promise<boolean>) =>
@@ -520,6 +522,17 @@ export function supabaseMemory(clientSource: ClientSource): MemoryStore {
         ...goalRows.filter(goal => isAfter(goal.created_at, cutoff)),
       ];
     },
+    completedGoalsSince: (since, limit) =>
+      withClient<MemoryItem[]>([], async client => {
+        const result = await goalQuery("Erreichte Ziele lesen", () =>
+          client.from(TABLE).select(GOAL_COLUMNS).eq("type", DONE_GOAL)
+            .gte("completed_at", since.toISOString())
+            .order("completed_at", { ascending: false })
+            .limit(Math.max(0, limit)),
+        );
+        if (!Array.isArray(result.data)) throw new GoalStoreError("Erreichte Ziele lesen", "Antwort ohne Liste");
+        return (result.data as unknown as MemoryItem[]).map(row => ({ ...row, type: "goal" as const, completed: true }));
+      }),
     factVectors: query =>
       withClient(null, async client => {
         const lookup = await lookupFactVectors(query, { target: registryTarget(), raw: () => storedFactVectors(client) });
@@ -531,10 +544,9 @@ export function supabaseMemory(clientSource: ClientSource): MemoryStore {
     async entryById(type, id) {
       const client = clientSource();
       if (!client) throw new Error("Supabase nicht erreichbar: kein Client");
-      const query = () => scoped(client, type, "*").eq("id", id).limit(1);
       const result = type === FACT
-        ? await activeFacts(active => active(query()))
-        : await goalQuery("Ziel lesen", query);
+        ? await activeFacts((active, columns) => active(scoped(client, FACT, columns)).eq("id", id).limit(1))
+        : await goalQuery("Ziel lesen", () => scoped(client, OPEN_GOAL, GOAL_COLUMNS).eq("id", id).limit(1));
       if (!result || result.error || !Array.isArray(result.data)) throw new Error("Supabase: Eintrag lesen gescheitert");
       return (result.data[0] as unknown as MemoryItem | undefined) ?? null;
     },

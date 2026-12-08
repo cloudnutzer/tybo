@@ -11,6 +11,7 @@
  */
 
 import type { ApiMessage, MessageLog } from "./chat";
+import type { FileMessage } from "./conversation-files";
 import { isChoiceId, pickReplyInfo, type StoredMessage } from "./store";
 
 export type TelegramConversationRef = { kind: "dm" } | { kind: "topic"; topicId: number };
@@ -64,6 +65,13 @@ export interface TelegramHistory {
 export interface TelegramConversationLookup {
   /** false: lastActivity nicht auffrischen */
   activity?: boolean;
+  /** Für Dateilisten: Lesefehler dürfen keinen scheinbar leeren Bestand ergeben. */
+  strict?: boolean;
+}
+
+export interface FilePageOptions {
+  limit: number;
+  before?: { createdAt: string; id: string };
 }
 
 export interface TelegramSource {
@@ -82,6 +90,7 @@ export interface TelegramSource {
   getConversation(id: string, lookup?: TelegramConversationLookup): Promise<TelegramConversation | null>;
   /** null bei unbekannter ID; before ist ein geprüfter ISO-Zeitpunkt */
   history(id: string, before?: string): Promise<TelegramHistory | null>;
+  filePage?(id: string, options: FilePageOptions): Promise<FileMessage[] | null>;
 }
 
 /**
@@ -134,7 +143,10 @@ export function normalizeIsoTimestamp(value: string): string | null {
 
 /** Prüft ?before= und gibt den Zeitpunkt normalisiert zurück (siehe normalizeIsoTimestamp) */
 export function parseBeforeCursor(value: string): string | null {
-  return normalizeIsoTimestamp(value);
+  const [at, id, ...rest] = value.split("|");
+  const normalized = normalizeIsoTimestamp(at);
+  if (!normalized || rest.length || (id !== undefined && !/^[A-Za-z0-9_-]{1,100}$/.test(id))) return null;
+  return normalized + (id === undefined ? "" : `|${id}`);
 }
 
 /**
@@ -168,6 +180,7 @@ export function createTelegramMessageLog(now: () => number = Date.now): MessageL
         id: isWebMessageId(message.id) ? message.id : newWebMessageId(),
         role: message.role,
         text: message.text,
+        ...(message.role === "user" && message.via === "app" ? { via: "app" as const } : {}),
         createdAt: new Date(now()).toISOString(),
         ...(message.role === "assistant" && isChoiceId(message.choiceId) ? { choiceId: message.choiceId } : {}),
         // Sprechmodus (Issue #249): gesprochene Nachricht bzw. Antwort darauf

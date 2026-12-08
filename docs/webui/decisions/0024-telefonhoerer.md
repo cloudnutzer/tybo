@@ -190,9 +190,11 @@ Bau von Issue #255.
   Komma, Tausenderpunkt (Punkt mit genau drei Ziffern), `+ - * /`,
   Klammern, `%` als Hundertstel, „X % von Y“; höchstens 200 Zeichen und 20
   Ebenen, Ergebnis endlich, sonst „Rechenfehler“.
-- **Suche:** `history_search` über `callBuiltinTool`, 6.000 Zeichen, 8 s.
-  Zeitlimit oder Fehler: der feste Satz „Dazu finde ich gerade nichts.“ und
-  keine weitere Runde (vorsichtiger als ein Fehlertext an das Modell).
+- **Suche:** `history_search` über `callBuiltinTool`, 6.000 Zeichen, 15 s
+  (bis Issue #914 8 s, das war im Betrieb zu knapp). Nach 3 s einmal „Ich
+  suche noch.“. Zeitlimit: „Die Suche dauert zu lange, ich finde es gerade
+  nicht.“, Fehler: „Dazu finde ich gerade nichts.“; danach keine weitere
+  Runde (vorsichtiger als ein Fehlertext an das Modell).
 - **Denkauftrag:** `ChatHub.sendQueued` im selben Gespräch, mit
   `noTelegram` (kein Spiegel, keine Antwort und keine `[INVOKE:]`-Antworten
   in Telegram, auch in Telegram-Topics). Belegtes Gespräch, auch mit

@@ -88,7 +88,7 @@ export function logSafe(deps: Pick<NoticeDeps, "log" | "secrets">, line: string)
 
 /** Dauer von Start (oder Anlage) bis Ende (oder jetzt) */
 export function jobDuration(status: JobStatus, now: Date): string {
-  if (status.activeMs !== undefined || status.phase === "waiting") {
+  if (status.activeMs !== undefined || status.phase === "waiting" || status.phase === "queued") {
     const current = status.phase === "running" && status.startedAt ? Math.max(0, now.getTime() - Date.parse(status.startedAt)) : 0;
     return formatDuration((status.activeMs ?? 0) + current);
   }

@@ -140,7 +140,7 @@ describe("createBotChat über den gemeinsamen Abschluss", () => {
     expect(state.finished).toHaveLength(1);
     expect(state.finished[0]).toMatchObject({ chatId: `web:${WEB_UUID}`, agentName: "general", origin: "Web-Gespräch" });
     expect(state.saved.filter(m => m.role === "assistant")).toEqual([
-      { chat_id: `web:${WEB_UUID}`, role: "assistant", content: "Antwort [REMEMBER: Alex mag Tee]", metadata: { agent: "general", channel: "web" } },
+      { chat_id: `web:${WEB_UUID}`, role: "assistant", content: "Antwort [REMEMBER: Alex mag Tee]", metadata: { agent: "general", channel: "web", timing: expect.any(Object) } },
     ]);
     expect(state.intents).toEqual([{ text: "Antwort [REMEMBER: Alex mag Tee]", turn: { tools: undefined, chatId: `web:${WEB_UUID}`, origin: "Web-Gespräch" } }]);
     // Reines Web-Gespräch: Ziel-Prüfung nach Merk-Tags, kein Telegram-Versand
@@ -237,7 +237,7 @@ describe("createTelegramChat über den gemeinsamen Abschluss", () => {
       chat_id: GROUP,
       role: "assistant",
       content: "Antwort",
-      metadata: { topicId: 443, channel: "web", msgId: result.messageId, agent: "cto" },
+      metadata: { topicId: 443, channel: "web", msgId: result.messageId, agent: "cto", timing: expect.any(Object) },
     });
     expect(state.saved[0].metadata).toMatchObject({ msgId: "web-user-1" });
   });

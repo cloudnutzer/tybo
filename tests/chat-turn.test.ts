@@ -30,6 +30,7 @@ import { runFallbackChain, type ChainDeps, type FallbackResult } from "../src/li
 import { abortError, abortExecutions, runCancelable } from "../src/lib/execution-context";
 import { setSettingsPath } from "../src/lib/settings";
 import { createClaudeEngine } from "../src/lib/engines";
+import type { UsageWindow } from "../src/lib/engines/usage";
 
 // Alle Abhaengigkeiten sind Fakes: kein Claude, kein Fallback, keine Dateien,
 // keine Datenbank, keine echten Timer.
@@ -99,7 +100,8 @@ function setup(opts: {
   };
 
   const deps: Partial<ChatTurnDeps> = {
-    getEngine: () => createClaudeEngine({ callClaude: fakeCall, callClaudeStreaming: fakeCall }),
+    getEngine: () => createClaudeEngine({ callClaude: fakeCall, callClaudeStreaming: fakeCall,
+      recordUsage: async () => ({ accepted: [], rejected: [] }) }),
     runFallbackChain: async ({ question, context }) => {
       r.fallbackCalls.push([question, context]);
       r.events.push("fallback");
@@ -250,14 +252,37 @@ describe("Merk-Hinweis nach Motorfehler", () => {
 });
 
 test("Claude-Verbrauch erst nach Turnabschluss anfordern; Antwort wartet nicht auf die Messung", async () => {
-  const s = setup({ results: [ok("Antwort")] });
+  const windows: UsageWindow[] = [{ id: "weekly_all", percent: 30, source: "stream", measuredAt: new Date().toISOString() }];
+  const s = setup({ results: [{ ...ok("Antwort"), rateLimit: { windows } }] });
   let requested = 0;
-  s.deps.scheduleClaudeUsageAfterChat = () => {
+  s.deps.scheduleClaudeUsageAfterChat = received => {
+    expect(received).toEqual(windows);
     expect(s.r.events).toContain("finish"); expect(s.r.events).toContain("info"); requested++;
     // Der Aufrufer darf selbst bei einer langsamen Messung nicht warten.
     return new Promise<void>(() => {});
   };
   expect(await runStreamingTurn(turnOpts(s))).toBe("Antwort");
+  expect(requested).toBe(1);
+});
+
+test("Resume-Retry reicht die Fenster aller Claude-Läufe gemeinsam an den Nachlauf weiter", async () => {
+  const first: UsageWindow = { id: "weekly_all", percent: 90, source: "stream", measuredAt: "2026-01-02T12:00:00.000Z" };
+  const last: UsageWindow[] = [{ ...first, percent: 20, measuredAt: "2026-01-02T12:01:00.000Z" }, { ...first, id: "session" }];
+  const s = setup({ resumeSession: { engine: "claude", engineSessionId: "sid-alt" }, results: [
+    { ...fail(), rateLimit: { windows: [first] } }, { ...ok("Antwort"), rateLimit: { windows: last } },
+  ] });
+  const received: (readonly UsageWindow[] | undefined)[] = [];
+  s.deps.scheduleClaudeUsageAfterChat = windows => { received.push(windows); };
+  expect(await runStreamingTurn(turnOpts(s))).toBe("Antwort");
+  expect(s.r.claudeCalls).toHaveLength(2);
+  expect(received).toEqual([[first, ...last]]);
+});
+
+test.each([undefined, { status: "allowed", windows: [] }] as ClaudeResult["rateLimit"][])("JSON-Turn ohne verwertbare Fenster %j fordert nur die Altersprüfung an", async rateLimit => {
+  const s = setup({ results: [{ ...ok("Antwort"), rateLimit }] });
+  let requested = 0;
+  s.deps.scheduleClaudeUsageAfterChat = windows => { expect(windows).toEqual([]); requested++; };
+  expect(await runJsonTurn(turnOpts(s))).toBe("Antwort");
   expect(requested).toBe(1);
 });
 
@@ -1108,7 +1133,10 @@ describe("finalizeClaudeSession nach Zeitlimit (Issue #179)", () => {
   };
 
   test("Zeitlimit mit Session-ID wird gespeichert", async () => {
-    expect(await run({ text: "", isError: true, timedOut: true, sessionId: "sid-t" })).toEqual([[KEY, AGENT, MODEL, "claude", "sid-t", 7]]);
+    expect(await run({ text: "", isError: true, timedOut: true, sessionId: "sid-t", lastRequestContextTokens: 210000 })).toEqual([
+      [KEY, AGENT, MODEL, "claude", "sid-t", 7, undefined, undefined, undefined, undefined, undefined,
+        { lastRequestContextTokens: 210000, timedOut: true }],
+    ]);
   });
 
   test("anderer Fehler, /stop und fehlende ID speichern nichts", async () => {
@@ -1288,4 +1316,110 @@ describe("Session-Ablage defekt: kein Fortsetzen-Versprechen (Issue #179)", () =
       }
     }, 20_000);
   }
+});
+
+// Issue #932: Der Kanal startet, bevor Motorwahl und Kontextaufbau lesen,
+// genau einmal je Turn, und endet sauber, wenn der Kontextaufbau wirft.
+describe("Erstes Lebenszeichen vor dem Kontextaufbau (Issue #932)", () => {
+  /** Kontextaufbau, Session-Zugriffe und Motorwahl melden jeden Lesezugriff als Ereignis */
+  function readsRecorded(s: ReturnType<typeof setup>) {
+    const deps = s.deps;
+    const build = deps.buildPromptContext!;
+    const resume = deps.buildResumePrompt!;
+    const resumable = deps.getResumableSession!;
+    const expired = deps.takeExpiredSession!;
+    deps.buildPromptContext = async (...args) => { s.r.events.push("read:context"); return build(...args); };
+    deps.buildResumePrompt = async (...args) => { s.r.events.push("read:resume"); return resume(...args); };
+    deps.getResumableSession = async (...args) => { s.r.events.push("read:session"); return resumable(...args); };
+    deps.takeExpiredSession = async (...args) => { s.r.events.push("read:expired"); return expired(...args); };
+  }
+  const starts = (s: ReturnType<typeof setup>) => s.r.events.filter(e => e === "start").length;
+  const finishes = (s: ReturnType<typeof setup>) => s.r.events.filter(e => e === "finish").length;
+
+  for (const [name, run] of [["Streaming", runStreamingTurn], ["JSON", runJsonTurn]] as const) {
+    test(`${name}: start vor dem ersten Lesezugriff, auch wenn der Kontext auf sich warten lässt`, async () => {
+      const s = setup({ results: [ok("Antwort")] });
+      readsRecorded(s);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      const build = s.deps.buildPromptContext!;
+      s.deps.buildPromptContext = async (...args) => { const built = build(...args); await gate; return built; };
+      const turn = run(turnOpts(s));
+      for (let i = 0; i < 50 && !s.r.events.includes("read:context"); i++) await new Promise(r => setTimeout(r, 0));
+      // Der Kontext hängt noch, der Kanal läuft schon
+      expect(s.r.events[0]).toBe("start");
+      expect(s.r.events).toContain("read:context");
+      expect(s.r.events).not.toContain("claude");
+      release();
+      expect(await turn).toBe("Antwort");
+      expect(starts(s)).toBe(1);
+      expect(finishes(s)).toBe(1);
+    });
+
+    test(`${name}: Kontextaufbau wirft, der Kanal endet genau einmal und der Fehler geht weiter`, async () => {
+      const s = setup({ results: [ok("nie")] });
+      s.deps.buildPromptContext = async () => { s.r.events.push("read:context"); throw new Error("Suche nicht erreichbar"); };
+      await expect(run(turnOpts(s))).rejects.toThrow("Suche nicht erreichbar");
+      expect(s.r.events).toEqual(["start", "read:context", "finish"]);
+      expect(s.r.claudeCalls).toHaveLength(0);
+      expect(s.infos).toHaveLength(0);
+    });
+  }
+
+  test("Fortgesetzte Session mit Neuversuch: ein start, start vor dem Lesen der Session", async () => {
+    const s = setup({
+      resumeSession: { engine: "claude", engineSessionId: "sid-alt" },
+      results: [fail(), ok("frische Antwort", "sid-frisch")],
+    });
+    readsRecorded(s);
+    expect(await runStreamingTurn(turnOpts(s))).toBe("frische Antwort");
+    expect(s.r.events[0]).toBe("start");
+    expect(s.r.events).toContain("read:session");
+    expect(s.r.claudeCalls.map(c => c.resumeSessionId)).toEqual(["sid-alt", undefined]);
+    expect(starts(s)).toBe(1);
+    expect(finishes(s)).toBe(1);
+  });
+
+  test("Ersatzmodell nach Motorfehler: ein start, ein finish", async () => {
+    const s = setup({ results: [fail()] });
+    expect(await runStreamingTurn(turnOpts(s))).toBe("fallback-antwort");
+    expect(s.r.events[0]).toBe("start");
+    expect(starts(s)).toBe(1);
+    expect(finishes(s)).toBe(1);
+  });
+
+  test("/new während des Kanal-Starts: der Turn speichert keine Session", async () => {
+    const s = setup({ results: [ok("Antwort", "sid-neu")] });
+    let epoch = 0;
+    s.deps.sessionEpoch = () => epoch;
+    s.sink.start = () => { epoch++; s.r.events.push("start"); };
+    expect(await runStreamingTurn(turnOpts(s))).toBe("Antwort");
+    expect(s.r.recorded).toHaveLength(0);
+  });
+
+  test("Ein werfender Kanal-Start hält den Kontextaufbau nicht auf", async () => {
+    const s = setup({ results: [ok("Antwort")] });
+    s.sink.start = () => { throw new Error("Telegram weg"); };
+    expect(await runStreamingTurn(turnOpts(s))).toBe("Antwort");
+  });
+});
+
+// Issue #933: Ein verschachtelter Turn (Konsultation, /goal) misst nicht in den äußeren
+describe("Phasenzeiten bei verschachtelten Turns (Issue #933)", () => {
+  test("der zweite Turn unter demselben Zeitnehmer setzt keine Marken und keine Spannen", async () => {
+    const { createTurnTimer, withTurnTimer } = await import("../src/lib/turn-timing");
+    const timer = createTurnTimer();
+    const s = setup({ results: [ok("Antwort"), ok("Konsultation")] });
+    await withTurnTimer(timer, async () => {
+      expect(await runStreamingTurn(turnOpts(s))).toBe("Antwort");
+      const outer = timer.snapshot();
+      expect(outer.at.turnStart).toBeNumber();
+      expect(outer.at.replyReady).toBeNumber();
+      await new Promise(resolve => setTimeout(resolve, 5));
+      expect(await runStreamingTurn(turnOpts(s, "Frage an einen anderen Agenten"))).toBe("Konsultation");
+      const after = timer.snapshot();
+      expect(after.at).toEqual(outer.at);
+      expect(after.ms).toEqual(outer.ms);
+    });
+  });
 });

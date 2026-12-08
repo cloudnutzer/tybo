@@ -107,8 +107,8 @@ describe("Begrüßung am Telefon", () => {
 });
 
 describe("Sprach-Brücke", () => {
-  // Ohne Rufnummer-Header (Web-Gespraech): hier geht es nur um den Sprechstil
-  const baseEnv: BridgeEnv = { VOICE_ANTHROPIC_API_KEY: "sk-test", VOICE_BRIDGE_TOKEN: "secret-token", VOICE_ALLOW_UNIDENTIFIED: "true" };
+  // Persönlicher Sprechstil beim nachgewiesenen ausgehenden Anruf.
+  const baseEnv: BridgeEnv = { VOICE_ANTHROPIC_API_KEY: "sk-test", VOICE_BRIDGE_TOKEN: "secret-token", VOICE_ALLOWED_CALLERS: "+491511234567" };
 
   async function systemPrompt(env: BridgeEnv): Promise<string> {
     const bodies: any[] = [];
@@ -118,7 +118,7 @@ describe("Sprach-Brücke", () => {
     }) as unknown as typeof fetch;
     const req = new Request("https://bridge.test/v1/chat/completions", {
       method: "POST",
-      headers: { authorization: "Bearer secret-token", "content-type": "application/json" },
+      headers: { authorization: "Bearer secret-token", "content-type": "application/json", "x-voice-called-number": "+491511234567" },
       body: JSON.stringify({ model: "x", stream: true, messages: [{ role: "user", content: "Hallo!" }] }),
     });
     const res = await handleBridge(req, env, {}, () => {});

@@ -20,7 +20,7 @@ import {
   getAgentConfig,
 } from "../src/agents/base";
 import { createAgent, setAgentCatalogPaths, setPrompt } from "../src/agents/catalog";
-import { JOB_RULES, LEGACY_JOB_RULES, TEAMWORK_HEADING } from "../src/agents/prompt-parts";
+import { JOB_RULES, LEGACY_JOB_RULES, PRE_SLOT_JOB_RULES, TEAMWORK_HEADING } from "../src/agents/prompt-parts";
 import { AGENT_NAMES } from "../src/agents/names";
 import * as chatTurn from "../src/lib/chat-turn";
 import * as turnLimits from "../src/lib/turn-limits";
@@ -227,4 +227,15 @@ describe("geänderte Konstanten ändern den Prompt (Kindprozess)", () => {
     expect(res.rules).toContain("45 minutes in total");
     expect(res.rules).not.toBe(LONG_TASK_RULES);
   }, 30_000);
+});
+
+
+test("GR1-07: Simulator und Dringlichkeit auch in älteren gespeicherten Job-Regeln, genau einmal", async () => {
+  const previous = LONG_TASK_RULES.replace(JOB_RULES, PRE_SLOT_JOB_RULES);
+  await setPrompt("research", `Eigener Prompt.\n${previous}\nZusatz.`);
+  const prompt = getAgentConfig("research")!.systemPrompt;
+  expect(count(prompt)).toBe(1);
+  expect(prompt).toContain("--platz simulator");
+  expect(prompt).toContain("--sofort");
+  expect(prompt).toContain("nie den Simulator-Platz");
 });

@@ -60,7 +60,7 @@ async function switchAfter(result: EngineResult): Promise<SwitchState> {
   let state: SwitchState = { version: 1, blocks: [], counters: [] };
   await noteStageRun({ engine: "codex" }, undefined, result, { enabled: true, threshold: 95, returnBelow: 80 }, READ_TIME,
     async mutate => ({ state: state = mutate(state), persisted: true }),
-    { readUsage: async () => ({ claude: [], codex: [], opencode: [], api: [] }) });
+    { readUsage: async () => ({ claude: [], codex: [], opencode: [], api: [], agy: [] }) });
   return state;
 }
 

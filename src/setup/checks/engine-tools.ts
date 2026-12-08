@@ -5,15 +5,17 @@ import { codexEnv, codexSandbox } from "../../lib/engines/codex";
 import { applyCodexMcpEnv, currentCodexMcpPlan, safeMcpName } from "../../lib/engines/codex-mcp";
 import { inspectCodexSkillLinks } from "../../lib/engines/codex-skills";
 import { createToolParitySnapshot, safeSkillName, type ToolParityInput, type ToolParitySnapshot } from "../../lib/engines/tool-parity";
-import { MOTOR_TOOL_TEXT, toolSummary } from "../../lib/engines/tool-display";
+import { MOTOR_TOOL_TEXT, toolDetails, toolSummary } from "../../lib/engines/tool-display";
 import { CODEX_JOB_TOOL_ARGS, codexMcpDisableArgs, readCodexMcpServers } from "../../lib/jobs/codex-tools";
 import { projectSecrets } from "../../lib/jobs/mask";
-import { codexHomeDir, opencodeConfigDir } from "../../lib/subprocess-env";
+import { codexHomeDir, filterSubprocessEnv, opencodeConfigDir } from "../../lib/subprocess-env";
 import type { EngineTools } from "../../web/tool-parity-types";
 import { readSetupEnv, type CommandRunner, type SetupContext } from "../context";
-import { engineItem, readSetupSettings, SETUP_ENGINE_LABELS } from "../engine";
+import { engineItem, readSetupSettings, SETUP_ENGINE_LABELS, setupAgyEnv } from "../engine";
 import type { CheckedEngine } from "../providers";
 import type { Finding, SpecialCheck } from "./report";
+import { AGY_ACCOUNT_NOTICE } from "../../lib/engines/agy-access";
+import { agyFindings } from "./agy";
 
 export const TOOL_COMPARE_TIMEOUT_MS = 15_000;
 export interface EngineToolDeps {
@@ -40,6 +42,8 @@ async function toolContext(ctx: SetupContext, d: EngineToolDeps) {
     if (source[key]) source[key] = resolve(ctx.root, source[key]);
   }
   const config = settings.engine?.codex;
+  const agySource = await setupAgyEnv(ctx);
+  if (agySource.MCP_CONFIG_PATH) agySource.MCP_CONFIG_PATH = resolve(ctx.root, agySource.MCP_CONFIG_PATH);
   const baseEnv = () => d.codexEnv(ctx.root, undefined, { quiet: true, home: ctx.home, env: source });
   const mcpInput = () => ({ cwd: ctx.root, baseEnv: baseEnv(), sandbox: d.codexSandbox(settings), context: {
     parentEnv: () => source, projectRoot: () => ctx.root, settings: () => config?.mcp ?? {},
@@ -51,6 +55,12 @@ async function toolContext(ctx: SetupContext, d: EngineToolDeps) {
     skills: { root: ctx.root, home: ctx.home, codexHome: codexHomeDir(source, ctx.home), enabled: config?.skills !== false },
     opencodeConfig: opencodeConfigDir(source, ctx.home), extraFile: source.MCP_CONFIG_PATH,
     claudeNotes: config?.claudeNotes !== false, opencodeClaudeSkills: !disabled, mcpInput,
+    agyClaudeNotes: settings.engine?.agy?.claudeNotes !== false,
+    agySkillsInput: () => ({ root: ctx.root, cwd: ctx.root, home: ctx.home, user: ctx.user }),
+    agyMcpInput: () => ({ cwd: ctx.root, sandbox: "full", parentEnv: agySource,
+      baseEnv: filterSubprocessEnv({ engine: "agy", cwd: ctx.root, home: ctx.home, env: agySource, deferAgyAuth: true }).env,
+      context: { parentEnv: () => agySource, projectRoot: () => ctx.root, settings: () => settings.engine?.agy?.mcp ?? {},
+        lookup: name => agySource[name], secrets: projectSecrets } }),
   };
   return { input, baseEnv, codexPath: source.CODEX_PATH || "codex", snapshot: d.snapshot(input) };
 }
@@ -172,12 +182,19 @@ function depsFor(ctx: SetupContext, overrides: Partial<EngineToolDeps>): EngineT
 export async function engineToolFindings(ctx: SetupContext, engine: CheckedEngine, overrides: Partial<EngineToolDeps> = {}, signal?: AbortSignal,
   contextFor?: (d: EngineToolDeps) => Promise<ToolContext>): Promise<Finding[]> {
   const d = depsFor(ctx, overrides);
-  try { if (!await bounded(11_000, signal, s => d.ready(engine, s))) return []; }
-  catch { return []; }
+  if (engine !== "agy") {
+    try { if (!await bounded(11_000, signal, s => d.ready(engine, s))) return []; }
+    catch { return []; }
+  }
   const label = `Werkzeuge ${SETUP_ENGINE_LABELS[engine]}`;
   try {
     const context = await (contextFor ? contextFor(d) : toolContext(ctx, d));
     const tools = { inventory: context.snapshot.inventory(engine), gaps: context.snapshot.gaps(engine) };
+    if (engine === "agy") {
+      // Eine Zeile je Tatsache: das 300-Zeichen-Limit des Berichts verschluckt keine Gründe.
+      return toolDetails({ engine, label, tools }, true, true, true).split("\n").slice(1)
+        .map(detail => ({ label, status: tools.inventory.state === "unknown" ? "warn" as const : "pass" as const, detail }));
+    }
     const results = engine === "codex" ? await Promise.all([compareMcp(context, d, signal), compareSkills(context, tools, d, signal)]) : [];
     const suffix = [comparisonText("MCP", results[0] ?? null), comparisonText("Skills", results[1] ?? null)].filter(Boolean).join(" ");
     const summary = toolSummary(tools);
@@ -191,11 +208,16 @@ export async function engineToolFindings(ctx: SetupContext, engine: CheckedEngin
 /** Je Motor maximal 11 s Bereitschaft plus zwei parallele Vergleiche à 15 s. */
 export function engineToolChecks(overrides: Partial<EngineToolDeps> = {}): SpecialCheck[] {
   const contexts = new WeakMap<SetupContext, Promise<ToolContext>>();
-  return (["codex", "opencode", "api"] as const).map(engine => ({
+  const checks: SpecialCheck[] = (["codex", "opencode", "api", "agy"] as const).map(engine => ({
     id: `werkzeuge-${engine}`, section: "Motor",
     run: ({ ctx, signal }) => engineToolFindings(ctx, engine, overrides, signal, d => {
       if (!contexts.has(ctx)) contexts.set(ctx, toolContext(ctx, d));
       return contexts.get(ctx)!;
     }),
   }));
+  checks.push({ id: "motor-agy", section: "Motor", run: async ({ ctx, env, signal }) => {
+    return [...await agyFindings(ctx, signal),
+      ...(env.AGY_AUTH?.trim() === "account" ? [{ label: "agy Konto-Hinweis", status: "pass" as const, detail: AGY_ACCOUNT_NOTICE.text }] : [])];
+  } });
+  return checks;
 }

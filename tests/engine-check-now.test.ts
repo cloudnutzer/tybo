@@ -13,7 +13,7 @@ const now = Date.parse("2026-11-17T12:00:00Z");
 const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
 let dir: string;
 let settings: Settings;
-const usage: SwitchUsage = { claude: [], codex: [], opencode: [], api: [] };
+const usage: SwitchUsage = { claude: [], codex: [], opencode: [], api: [], agy: [] };
 const block = (engine: SwitchBlock["engine"], cause: SwitchBlock["cause"], until = at(60)): SwitchBlock => ({ engine, cause, since: at(-10), until, resetKnown: false });
 const runtime = () => ({ now: () => now, readSettings: () => settings, readState: readSwitchState, updateState: updateSwitchState, readUsage: async () => usage,
   checkEngine: async (engine: SwitchBlock["engine"]) => ({ engine, checked: true, installed: true, loggedIn: true }), forgetCheck: () => {}, measurements: {} });

@@ -20,6 +20,7 @@ import type { SQL } from "bun";
 import { resetCredentialCacheForTests } from "../src/lib/credentials";
 import { decideReview, gateTurnIntents } from "../src/lib/intent-gate";
 import { setPendingReviewsFileForTests, setReviewNotifier, type ReviewProposal } from "../src/lib/session-distill";
+import { offerIndividualMemoryReviews } from "./review-fixture";
 import { callBuiltinTool } from "../src/lib/tools/registry";
 import "../src/lib/tools/history-search";
 import { pgAvailable, respondViaPg, startPg, type PgServer } from "./pg-harness";
@@ -102,6 +103,8 @@ describe.skipIf(!available.ok)("Weg vom Tag bis zur Suche gegen das echte Schema
   test("nach fremden Inhalten: vor der Zustimmung nichts, danach auffindbar und kein zusätzlicher Fakt", async () => {
     const result = await gate(REPLY, FOREIGN);
     expect(result.outcome).toBe("staged");
+    expect(proposals).toEqual([]);
+    await offerIndividualMemoryReviews();
     expect(proposals).toHaveLength(1);
     expect(await count("knowledge")).toBe(0);
     expect((await search(QUERY)).knowledge_base).toBeUndefined();
@@ -117,6 +120,7 @@ describe.skipIf(!available.ok)("Weg vom Tag bis zur Suche gegen das echte Schema
 
   test("nach Ablehnung: nichts gespeichert, nichts auffindbar", async () => {
     await gate(REPLY, FOREIGN);
+    await offerIndividualMemoryReviews();
     expect(await decideReview("no", proposals[0].reviewId)).toMatchObject({ kind: "discarded" });
     expect(await count("knowledge")).toBe(0);
     expect(await count("memory")).toBe(0);

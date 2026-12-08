@@ -19,14 +19,10 @@ import { TEMPLATES } from "../voice-agents/templates";
 import { appendTranscript } from "../voice-agents/transcript";
 import { verifyWebCall } from "../voice-agents/web-calls";
 import type { RecipeCaller, RecipeScope } from "./bridge";
-
-/** Werkzeuge des Anbieters, die jedes Rezept braucht: auflegen (Notfall) und Sprache wechseln */
-const PROVIDER_TOOLS = ["end_call", "language_detection"] as const;
+import { NOT_VERIFIED_NOTE, PROVIDER_TOOLS, type PinConfirmed } from "./access";
 /** Das Einzige, was ein Gespräch ohne bestandene Prüfung außerdem darf: sie bestehen */
 const CHECK_TOOLS: readonly string[] = ["pin_pruefen"];
 
-const NOT_VERIFIED_NOTE =
-  "Die Prüfung für dieses Gespräch ist nicht bestanden. Du hast keinen Zugriff auf Gedächtnis, Profil, Verlauf oder Termine des Nutzers. Sag das offen, wenn danach gefragt wird.";
 /** Die Vorlage verbietet Privates, solange die Prüfung offen ist: Das Modell muss wissen, dass sie bestanden ist */
 const VERIFIED_NOTE = "Die Prüfung für dieses Gespräch ist bestanden.";
 const NO_KNOWLEDGE_NOTE = "Dein Themenwissen steht in diesem Gespräch nicht zur Verfügung. Antworte nur aus dem, was hier steht, und sag offen, wenn du etwas nicht weißt.";
@@ -36,7 +32,7 @@ export interface RecipeResolverOptions extends VoiceAgentPaths {
   token: string;
   now?: () => number;
   /** PIN dieses Gesprächs bestätigt. Kommt mit SA3-2, bis dahin gilt keine als bestätigt. */
-  pinConfirmed?: (conversationId: string) => boolean;
+  pinConfirmed?: PinConfirmed;
 }
 
 /** Wissen steht vor dem Rezept-Prompt: Dessen feste Regeln gehen allem vor und bleiben zuletzt. */
@@ -90,6 +86,7 @@ export function createRecipeResolver(options: RecipeResolverOptions) {
     if (!verified) {
       parts.push(NOT_VERIFIED_NOTE);
       scope.logNote = `angefragt=${recipe.gedaechtnis}`;
+      scope.personalDenied = recipe.gedaechtnis === "voll";
     }
     if (level === "voll") parts.push(VERIFIED_NOTE);
     if (level === "thema") {

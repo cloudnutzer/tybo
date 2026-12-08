@@ -89,11 +89,11 @@ import type { Engine, EngineErrorKind, EngineRequest, EngineResult, EngineUsage 
  */
 export const API_MAX_TOKENS = 32_000;
 
-/** Andere dokumentierte Modelle behalten 16K; alte/unbekannte Namen vorsichtig 4096. */
+/** Fable 5.2 erhält 32K, Claude 2/3 und Instant vorsichtig 4096, alle anderen Namen 16K. */
 export function apiMaxTokens(model: string): number {
   if (/^claude-fable-5-2(?:-\d{8})?$/.test(model)) return API_MAX_TOKENS;
-  if (/^claude-(?:(?:fable|mythos)-5(?:-[12])?|opus-(?:5(?:-5)?|4(?:-[15678])?)|sonnet-(?:5(?:-5)?|4(?:-[56])?)|haiku-(?:5-5|4-5))(?:-\d{8})?$/.test(model)) return 16_000;
-  return 4096;
+  if (/^claude-(?:[23]|instant)(?:[.-]|$)/.test(model)) return 4096;
+  return 16_000;
 }
 
 /** Rundengrenze der Werkzeugschleife ohne maxTurns in der Anfrage */

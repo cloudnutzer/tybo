@@ -18,16 +18,19 @@
  * meldet der Kanal als foreignInput an das Tor (intent-gate.ts).
  */
 
-import { bashNetworkReason, trustedGithubOwners } from "./bash-network";
+import { bashNetworkReason, bashOriginProof, ownBashDirectory, SCRIPT_REASON, trustedGithubOwners, type BashOriginContext } from "./bash-network";
 
 export interface ToolUse {
   name: string;
-  /** HTTP-Werkzeug der Ersatzkette: bloße MCP-Namen, nur feste Ausnahmen sind eigen. */
-  source?: "fallback";
+  /** Ersatzkette mit festen Ausnahmen bzw. unbekanntes agy-Werkzeug ohne Herkunftsnachweis. */
+  source?: "fallback" | "agy-unknown";
   /** Dateipfad bzw. Suchpfad lesender Datei-Werkzeuge (Read, Grep, Glob, ...) */
   path?: string;
-  /** Befehl eines Bash-Aufrufs, gekürzt auf MAX_COMMAND_CHARS */
+  /** Befehl eines Bash-Aufrufs; agy behält ihn bis zur maskierten Ausgabe vollständig. */
   command?: string;
+  /** Suchanfrage bzw. URL für die Herkunftsanzeige; erst vor Anzeige maskieren und kürzen. */
+  query?: string;
+  url?: string;
   /**
    * Nur bei Befehlen ab MAX_COMMAND_CHARS Zeichen: Einstufung des
    * vollständigen Befehls bei der Erfassung (null: kein Netzabruf). So
@@ -35,7 +38,7 @@ export interface ToolUse {
    * Kürzungsgrenze ohne diese Angabe (ältere Einträge) oder mit beschädigter
    * Angabe gilt als fremd.
    */
-  commandCut?: { reason: string | null };
+  commandCut?: { reason: string | null; projectScript?: true };
   /** Werkzeug, das außerhalb von tybo ausgeführt wurde (Sprach-Brücke: ElevenLabs) */
   external?: boolean;
 }
@@ -60,11 +63,16 @@ const CUT_REASON = "Bash mit gekürztem Befehl";
  * wird der Befehl vorher vollständig eingestuft und dann gekürzt; auch genau
  * MAX_COMMAND_CHARS Zeichen bekommen die Einstufung, damit ein Eintrag an der
  * Grenze ohne sie immer als womöglich gekürzt gilt.
+ * keepFullCommand hält für agy die Eingabe bis zur maskierten Berichtsausgabe
+ * zusammen: Eine frühe Kürzung könnte ein Geheimnis unerkennbar zerschneiden.
  */
-export function bashToolUse(command: string | undefined, githubOwners: readonly string[] = trustedGithubOwners()): ToolUse {
+export function bashToolUse(
+  command: string | undefined, githubOwners: readonly string[] = trustedGithubOwners(), options: { keepFullCommand?: boolean } = {},
+): ToolUse {
   if (!command) return { name: "Bash" };
   if (command.length < MAX_COMMAND_CHARS) return { name: "Bash", command };
-  return { name: "Bash", command: command.slice(0, MAX_COMMAND_CHARS), commandCut: { reason: bashNetworkReason(command, githubOwners) } };
+  return { name: "Bash", command: options.keepFullCommand ? command : command.slice(0, MAX_COMMAND_CHARS),
+    commandCut: bashOriginProof(command, githubOwners) };
 }
 
 /** ToolUse aus einem tool_use-Block der CLI oder der Anthropic API; null ohne Namen. */
@@ -75,6 +83,8 @@ export function toolUseFromBlock(block: any): ToolUse | null {
   const use: ToolUse = { name: block.name };
   const path = [input.file_path, input.notebook_path, input.path].find(v => typeof v === "string" && v);
   if (path) use.path = path;
+  if (typeof input.query === "string") use.query = input.query;
+  if (typeof input.url === "string") use.url = input.url;
   if (command?.command !== undefined) use.command = command.command;
   if (command?.commandCut) use.commandCut = command.commandCut;
   return use;
@@ -139,8 +149,9 @@ export type TurnToolsVerdict =
   | { status: "foreign"; reasons: string[] };
 
 /** Warum dieses Werkzeug fremde Inhalte gelesen hat; null, wenn nicht. */
-export function foreignReason(use: ToolUse, githubOwners: readonly string[] = trustedGithubOwners()): string | null {
+export function foreignReason(use: ToolUse, githubOwners: readonly string[] = trustedGithubOwners(), context: BashOriginContext = {}): string | null {
   const name = use.name;
+  if (use.source === "agy-unknown") return `${name} (unbekanntes agy-Werkzeug)`;
   if (use.source === "fallback") return HARMLESS_FALLBACK_TOOLS.has(name) ? null : `${name} (Ersatzmodell)`;
   if (use.external) return HARMLESS_EXTERNAL_TOOLS.has(name) ? null : `${name} (externes Werkzeug)`;
   if (WEB_TOOLS.has(name)) return name;
@@ -153,11 +164,14 @@ export function foreignReason(use: ToolUse, githubOwners: readonly string[] = tr
   if (name === "Bash" && use.commandCut !== undefined) {
     // Gekürzter Befehl: es zählt die Einstufung des vollständigen Befehls bei der Erfassung
     const cut = use.commandCut;
-    if (cut && typeof cut === "object" && (cut.reason === null || typeof cut.reason === "string")) return cut.reason;
+    if (cut && typeof cut === "object" && (cut.reason === null || typeof cut.reason === "string")) {
+      if (cut.reason === null && cut.projectScript && (!context.projectRoot || !ownBashDirectory(context))) return SCRIPT_REASON;
+      return cut.reason;
+    }
     return CUT_REASON;
   }
   if (name === "Bash" && use.command) {
-    const reason = bashNetworkReason(use.command, githubOwners);
+    const reason = bashNetworkReason(use.command, githubOwners, context);
     // An der Kürzungsgrenze ohne Einstufung (ältere Einträge): der Rest des Befehls ist unbekannt
     if (!reason && use.command.length >= MAX_COMMAND_CHARS) return CUT_REASON;
     return reason;
@@ -174,14 +188,14 @@ export function foreignReason(use: ToolUse, githubOwners: readonly string[] = tr
  */
 export function classifyTurnTools(
   tools: TurnTools | undefined,
-  _projectRoot: string,
+  projectRoot: string,
   options: { githubOwners?: readonly string[] } = {}
 ): TurnToolsVerdict {
   if (!tools || tools.unknown) return { status: "unknown" };
   const owners = options.githubOwners ?? trustedGithubOwners();
   const reasons: string[] = [];
   for (const use of tools.uses) {
-    const reason = foreignReason(use, owners);
+    const reason = foreignReason(use, owners, { cwd: tools.cwd ?? projectRoot, projectRoot });
     if (reason && !reasons.includes(reason)) reasons.push(reason);
   }
   return reasons.length > 0 ? { status: "foreign", reasons } : { status: "own" };

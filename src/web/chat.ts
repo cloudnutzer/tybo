@@ -34,6 +34,8 @@ const SHUTDOWN_FLUSH_MS = 100;
 export type MessageSource = "web" | "terminal";
 
 export interface RunTurnOptions {
+  /** Inbox hat bereits gespeichert: nur diesen Eintrag ergänzen, nie erneut anhängen/freigeben. */
+  accepted?: { update(content: string, metadata: Record<string, unknown>): Promise<void> };
   /** Interne Eingabe aus einem Job, nie aus einer HTTP-Anfrage übernommen. */
   jobReport?: JobReportTurn;
   conversationId: string;
@@ -48,6 +50,8 @@ export interface RunTurnOptions {
   receivedAt?: string;
   /** Herkunft aus der Anmeldeart der Anfrage; fehlt sie, gilt "web" */
   source?: MessageSource;
+  /** Native Anfrage als Metadatum, der Kanal bleibt web (Entscheidung 0033). */
+  via?: "app";
   /**
    * Sprech-Turn (Issue #249): text ist der erkannte Text einer gesprochenen
    * Äußerung. Der Turn sagt dem Motor, dass die Antwort vorgelesen wird, und
@@ -142,6 +146,20 @@ export interface WebChat {
   answer?(conversationId: string, text: string, approvalId: string, source?: MessageSource): boolean | Promise<boolean>;
 }
 
+export interface SendOptions {
+  speech?: boolean;
+  via?: "app";
+  onDone?: () => void;
+  reservation?: unknown;
+  noTelegram?: boolean;
+  onReply?: (text: string) => void;
+  /** Übernimmt die gespeicherte Hauptantwort synchron vor dem Antwort-Push. */
+  claimReply?: (text: string) => boolean;
+  /** Fehler, Abbruch oder leere Antwort; unabhängig von einer Nacharbeit. */
+  onFailure?: (text: string) => void | Promise<void>;
+  jobReport?: JobReportTurn;
+}
+
 export type ApiMessage = StoredMessage & {
   html?: string;
   /** Markdown-Text der Antwort ohne Steuer-Tags, für den Kopieren-Knopf */
@@ -191,6 +209,7 @@ export const CALL_SOURCE = "call";
  */
 export function toApiMessage(m: ApiMessageInput): ApiMessage {
   const { agent: _agent, model: _model, engine: _engine, durationMs: _durationMs, kind: _kind, source: _source, file: _file, speech, call, ...base } = m;
+  delete base.accounting;
   if (m.kind === "notice") {
     const source = typeof m.source === "string" && NOTICE_SOURCE_PATTERN.test(m.source) ? m.source : undefined;
     const file = pickNoticeFile(m.file);
@@ -337,6 +356,41 @@ export class ChatHub {
   private readonly idleWaiters = new Map<string, (() => void)[]>();
   private closing = false;
   private shutdownAbortText?: string;
+  private readonly inboxTails = new Map<string, Promise<void>>();
+
+  get isClosing(): boolean { return this.closing; }
+
+  /** FIFO nur für Inbox-Arbeit. Andere Kanäle dürfen vor der nächsten Reservierung übernehmen. */
+  enqueueInbox(id: string, work: () => Promise<void>, canceled: () => Promise<void>): void {
+    const previous = this.inboxTails.get(id) ?? Promise.resolve();
+    const next = previous.then(async () => {
+      await this.whenIdle(id);
+      if (this.closing) await canceled();
+      else await work();
+    }).catch(e => this.log(`Inbox-Arbeit fehlgeschlagen (${errorLogFields(e)})`));
+    this.inboxTails.set(id, next);
+    this.turns.add(next);
+    void next.finally(() => {
+      this.turns.delete(next);
+      if (this.inboxTails.get(id) === next) this.inboxTails.delete(id);
+    }).catch(() => {});
+  }
+
+  hasInbox(id: string): boolean { return this.inboxTails.has(id); }
+
+  /** Gleicher Turn und dieselbe Sperre wie send(), mit bereits dauerhaft gespeicherter Nachricht. */
+  runStored(conversation: HubConversation, message: StoredMessage, source: MessageSource,
+    options: { reservation?: unknown; accepted: NonNullable<RunTurnOptions["accepted"]>; failed(text: string): Promise<void> }): Promise<void> | null {
+    if (this.closing || this.running.has(conversation.id)) return null;
+    const turn: RunningTurn = { stopRequested: false, started: false, awaiting: false, finishing: false };
+    this.running.set(conversation.id, turn);
+    this.publish(conversation.id, "status", { running: true });
+    const work = this.runInBackground(conversation, message.text, turn, message.id, message.createdAt, source,
+      message.attachments ?? [], false, options.reservation, { accepted: options.accepted, onFailure: options.failed });
+    this.turns.add(work);
+    void work.finally(() => this.turns.delete(work)).catch(() => {});
+    return work;
+  }
 
   constructor(options: ChatHubOptions) {
     this.store = options.store;
@@ -392,7 +446,7 @@ export class ChatHub {
     approvalId?: string,
     source: MessageSource = "web",
     attachments: ApiAttachment[] = [],
-    options: { speech?: boolean; onDone?: () => void; reservation?: unknown; noTelegram?: boolean; onReply?: (text: string) => void; jobReport?: JobReportTurn } = {}
+    options: SendOptions = {}
   ): Promise<{ status: "busy" } | { status: "stale" } | { status: "closing" } | { status: "started"; message: StoredMessage }> {
     const id = conversation.id;
     if (this.closing) return { status: "closing" };
@@ -420,6 +474,7 @@ export class ChatHub {
       text,
       ...(attachments.length ? { attachments } : {}),
       ...(speech ? { speech: true as const } : {}),
+      ...(options.via === "app" ? { via: "app" as const } : {}),
     });
     const forTurn: MessageAttachment[] = attachments.map(a => ({ id: a.id, name: a.name, size: a.size, mime: a.mime, kind: a.kind }));
     const done = accepted.then(
@@ -429,6 +484,9 @@ export class ChatHub {
         return this.runInBackground(conversation, text, turn, message.id, message.createdAt, source, forTurn, speech, options.reservation, {
           noTelegram: !!options.noTelegram,
           onReply: options.onReply,
+          claimReply: options.claimReply,
+          onFailure: options.onFailure,
+          via: options.via,
           jobReport: options.jobReport,
         });
       },
@@ -1045,7 +1103,7 @@ export class ChatHub {
     attachments: MessageAttachment[] = [],
     speech = false,
     reservation?: unknown,
-    extra: { noTelegram?: boolean; onReply?: (text: string) => void; jobReport?: JobReportTurn } = {}
+    extra: Pick<SendOptions, "noTelegram" | "onReply" | "claimReply" | "onFailure" | "via" | "jobReport"> & { accepted?: RunTurnOptions["accepted"] } = {}
   ): Promise<void> {
     const id = conversation.id;
     let active = true;
@@ -1094,6 +1152,8 @@ export class ChatHub {
           messageId,
           receivedAt,
           source,
+          ...(extra.via === "app" ? { via: "app" } : {}),
+          ...(extra.accepted ? { accepted: extra.accepted } : {}),
           ...(attachments.length ? { attachments } : {}),
           ...(speech ? { speech: true } : {}),
           ...(reservation !== undefined ? { reservation } : {}),
@@ -1146,10 +1206,18 @@ export class ChatHub {
 
     // Erst speichern, dann senden, dann Nacharbeit, dann die Sperre lösen
     try {
+      if (reply.role === "error") await extra.onFailure?.(reply.text);
       const stored = await this.store.appendMessage(id, reply);
       if (stored.role === "assistant") {
         this.publishApiMessage(id, toApiMessage(stored));
-        this.notifyReply(id, stored.text, stored.agent ?? conversation.agent, source);
+        let claimed = false;
+        try {
+          claimed = extra.claimReply?.(stored.text) === true;
+        } catch {
+          // Eine gescheiterte Übernahme darf die normale Mitteilung nicht kosten.
+          this.log(`Antwort in Gespräch ${id} nicht übernommen`);
+        }
+        if (!claimed) this.notifyReply(id, stored.text, stored.agent ?? conversation.agent, source);
       } else this.publish(id, "error", stored);
       // Rückmeldung zum Auftrag (Issue #259) erst, wenn auch die Nacharbeit fertig ist
       let result: string | null = stored.role === "assistant" ? stored.text : null;
@@ -1190,6 +1258,7 @@ export class ChatHub {
     } catch (e) {
       this.log(`Antwort in Gespräch ${id} nicht gespeichert (${e instanceof Error ? e.name : typeof e})`);
       this.publish(id, "error", { text: SAVE_FAILED_TEXT });
+      try { await extra.onFailure?.(SAVE_FAILED_TEXT); } catch { /* Abschluss darf die Sperre nicht halten. */ }
     } finally {
       this.running.delete(id);
       this.publish(id, "status", { running: false });

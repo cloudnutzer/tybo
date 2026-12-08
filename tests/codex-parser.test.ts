@@ -76,7 +76,7 @@ describe("Fixture aus der Doku", () => {
   test("Werkzeuge mit Claude-Namen, je Item einmal, file_change mit allen Pfaden", () => {
     expect(r.tools.uses).toEqual([
       { name: "mcp__gmail__search_threads" },
-      { name: "WebSearch" },
+      { name: "WebSearch", query: "Stadtfest 2026 Termin" },
       { name: "Bash", command: "bash -lc ls" },
       { name: "Edit", path: "notizen/termin.md" },
       { name: "Edit", path: "notizen/index.md" },

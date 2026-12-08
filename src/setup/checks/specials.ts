@@ -31,10 +31,12 @@ import { FULL_SCHEMA_SQL_HINT } from "../supabase-manual";
 import { claudeRunContext, type Finding, type SpecialCheck } from "./report";
 import { engineCheck } from "./engine";
 import { rightsCheck } from "./rights";
+import { claudePermissionsCheck } from "./claude-permissions";
 import { engineToolChecks, type EngineToolDeps } from "./engine-tools";
 import { serviceFindings } from "./services";
 import { callFinding, speechFindings } from "./speech";
 import { webuiNetworkCheck } from "./webui";
+import { apnsCheck } from "./apns";
 import { describeStatus, fetchRelayStatus } from "../../lib/sip-relay/status";
 import { currentIntakeView, intakeStatePath } from "../../lib/telegram-intake";
 import { selectBackend } from "../../lib/store";
@@ -296,5 +298,5 @@ export const sipRelayCheck: SpecialCheck = {
 
 /** Alle Spezialprüfungen in der Reihenfolge des Berichts */
 export function defaultSpecials(options: { callModel?: Partial<CallModelDeps>; engineTools?: Partial<EngineToolDeps> } = {}): SpecialCheck[] {
-  return [engineCheck, ...engineToolChecks(options.engineTools), rightsCheck, sessionModeCheck, telegramCheck, databaseCheck, webuiNetworkCheck, servicesCheck, extrasCheck, speechCheck, callCheck(options.callModel), sipRelayCheck];
+  return [engineCheck, ...engineToolChecks(options.engineTools), rightsCheck, claudePermissionsCheck, sessionModeCheck, telegramCheck, databaseCheck, webuiNetworkCheck, apnsCheck, servicesCheck, extrasCheck, speechCheck, callCheck(options.callModel), sipRelayCheck];
 }

@@ -9,7 +9,7 @@
  */
 
 import { join } from "node:path";
-import { JOB_REPORT_HINT, JobReportDeferredError, jobReportMetadata } from "../lib/jobs/report-input";
+import { JOB_REPORT_HINT, JobReportDeferredError, jobReportMetadata, jobReportForeignInput } from "../lib/jobs/report-input";
 import {
   ABORT_REPLY,
   SHUTDOWN_ABORT_REPLY,
@@ -54,6 +54,7 @@ import type { FollowUpOutput, MessageSource, RunTurnOptions, TurnResult, WebChat
 import { stripControlTags } from "./markdown";
 import { pickReplyInfo, webSessionKey, type ReplyInfo } from "./store";
 import { newWebMessageId, parseTelegramConversationId } from "./telegram";
+import { runTimedTurn, timed, timingMetadata } from "../lib/turn-timing";
 
 export const WEB_CHANNEL = "web";
 
@@ -129,7 +130,7 @@ async function threadTurnHint(deps: Pick<BotChatDeps, "threadHint">, chatId: str
   if (!deps.threadHint || noTelegram) return undefined;
   const conversation = threadConversation(chatId, topicId);
   if (!conversation) return undefined;
-  return deps.threadHint(conversation).catch(() => undefined);
+  return timed("threadHint", () => deps.threadHint!(conversation).catch(() => undefined));
 }
 
 /** Optionen eines Sprech-Turns mit dem Faden-Hinweis verbunden */
@@ -382,7 +383,7 @@ export function createWebSink(target: TurnSink): TurnSink {
  * geprüft; ohne Meldung nur der Agent, der den Turn bekommen hat.
  */
 export function replyInfoFrom(agent: string, info: TurnInfo | undefined): ReplyInfo {
-  return pickReplyInfo(info ? { ...info, agent: info.agent || agent } : { agent });
+  return pickReplyInfo(info ? { ...info, accounting: info.accounting?.billing, agent: info.agent || agent } : { agent });
 }
 
 function errorName(e: unknown): string {
@@ -432,7 +433,7 @@ export function createBotChat(deps: BotChatDeps): BotChat {
     }
   }
 
-  async function runTurn({ conversationId, agent, text, messageId, sink, ask, endAsk, title, attachments = [], speech = false, reservation, noTelegram = false, jobReport }: RunTurnOptions): Promise<TurnResult> {
+  async function runTurn({ conversationId, agent, text, messageId, sink, ask, endAsk, title, attachments = [], speech = false, reservation, noTelegram = false, via, jobReport, accepted }: RunTurnOptions): Promise<TurnResult> {
     const turnStartedAt = Date.now();
     const chatId = webChatId(conversationId);
     // Sprech-Turn (Issue #249): im Speicher markiert, nie im Text der Nachricht
@@ -502,7 +503,7 @@ export function createBotChat(deps: BotChatDeps): BotChat {
             }
           : {};
         const currentMessageId = jobReport ? jobReportMetadata(jobReport).msgId : messageId ?? newWebMessageId();
-        const saveUser = () => save({ chat_id: chatId, role: "user", content, metadata: { msgId: currentMessageId, channel: WEB_CHANNEL, ...speechMeta, ...mediaMeta, ...(jobReport ? jobReportMetadata(jobReport) : {}) } }, conversationId);
+        const saveUser = () => accepted ? accepted.update(content, { ...speechMeta, ...mediaMeta }) : save({ chat_id: chatId, role: "user", content, metadata: { msgId: currentMessageId, channel: WEB_CHANNEL, ...speechMeta, ...mediaMeta, ...(via === "app" ? { via } : {}), ...(jobReport ? jobReportMetadata(jobReport) : {}) } }, conversationId);
         if (!jobReport) await saveUser();
         if (wasAborted()) return aborted();
 
@@ -525,7 +526,7 @@ export function createBotChat(deps: BotChatDeps): BotChat {
               return deps.runStreamingTurn({
                 userMessage: prepared.length ? buildMediaPrompt(prepared, text) : text,
                 currentMessageId,
-                foreignInput: jobReport ? "Job-Bericht" : foreignInputOf(prepared),
+                foreignInput: jobReport ? jobReportForeignInput(jobReport) : foreignInputOf(prepared),
                 chatId,
                 agentName: agent,
                 // Antwort erscheint im Browser: Kanalregeln der WebUI (Issue #358)
@@ -578,13 +579,13 @@ export function createBotChat(deps: BotChatDeps): BotChat {
         const commit = (deps.finishStages ?? createTurnStages)(
           webFinishDeps(deps, log, { where, save: message => save(message, conversationId), invokeBudget: 0, onGoal: deps.onAgentTurn })
         );
-        const foreignInput = jobReport ? "Job-Bericht" : foreignInputOf(prepared);
+        const foreignInput = jobReport ? jobReportForeignInput(jobReport) : foreignInputOf(prepared);
         const threads = threadsFor(deps, { chatId, userText: threadsUserText(text, prepared), turnStartedAt, noTelegram: noTelegram || !!jobReport });
         const stages = await commit({
           chatId,
           agentName: agent,
           reply: response,
-          metadata: { agent, ...info, channel: WEB_CHANNEL, ...speechMeta },
+          metadata: { agent, ...info, channel: WEB_CHANNEL, ...speechMeta, ...timingMetadata() },
           tools: turnTools,
           origin: "Web-Gespräch",
           ...(foreignInput ? { foreignInput } : {}),
@@ -595,7 +596,7 @@ export function createBotChat(deps: BotChatDeps): BotChat {
           send: async () => {},
         });
         const afterReply = settleAfterReply(stages, log, where);
-        return { text: response, info, ...(afterReply ? { afterReply } : {}) };
+        return { text: stages.reply, info, ...(afterReply ? { afterReply } : {}) };
       }, { ...queueWaitOptions(deps, webSink), reservation });
     } catch (e) {
       if (isAbortError(e)) return aborted();
@@ -624,7 +625,8 @@ export function createBotChat(deps: BotChatDeps): BotChat {
   return {
     // Erst der Chat-Kern unter runExecution öffnet das Turn-Budget.
     // Medien und Warten zählen nicht mit; Speichern hat seine eigene Frist.
-    runTurn,
+    // Phasenzeiten (Issue #933): eigener Zeitnehmer je Turn, Zeile [timing] danach
+    runTurn: options => runTimedTurn("web", () => runTurn(options)),
     withApprovals,
     /** false, wenn die Antwort schon gespeichert wird: dann gibt es nichts mehr abzubrechen */
     stop(conversationId: string) {
@@ -1127,7 +1129,7 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
     }
   }
 
-  async function runTurn({ conversationId, text, messageId, receivedAt, source = "web", sink, ask, endAsk, attachments = [], speech = false, reservation, noTelegram = false, jobReport }: RunTurnOptions): Promise<TurnResult> {
+  async function runTurn({ conversationId, text, messageId, receivedAt, source = "web", sink, ask, endAsk, attachments = [], speech = false, reservation, noTelegram = false, via, jobReport, accepted }: RunTurnOptions): Promise<TurnResult> {
     const turnStartedAt = Date.now();
     // Sprech-Turn (Issue #249): Nutzernachricht und Antwort im Speicher markiert, [INVOKE:]-Antworten nicht
     const speechMeta = speech ? { speech: true } : {};
@@ -1137,7 +1139,7 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
     let userSaved = false;
     const prepared: PreparedMedia[] = [];
     const releaseAttachments = async () => {
-      if (!attachments.length || userSaved || !deps.uploads) return;
+      if (!attachments.length || userSaved || accepted || !deps.uploads) return;
       try {
         await deps.uploads.unclaim(conversationId, attachments.map(a => a.id));
       } catch (e) {
@@ -1291,12 +1293,12 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
         const saveUser = () => {
           if (userSaved) return Promise.resolve();
           userSaved = true;
-          return save(
+          return accepted ? accepted.update(content, { ...metaBase, ...speechMeta, ...mediaMeta }) : save(
             {
               chat_id: chatId,
               role: "user",
               content,
-              metadata: { ...metaBase, msgId: savedMessageId, ...speechMeta, ...mediaMeta, ...(jobReport ? jobReportMetadata(jobReport) : {}) },
+              metadata: { ...metaBase, msgId: savedMessageId, ...speechMeta, ...mediaMeta, ...(via === "app" ? { via } : {}), ...(jobReport ? jobReportMetadata(jobReport) : {}) },
               created_at: createdAt,
             },
             conversationId
@@ -1315,15 +1317,15 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
             sessionKey,
             agent,
             async () => {
-              if (jobReport) {
-                if (!(await jobReport.claim())) throw new JobReportDeferredError();
+              if (jobReport || accepted) {
+                if (jobReport && !(await jobReport.claim())) throw new JobReportDeferredError();
                 await saveUser();
               }
               return deps.runStreamingTurn({
                 userMessage: prepared.length ? buildMediaPrompt(prepared, text) : text,
                 // Gespiegelte Nutzernachrichten werden erst danach gespeichert, Job-Berichte davor.
-                ...(jobReport ? { currentMessageId: savedMessageId } : {}),
-                foreignInput: jobReport ? "Job-Bericht" : foreignInputOf(prepared),
+                ...(jobReport || accepted ? { currentMessageId: savedMessageId } : {}),
+                foreignInput: jobReport ? jobReportForeignInput(jobReport) : foreignInputOf(prepared),
                 chatId,
                 agentName: agent,
                 topicId,
@@ -1387,14 +1389,14 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
             ...(deps.onAgentTurn ? { onGoal: deps.onAgentTurn } : {}),
           })
         );
-        const foreignInput = jobReport ? "Job-Bericht" : foreignInputOf(prepared);
+        const foreignInput = jobReport ? jobReportForeignInput(jobReport) : foreignInputOf(prepared);
         const threads = threadsFor(deps, { chatId, topicId, userText: threadsUserText(text, prepared), turnStartedAt, noTelegram: noTelegram || !!jobReport });
         const stages = await commit({
           chatId,
           ...(topicId !== undefined ? { topicId } : {}),
           agentName: agent,
           reply: response,
-          metadata: { ...metaBase, msgId: replyId, agent, ...info, ...speechMeta },
+          metadata: { ...metaBase, msgId: replyId, agent, ...info, ...speechMeta, ...timingMetadata() },
           tools: turnTools,
           origin: "WebUI",
           ...(foreignInput ? { foreignInput } : {}),
@@ -1405,8 +1407,8 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
           // Telegram bekommt die Antwort ohne wirksame Steuer-Tags, der Browser über den ChatHub.
           // Die unveränderte Antwort bestimmt den Schutz: [INVOKE:] zwischen oder
           // direkt unter Tabellenzeilen bleibt ohne trennende Leerzeile sichtbar und wirkungslos.
-          send: async () => {
-            const visible = stripControlTags(response);
+          send: async (_text, completeReply) => {
+            const visible = stripControlTags(completeReply);
             if (!visible.trim() || !mirror) return;
             try {
               await deps.sendAsAgent(agent, chatId, visible, topicId);
@@ -1417,7 +1419,7 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
         });
         const afterReply = settleAfterReply(stages, log, conversationId);
         return {
-          text: response,
+          text: stages.reply,
           messageId: replyId,
           info,
           ...(afterReply ? { afterReply } : {}),
@@ -1466,7 +1468,7 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
   }
 
   return {
-    runTurn,
+    runTurn: options => runTimedTurn("web-telegram", () => runTurn(options)),
     /**
      * Beendet den Turn über den Telegram-Schlüssel; das trifft wie /stop auch
      * einen gleichzeitig laufenden Telegram-Turn dieses Gesprächs. false, wenn

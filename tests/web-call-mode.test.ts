@@ -920,6 +920,25 @@ describe("Hinweise und Einstellungen pro Gerät", () => {
     expect(callHarness().api.callIosApp(callHarness().win)).toBe(false);
   });
 
+  test.each(["navigator", "display-mode"])("native Hülle trotz %s standalone: kein Mikrofon-Hinweis und kein Merker", source => {
+    const h = callHarness({ ios: true });
+    h.win.navigator.userAgent += " tyboiOS/1.0";
+    h.win.navigator.standalone = source === "navigator";
+    h.win.matchMedia = () => ({ matches: source === "display-mode" });
+    let shell: string | null = "ios";
+    h.win.document = { documentElement: { getAttribute: () => shell } };
+    expect(h.api.callIosApp(h.win)).toBe(false);
+    h.mode.start(h.CONVERSATION, CALL_STATUS, "General");
+    expect(h.view().note).toBe("");
+    expect(h.api.readCallDevice(h.fakes.storage).iosHintSeen).toBe(false);
+    h.mode.hangUp();
+    // Ohne Attribut greift derselbe Hinweis weiterhin, auch im selben Speicher.
+    shell = null;
+    h.mode.start(h.CONVERSATION, CALL_STATUS, "General");
+    expect(h.view().note).toBe(h.api.CALL_TEXT.iosMic);
+    h.mode.hangUp();
+  });
+
   test("readCallDevice: Standard, kaputter Inhalt, kein Speicher", () => {
     const { api } = callHarness();
     expect(api.readCallDevice(null)).toEqual({ bargeIn: "voice", hintSeen: false, iosHintSeen: false });

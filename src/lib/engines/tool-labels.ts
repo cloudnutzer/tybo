@@ -1,6 +1,6 @@
 /**
  * Deutsche Bezeichnungen für Werkzeuge im Fortschritt (Issue #326), für alle
- * Motoren: Codex und OpenCode übersetzen ihre Werkzeuge vorher in die Namen
+ * Motoren: Codex, OpenCode und agy übersetzen ihre Werkzeuge vorher in die Namen
  * der Claude-CLI. Die Texte erscheinen so in Telegram; WebUI und Terminal
  * reichen sie unverändert bzw. als Tätigkeit weiter.
  *

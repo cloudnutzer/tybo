@@ -207,8 +207,14 @@ describe("Speichern im Claude-Motor", () => {
     });
   }
 
-  test("ohne Fenster kein Schreibauftrag, auch bei kaputtem Ereignis", async () => {
+  test("fehlende oder unbrauchbare Fenster lassen den alten Stand samt Mess- und Rücksetzzeit stehen", async () => {
+    await recordUsage("claude", [{
+      id: "weekly_all", percent: 42, measuredAt: new Date(at - 60_000).toISOString(),
+      resetsAt: expected.resetsAt, source: "report",
+    }]);
+    const previous = await readUsage(at);
     for (const info of [undefined, { rateLimitType: "overage", utilization: 0.5 },
+      { status: "allowed", rateLimitType: "seven_day", resetsAt: 1795359600 },
       { rateLimitType: "seven_day", utilization: "0.5" }, { rateLimitType: "seven_day", resetsAt: "kaputt" }]) {
       fp = fakeProcess();
       const events = fixture.trim().split("\n");
@@ -216,9 +222,9 @@ describe("Speichern im Claude-Motor", () => {
       fp.write(events.join("\n") + "\n");
       fp.finish();
       expect(await runEngine()).toMatchObject({ text: "ok", isError: false });
+      expect(await readUsage(at)).toEqual(previous);
     }
     expect(writes).toEqual([]);
-    expect(existsSync(file)).toBe(false);
   });
 
   test("JSON-Läufe speichern keine Messwerte", async () => {

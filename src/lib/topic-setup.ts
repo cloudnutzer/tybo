@@ -12,6 +12,7 @@ import { atomicWriteFile } from "./atomic-file";
 
 import { join } from "path";
 import { mkdir, readFile } from "fs/promises";
+import { normalizeTopicEntry, replaceTopicAgent } from "./topic-config";
 
 const DEFAULT_ASKED_FILE = join(process.cwd(), "data", "topics-asked.json");
 let ASKED_FILE = DEFAULT_ASKED_FILE;
@@ -134,7 +135,8 @@ function mappedAgent(config: Record<string, any>, chatId: string, topicId: numbe
   const key = String(topicId);
   for (const id of [chatId, "*"]) {
     const chat = config[id];
-    if (chat && typeof chat === "object" && typeof chat[key] === "string" && chat[key]) return chat[key];
+    const entry = normalizeTopicEntry(chat?.[key]);
+    if (entry) return entry.agent;
   }
   return undefined;
 }
@@ -162,9 +164,10 @@ export async function setTopicMapping(
 ): Promise<void> {
   await serializeTopics(async () => {
     if (accept && !accept(agent)) throw new TopicAgentInactive();
-    const config = await readJson(file);
+    const config = await readTopicsStrict(file);
     if (!config[chatId] || typeof config[chatId] !== "object") config[chatId] = {};
-    config[chatId][String(topicId)] = agent;
+    const key = String(topicId);
+    config[chatId][key] = replaceTopicAgent(config[chatId][key] ?? config["*"]?.[key], agent);
     await writeJson(file, config);
   });
   emitMappingSet({ chatId, topicId, agent });
@@ -192,7 +195,8 @@ export async function setTopicMappingIfUnmapped(
     if (existing) return { status: "mapped", agent: existing };
     if (accept && !accept(agent)) throw new TopicAgentInactive();
     if (!config[chatId] || typeof config[chatId] !== "object" || Array.isArray(config[chatId])) config[chatId] = {};
-    config[chatId][String(topicId)] = agent;
+    const key = String(topicId);
+    config[chatId][key] = replaceTopicAgent(config[chatId][key] ?? config["*"]?.[key], agent);
     await writeJson(file, config);
     return { status: "set" };
   });
@@ -263,9 +267,10 @@ export function reassignTopicMappings(
     const moved: TopicRef[] = [];
     for (const [chatId, chat] of Object.entries(config)) {
       if (!chat || typeof chat !== "object" || Array.isArray(chat)) continue;
-      for (const [topicKey, agent] of Object.entries(chat as Record<string, unknown>)) {
-        if (typeof agent !== "string" || !matches(agent)) continue;
-        (chat as Record<string, string>)[topicKey] = to;
+      for (const [topicKey, value] of Object.entries(chat as Record<string, unknown>)) {
+        const entry = normalizeTopicEntry(value);
+        if (!entry || !matches(entry.agent)) continue;
+        chat[topicKey] = replaceTopicAgent(value, to);
         moved.push({ chatId, topicId: Number(topicKey) });
       }
     }

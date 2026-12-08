@@ -21,6 +21,7 @@ import { registerEngineCall, unregisterEngineCall, type EngineCallEntry, type En
 import { createLineReader } from "../engines/lines";
 import { superviseRun, type RunControl } from "../engines/lifecycle";
 import { startsOwnGroup } from "../engines/platform";
+import { currentTurnTimer } from "../turn-timing";
 
 /** Wie oft die Leerlauf-Grenze geprüft wird (höchstens; bei kürzerer Grenze öfter) */
 export const IDLE_CHECK_INTERVAL_MS = 15_000;
@@ -120,6 +121,9 @@ export async function runClaudeProcess(spec: ClaudeProcessSpec, rt: ClaudeRuntim
   let proc: ReturnType<typeof start>;
   try {
     proc = start();
+    // Phasenzeiten (Issue #933): nur der Prozess des Motors, nicht ein Nebenaufruf davor
+    const timer = currentTurnTimer();
+    if (timer?.has("engineCall")) timer.markOnce("processStart");
   } catch (err) {
     const at = rt.now();
     return { stdout: "", aborted: false, startedAt: at, lastActivityAt: at, stderr: "", exitCode: null, startError: err };

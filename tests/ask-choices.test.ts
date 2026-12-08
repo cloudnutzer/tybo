@@ -15,6 +15,7 @@ import { Bot, Composer, Context, GrammyError } from "grammy";
 import { createChoice, getChoice, listChoices, onChoiceDecided, setChoicesFileForTests, type Choice, type ChoiceConversation } from "../src/lib/choices";
 import {
   ASK_CANCEL,
+  ASK_SUPERSEDED,
   ASK_TEXT,
   askRef,
   claimLegacyTaskCallback,
@@ -58,6 +59,8 @@ import { createTelegramChoices, installTelegramChoices } from "../src/lib/telegr
 import { createTelegramRuntime, type AgentBots } from "../src/lib/telegram-runtime";
 import { testChoices, type TestChoices } from "./choices-fixture";
 import { FAKE_SUPABASE_URL, useFakeSupabase } from "./supabase-fixture";
+import { agySidepath } from "./agy-sidepath-fixture";
+import { getSessionsForKey } from "../src/lib/session-manager";
 
 const OWNER = "4711";
 const GROUP = "-1001234567890";
@@ -377,6 +380,61 @@ describe("offerAsk: erst gespeichert, dann entscheidbar", () => {
 // ---------------------------------------------------------------------------
 
 describe("ein Klick setzt genau einmal fort", () => {
+  for (const channel of ["telegram", "web", "terminal"] as const) {
+    test(`${channel}: agy-Rückfrage behält Session, Bindung, Modell und Effort nach Motor-/Standardwechsel`, async () => {
+      const s = agySidepath();
+      try {
+        const { choice, taskId } = await offered({ engine: "agy", model: s.session.model, effort: "medium",
+          sessionId: s.session.engineSessionId, sessionBinding: s.session.sessionBinding });
+        expect(task(taskId).metadata).toMatchObject(s.task.metadata);
+        await recordSessionTurn(`topic:${GROUP}:443`, "research", "neues-modell", "codex", "neue-topic-session");
+        switchDeps = { ...s.resume, isSessionModeEnabled: () => true,
+          getSettings: () => ({ engine: { default: "codex", agy: { model: "gemini-4-carbon", effort: "high" } } }),
+          resolveModel: () => { throw new Error("Gespeichertes Modell verwenden"); },
+          resolveEffort: () => { throw new Error("Gespeicherten Effort verwenden"); } };
+        s.reply("Erledigt");
+        if (channel === "telegram") await click(`ch|${choice.id}|o0`);
+        else expect((await port.port.decide("topic-443", choice.id, "o0", channel)).status).toBe("decided");
+        expect(s.fake.modelSpawns).toHaveLength(1);
+        expect(s.calls[0]).toMatchObject({ model: s.session.model, effort: "medium", resumeSessionId: s.session.engineSessionId,
+          resumeSessionBinding: s.session.sessionBinding, prompt: taskResumePrompt("Ja, verschicken", channel === "telegram" ? "telegram" : "web") });
+        expect(task(taskId).metadata).toMatchObject(s.task.metadata);
+        expect((await getSessionsForKey(`topic:${GROUP}:443`))[0]).toMatchObject({ engine: "codex", engineSessionId: "neue-topic-session" });
+      } finally { s.restore(); }
+    });
+
+    for (const change of ["AGY_AUTH", "AGY_ACCOUNT_EMAIL", "GEMINI_API_KEY"] as const) {
+      test(`${channel}: Wechsel von ${change} nach agy-Frage liefert no-session und 0 Spawns`, async () => {
+        const s = agySidepath();
+        try {
+          const { choice } = await offered({ engine: "agy", model: s.session.model, effort: "medium",
+            sessionId: s.session.engineSessionId, sessionBinding: s.session.sessionBinding });
+          switchDeps = s.resume;
+          process.env[change] = change === "AGY_AUTH" ? "account" : change === "AGY_ACCOUNT_EMAIL" ? "beta@example.test" : "zweiter-synthetischer-schluessel";
+          if (channel === "telegram") await click(`ch|${choice.id}|o0`);
+          else await port.port.decide("topic-443", choice.id, "o0", channel);
+          expect(resumeOutcomes).toEqual([{ status: "no-session" }]);
+          expect(s.fake.modelSpawns).toHaveLength(0);
+          expect(s.calls).toEqual([]);
+        } finally { s.restore(); }
+      });
+    }
+  }
+
+  test("agy-Folgefrage im Register erbt Modell, Effort und Bindung des fortgesetzten Laufs", async () => {
+    const s = agySidepath();
+    try {
+      const { choice, taskId } = await offered({ engine: "agy", model: s.session.model, effort: "medium",
+        sessionId: s.session.engineSessionId, sessionBinding: s.session.sessionBinding });
+      switchDeps = { ...s.resume, resolveEffort: () => "high" };
+      s.reply("Erledigt. [FRAGE: Noch etwas? | Ja | Nein]");
+      await port.port.decide("topic-443", choice.id, "o0", "web");
+      expect(s.fake.modelSpawns).toHaveLength(1);
+      const followUp = [...tasks.rows.values()].find(row => row.id !== taskId);
+      expect(followUp).toMatchObject({ session_id: s.session.engineSessionId, metadata: s.task.metadata, status: "needs_input" });
+    } finally { s.restore(); }
+  });
+
   test("Telegram: Session der Frage über ihren Motor mit ihrem Modell, Antwort gespeichert, Merk-Tags fürs Topic, gezeigt, Auftrag erledigt", async () => {
     const { choice, taskId } = await offered();
     await click(`ch|${choice.id}|o0`);
@@ -584,6 +642,19 @@ describe("Motor und Modell der Frage bleiben", () => {
 });
 
 describe("Abschluss in jedem Fall", () => {
+  test("Kostenabbruch zeigt den Stand als Meldung, ohne Folgefrage oder erfolgreiche Antwort", async () => {
+    resumeDeps.reportSecrets = () => [];
+    engineReply = async (_req, engine) => ({ engine, text: "", isError: true, aborted: true, budgetStopped: true,
+      lastText: "Datei angelegt", steps: [{ name: "Write", input: "/tmp/synthetisch-852" }] });
+    const { choice, taskId } = await offered();
+    await port.port.decide("topic-443", choice.id, "o0", "web");
+    expect(task(taskId)).toMatchObject({ status: "failed", result: "Kostengrenze erreicht" });
+    expect(notices.map(x => x.text).join(" ")).toContain("Kostengrenze erreicht");
+    expect(notices.map(x => x.text).join(" ")).toContain("Datei angelegt");
+    expect(notices.map(x => x.text).join(" ")).toContain("/tmp/synthetisch-852");
+    expect(runs).toHaveLength(1); expect(saved).toEqual([]); expect(delivered).toEqual([]);
+  });
+
   test("Abbrechen: kein Motoraufruf, Auftrag gescheitert, Meldung", async () => {
     const { choice, taskId } = await offered();
     await click(`ch|${choice.id}|${ASK_CANCEL}`);
@@ -653,6 +724,18 @@ describe("Motorfehler sind keine Antwort", () => {
 });
 
 describe("Session und Motor bei Folgefragen", () => {
+  test("agy-Folgefrage erbt nur bei gleicher gültiger Laufbindung und entfernt alte Bindung beim Motorwechsel", async () => {
+    const sessionBinding = "a".repeat(64);
+    const first = await offered({ engine: "agy", sessionBinding });
+    expect(task(first.taskId).metadata?.sessionBinding).toBe(sessionBinding);
+    await offered({ taskId: first.taskId, engine: "agy", sessionBinding, sessionId: undefined });
+    expect(task(first.taskId).session_id).toBe("sess-frage");
+    await offered({ taskId: first.taskId, engine: "agy", sessionBinding: "b".repeat(64), sessionId: undefined });
+    expect(task(first.taskId).session_id).toBe("");
+    expect(task(first.taskId).metadata?.sessionBinding).toBe("b".repeat(64));
+    await offered({ taskId: first.taskId, engine: "claude", sessionId: undefined });
+    expect(task(first.taskId).metadata).not.toHaveProperty("sessionBinding");
+  });
   test("Motorwechsel ohne Session: die Claude-Session wird entfernt und geht nie an Codex", async () => {
     const first = await offered();
     const second = await offered({ taskId: first.taskId, engine: "codex", model: "", sessionId: undefined, question: "Und an wen?", options: ["Team", "Chef"] });
@@ -1369,7 +1452,7 @@ describe("Motorwechsel über den echten Knopfweg (Issue #659)", () => {
   const FABLE = "claude-fable-5-2";
   const OPUS = "claude-opus-5-5";
   const KEY = sessionKeyFor(GROUP, 443);
-  const emptyUsage = async () => ({ claude: [], codex: [], opencode: [], api: [] });
+  const emptyUsage = async () => ({ claude: [], codex: [], opencode: [], api: [], agy: [] });
   let settings: Settings;
   let transfers: TurnOptions[];
   let notes: Parameters<typeof noteStageRun>[];
@@ -1744,5 +1827,154 @@ describe("Motorwechsel über den echten Knopfweg (Issue #659)", () => {
     expect(task(taskId).status).toBe("completed");
     expect(notices.map(n => n.text)).toEqual([ASK_TEXT.answeredByText]);
     expect(transfers).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Neue Rückfrage im selben Gespräch (Issue #923)
+// ---------------------------------------------------------------------------
+
+describe("neue Rückfrage im selben Gespräch löst ältere ab (Issue #923)", () => {
+  const later = () => Bun.sleep(2);
+  /** Erinnerungslauf drei Stunden später, über das echte Register */
+  async function remindLater(): Promise<string[]> {
+    const shown: string[] = [];
+    const run = await createTaskReminders({
+      showAsk: async choice => (shown.push(choice.id), "shown"),
+      notifyLegacy: async () => true,
+      directChatIds: () => [OWNER],
+      tasks: () => ({ byId: id => tasks.store.byId(id), update: (id, changes) => tasks.store.update(id, changes), stale: async () => [] }),
+      now: () => Date.now() + 3 * 3_600_000,
+      isQuiet: () => false,
+      log: () => {},
+    }).run();
+    expect(run.asks).toBe(shown.length);
+    return shown;
+  }
+  /** Bricht ab, statt auf eine Verklemmung zu warten */
+  const noDeadlock = <T>(p: Promise<T>) =>
+    Promise.race([p, Bun.sleep(3_000).then(() => { throw new Error("Verklemmung"); })]);
+
+  test("zwei Turns mit je einer Rückfrage: die erste läuft ab, ihr Auftrag wartet nicht mehr, keine Erinnerung", async () => {
+    const first = await offered({ question: "Soll ich den Messlauf starten?", options: ["Ja, starten", "Später"] });
+    const firstMessage = (await getChoice(first.choice.id))!.telegram![0].messageId;
+    await later();
+    const second = await offered({ question: "Messlauf jetzt starten?", options: ["Modell A", "Modell B"] });
+
+    expect(second.taskId).not.toBe(first.taskId);
+    expect(await state(first.choice.id)).toBe("expired");
+    expect(await state(second.choice.id)).toBe("open");
+    expect(task(first.taskId)).toMatchObject({ status: "completed", result: ASK_SUPERSEDED });
+    expect(task(first.taskId).metadata!.superseded_by).toBe(second.choice.id);
+    expect(task(second.taskId).status).toBe("needs_input");
+    // Wie bei abgelaufenen Fragen: die alte Nachricht wird ohne Knöpfe neu geschrieben
+    expect(calls.some(c => c.method === "editMessageText" && c.args[0] === GROUP && c.args[1] === firstMessage)).toBe(true);
+
+    // Vor der Antwort: erinnert wird nur an die neue Frage
+    expect(await remindLater()).toEqual([second.choice.id]);
+    // Der alte Knopf setzt nichts fort
+    await click(`ch|${first.choice.id}|o0`);
+    expect(runs).toEqual([]);
+    expect(task(first.taskId).status).toBe("completed");
+
+    expect((await port.port.decide("topic-443", second.choice.id, "o1", "web")).status).toBe("decided");
+    expect(runs).toHaveLength(1);
+    expect(await remindLater()).toEqual([]);
+  });
+
+  test("reines Web-Gespräch: ebenso abgelöst", async () => {
+    const first = await offered({ conversation: webConv });
+    await later();
+    const second = await offered({ conversation: webConv, question: "Doch lieber morgen?", options: ["Ja", "Nein"] });
+    expect(await state(first.choice.id)).toBe("expired");
+    expect(await state(second.choice.id)).toBe("open");
+    expect(task(first.taskId)).toMatchObject({ status: "completed", result: ASK_SUPERSEDED });
+  });
+
+  test("verschiedene Gespräche beeinflussen sich nicht, andere Arten bleiben offen", async () => {
+    const dmConv: ChoiceConversation = { type: "telegram", chatId: OWNER };
+    const inTopic = await offered();
+    const otherTopic = await offered({ conversation: topicConv(444) });
+    const general = await offered({ conversation: { type: "telegram", chatId: GROUP } });
+    const inWeb = await offered({ conversation: webConv });
+    const inDm = await offered({ conversation: dmConv });
+    const tool = await createChoice({ kind: "tool", conversation: topicConv(), text: "Werkzeug freigeben?", options: [{ key: "ok", label: "Freigeben" }] });
+    await later();
+    const next = await offered({ question: "Und jetzt?", options: ["Weiter", "Halt"] });
+
+    expect(await state(inTopic.choice.id)).toBe("expired");
+    expect(task(inTopic.taskId).status).toBe("completed");
+    for (const other of [otherTopic, general, inWeb, inDm, next]) {
+      expect(await state(other.choice.id)).toBe("open");
+      expect(task(other.taskId).status).toBe("needs_input");
+    }
+    expect(await state(tool.id)).toBe("open");
+  });
+
+  test("ältere Frage gerade entschieden: ihr Auftrag bleibt beim Klick und wird nicht abgelöst", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(r => (release = r));
+    engineReply = async (req, engine) => {
+      await gate;
+      return { engine, text: "Gestartet.", sessionId: req.resumeSessionId, isError: false };
+    };
+    const first = await offered();
+    const deciding = port.port.decide("topic-443", first.choice.id, "o0", "web");
+    while (runs.length === 0) await Bun.sleep(5);
+    await later();
+    const second = await offered({ question: "Noch etwas?", options: ["Ja", "Nein"] });
+    release();
+    await deciding;
+    expect(task(first.taskId)).toMatchObject({ status: "completed", result: "Gestartet." });
+    expect(task(first.taskId).metadata!.superseded_by).toBeUndefined();
+    expect(await state(second.choice.id)).toBe("open");
+  });
+
+  test("Sperren je Auftrag: Folgefrage am alten Auftrag hält dessen Sperre, neue Frage wartet darauf, keine Verklemmung", async () => {
+    const first = await offered();
+    let release!: () => void;
+    const gate = new Promise<void>(r => (release = r));
+    let inside!: () => void;
+    const reached = new Promise<void>(r => (inside = r));
+    const racing = createAskOffer({
+      sendChoice: async () => ({ sent: true }),
+      tasks: () => tasks.store,
+      createChoice: async (i, o) => {
+        if (i.text === "Folgefrage?") {
+          inside();
+          await gate;
+        }
+        return createChoice(i, o);
+      },
+      log: () => {},
+    });
+    // Folgefrage hält die Sperre des alten Auftrags, während die neue Frage ihn ablösen will
+    const follow = racing(input({ taskId: first.taskId, question: "Folgefrage?", options: ["x"] }));
+    await reached;
+    const fresh = racing(input({ question: "Neue Frage?", options: ["y"] }));
+    await Bun.sleep(80);
+    release();
+    const [rf, rn] = await noDeadlock(Promise.all([follow, fresh]));
+    expect(rf.status).toBe("offered");
+    expect(rn.status).toBe("offered");
+    if (rf.status !== "offered" || rn.status !== "offered") return;
+
+    // Die zuletzt angelegte Frage bleibt als einzige offen, ihre Kennung steht an ihrem Auftrag
+    const open = (await listChoices()).filter(c => c.kind === "ask" && c.state === "open");
+    expect(open.map(c => c.id)).toEqual([rf.choice.id]);
+    expect(task(first.taskId)).toMatchObject({ status: "needs_input" });
+    expect(task(first.taskId).metadata!.ask_id).toBe(parseAskRef(rf.choice.ref)!.askId);
+    expect(task(rn.taskId)).toMatchObject({ status: "completed", result: ASK_SUPERSEDED });
+    expect(await state(first.choice.id)).toBe("expired");
+  });
+
+  test("zwei neue Fragen gleichzeitig im selben Gespräch: genau eine bleibt offen", async () => {
+    const [a, b] = await noDeadlock(Promise.all([offered({ question: "A?", options: ["a"] }), offered({ question: "B?", options: ["b"] })]));
+    const open = (await listChoices()).filter(c => c.kind === "ask" && c.state === "open");
+    expect(open).toHaveLength(1);
+    const kept = open[0].id === a.choice.id ? a : b;
+    const gone = kept === a ? b : a;
+    expect(task(kept.taskId).status).toBe("needs_input");
+    expect(task(gone.taskId)).toMatchObject({ status: "completed", result: ASK_SUPERSEDED });
   });
 });

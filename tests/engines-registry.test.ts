@@ -4,6 +4,7 @@
  * verfügbar spielen.
  * Außerdem: der Claude-Motor baut dieselben Optionen wie vorher der Chat-Kern.
  */
+import { SELECTABLE_ENGINES, isSelectableEngine } from "../src/lib/engine-choice";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   claudeOptionsFor,
@@ -26,8 +27,8 @@ import { abortAllEngineCalls, abortEngineCalls, activeEngineCallCount } from "..
 afterEach(() => setEngineForTests());
 
 describe("getEngine", () => {
-  test("claude, codex, opencode und api registriert", () => {
-    expect(registeredEngineIds()).toEqual(["claude", "codex", "opencode", "api"]);
+  test("fünf Motoren registriert, vier unverändert wählbar", () => {
+    expect(registeredEngineIds()).toEqual(["claude", "codex", "opencode", "api", "agy"]);
     const engine = getEngine("claude");
     expect(engine.id).toBe("claude");
     expect(engine.describe()).toBe("Claude Code");
@@ -42,13 +43,16 @@ describe("getEngine", () => {
     const api = getEngine("api");
     expect(api.id).toBe("api");
     expect(api.describe()).toBe("Anthropic API");
+    expect(getEngine("agy").id).toBe("agy");
+    expect(SELECTABLE_ENGINES).toEqual(["claude", "codex", "opencode", "api"]);
+    expect(isSelectableEngine("agy")).toBe(false);
   });
 
   test("ein als nicht verfügbar gespielter Motor wird klar abgelehnt", () => {
     setEngineForTests("opencode", "unavailable");
-    expect(registeredEngineIds()).toEqual(["claude", "codex", "api"]);
+    expect(registeredEngineIds()).toEqual(["claude", "codex", "api", "agy"]);
     expect(() => getEngine("opencode")).toThrow(EngineNotAvailableError);
-    expect(() => getEngine("opencode")).toThrow(`Motor "opencode" ist nicht verfügbar (registriert: claude, codex, api)`);
+    expect(() => getEngine("opencode")).toThrow(`Motor "opencode" ist nicht verfügbar (registriert: claude, codex, api, agy)`);
   });
 
   test("setEngineForTests ersetzt und setzt zurück", () => {

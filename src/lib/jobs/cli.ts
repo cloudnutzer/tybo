@@ -19,7 +19,7 @@ import { checkOutboxTarget, type OutboxDeps } from "../outbox";
 import { CODEX_EFFORT_LEVELS, EFFORT_LEVELS, type Settings } from "../settings";
 import { formatJobList, jobLog, stopJob, type ControlDeps } from "./control";
 import { maskSecrets } from "./mask";
-import { resumeJob, resumeMessage } from "./resume";
+import { startState, resumeJob, resumeMessage } from "./resume";
 import { DEFAULT_MAX_HOURS, MAX_MAX_HOURS, MODEL_PATTERN, runWatcher, startJob, type JobDeps } from "./runner";
 import { isValidJobId, jobModelLabel, type JobEngine, type JobTarget } from "./store";
 
@@ -33,8 +33,8 @@ export const JOB_USAGE = `Aufruf:
   job start --title <Titel> (--brief <datei> | --text <Auftrag>) [--topic <id>]
             [--engine claude|codex] [--max-hours <n>] [--model <modell>]
             [--effort <stufe>] [--full-access]
-            [--allow-duplicate] [--zurueck]
-  job list             laufende und die letzten 20 beendeten Jobs
+            [--allow-duplicate] [--zurueck] [--sofort] [--platz simulator]
+  job list             aktive und die letzten 20 beendeten Jobs
   job stop <id>        Job beenden (ganzer Prozessbaum), Meldung „gestoppt"
   job resume <id>      abgebrochenen Claude-Job mit derselben Session fortsetzen
   job log <id>         Log des Jobs (Werte aus .env verborgen)
@@ -69,6 +69,10 @@ export const JOB_USAGE = `Aufruf:
                  Code-Host gesperrt, MCP ohne aktive Server. unified_exec bleibt
                  intern an, Shell-Aufrufe sind trotzdem gesperrt. Konto-Apps konnten
                  nur ohne Anmeldung geprüft werden. Mehr: docs/hintergrund-jobs.md
+  --platz        simulator: gemeinsamer Platz mit Pipeline-Prüfläufen;
+                 vor jedem Auftrag mit iOS-Simulator ausdrücklich angeben.
+  --sofort       Dringend: Job-Grenze und normale Schlange überspringen;
+                 zählt danach mit. Der Simulator-Platz bleibt verbindlich.
   --allow-duplicate  auch starten, wenn ein Job mit gleichem Titel oder
                  Auftrag schon läuft (sonst Abbruch mit Exit 2)
   --zurueck      Bericht zusätzlich als Eingabe an tybo im Zielgespräch;
@@ -76,8 +80,8 @@ export const JOB_USAGE = `Aufruf:
                  je Kette (TYBO_JOB_CHAIN), der vierte wird mit Exit 2 abgelehnt.
 Werte, die mit -- beginnen, als --text=<wert> übergeben.`;
 
-const VALUE_FLAGS = new Set(["title", "brief", "text", "topic", "max-hours", "engine", "model", "effort"]);
-const SWITCHES = new Set(["full-access", "allow-duplicate", "zurueck"]);
+const VALUE_FLAGS = new Set(["title", "brief", "text", "topic", "max-hours", "engine", "model", "effort", "platz"]);
+const SWITCHES = new Set(["full-access", "allow-duplicate", "zurueck", "sofort"]);
 const TITLE_MAX = 200;
 const BRIEF_MAX_BYTES = 1_000_000;
 
@@ -92,6 +96,8 @@ export interface StartArgs {
   effort?: string;
   fullAccess: boolean;
   allowDuplicate?: boolean;
+  immediate?: boolean;
+  slot?: "simulator";
   returnToChat?: boolean;
 }
 
@@ -128,6 +134,11 @@ export function parseStartArgs(argv: string[]): StartArgs | { error: string } {
   if (engine !== "claude" && engine !== "codex") return { error: "--engine muss claude oder codex sein" };
   const result: StartArgs = { title, engine, maxHours: DEFAULT_MAX_HOURS, fullAccess: switches.has("full-access") };
   if (switches.has("allow-duplicate")) result.allowDuplicate = true;
+  if (values.platz !== undefined) {
+    if (values.platz !== "simulator") return { error: "--platz muss simulator sein" };
+    result.slot = "simulator";
+  }
+  if (switches.has("sofort")) result.immediate = true;
   if (switches.has("zurueck")) result.returnToChat = true;
   if (values.brief !== undefined) result.briefFile = values.brief;
   if (values.text !== undefined) result.text = values.text;
@@ -243,6 +254,8 @@ async function start(argv: string[], o: JobCliOptions): Promise<number> {
       model,
       ...(effort ? { effort } : {}),
       fullAccess: parsed.fullAccess,
+      ...(parsed.immediate ? { immediate: true } : {}),
+      ...(parsed.slot ? { slot: parsed.slot } : {}),
       ...(parsed.returnToChat ? { returnToChat: true } : {}),
       ...(jobChain ? { jobChain } : {}),
       ...(parsed.allowDuplicate ? { allowDuplicate: true } : {}),
@@ -257,7 +270,7 @@ async function start(argv: string[], o: JobCliOptions): Promise<number> {
     o.err(`Job nicht gestartet: ${maskSecrets(result.error, o.deps.secrets())}`);
     return EXIT_FAILED;
   }
-  o.out(maskSecrets(`Job ${result.id} ${result.confirmed ? "läuft" : "startet"} (${jobModelLabel(result.status)}): ${parsed.title}`, o.deps.secrets()));
+  o.out(maskSecrets(`Job ${result.id} ${startState(result)}${result.status.slot ? " (Simulator-Platz)" : ""}${result.status.immediate ? " (--sofort)" : ""} (${jobModelLabel(result.status)}): ${parsed.title}`, o.deps.secrets()));
   o.out(`Rückmeldung kommt automatisch. Stoppen: job stop ${result.id} · Log: job log ${result.id}`);
   return EXIT_OK;
 }

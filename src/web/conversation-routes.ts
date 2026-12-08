@@ -4,33 +4,39 @@ import { HISTORY_DELETE_TEXT, historyDeleteError } from "./delete-history";
 import { isConversationId, normalizeCustomTitle, webSessionKey, type ConversationStore } from "./store";
 import { parseTelegramConversationId } from "./telegram";
 import type { UploadStore } from "./uploads";
-import { errorName, json, methodNotAllowed, parseObject, type RouteRequest } from "./route-http";
+import { errorName, json, messageSource, methodNotAllowed, parseObject, type RouteRequest } from "./route-http";
 import type { ConversationHub, DecorateMessages } from "./conversation-route-types";
 import type { ConversationMessageRoutes } from "./conversation-message-routes";
 import type { ConversationActionRoutes } from "./conversation-action-routes";
 import type { ConversationListRoutes } from "./conversation-list-routes";
 import type { TopicRoutes } from "./topic-routes";
+import type { ConversationFileRoutes } from "./conversation-file-routes";
 
-const CONVERSATION_PATH = /^\/api\/conversations\/([^/]+)(?:\/(messages|events|stop|close|reopen|reset|goal))?$/;
+const CONVERSATION_PATH = /^\/api\/conversations\/([^/]+)(?:\/(messages|events|stop|close|reopen|reset|goal|files))?$/;
 /** Rückfragen vor dem allgemeinen Gesprächspfad prüfen (Issue #115). */
 const CHOICE_PATH = /^\/api\/conversations\/([^/]+)\/choices(?:\/([^/]+))?$/;
 
 interface ConversationPorts {
   uploads?: Pick<UploadStore, "removeConversation">;
+  removeInboxConversation?: (id: string) => Promise<void>;
+  suspendInboxConversation?: (id: string) => Promise<() => void>;
   resetSession?: (sessionKey: string) => Promise<unknown>;
   prepareConversationDelete?: (sessionKey: string) => Promise<() => void>;
   deleteMessageHistory?: (chatId: string, sessionKey: string) => Promise<unknown>;
   storeBackend?: "file" | "supabase";
 }
 
-export function createConversationRoutes({ deps, store, hub, messages, actions, topics, list, decorateAll, log }: {
+export function createConversationRoutes({ deps, inbox = deps, store, getMessages = id => store.getMessages(id), hub, messages, actions, topics, list, files, decorateAll, log }: {
   deps: ConversationPorts;
+  inbox?: Pick<ConversationPorts, "removeInboxConversation" | "suspendInboxConversation">;
   store: Pick<ConversationStore, "getConversation" | "getMessages" | "renameConversation" | "deleteConversation">;
+  getMessages?: ConversationStore["getMessages"];
   hub: ConversationHub;
   messages: Pick<ConversationMessageRoutes, "postMessage">;
   actions: ConversationActionRoutes;
   topics: Pick<TopicRoutes, "handle">;
   list: ConversationListRoutes;
+  files?: ConversationFileRoutes;
   decorateAll: DecorateMessages;
   log: (message: string) => void;
 }) {
@@ -60,7 +66,9 @@ export function createConversationRoutes({ deps, store, hub, messages, actions, 
     let historyError: string | null = null;
     const result = await hub.exclusive(id, async () => {
       const release = await deps.prepareConversationDelete?.(webSessionKey(id));
+      let resumeInbox: (() => void) | undefined;
       try {
+        resumeInbox = await inbox.suspendInboxConversation?.(id);
         if (deleteHistory) {
           try {
             const key = webSessionKey(id);
@@ -71,6 +79,7 @@ export function createConversationRoutes({ deps, store, hub, messages, actions, 
           }
         }
         if (!(await store.deleteConversation(id))) return false;
+        await inbox.removeInboxConversation?.(id);
         // Anhänge und Arbeitskopien mit dem Gespräch (Issue #112); scheitert das, bleibt es gelöscht
         if (deps.uploads) {
           try {
@@ -88,6 +97,7 @@ export function createConversationRoutes({ deps, store, hub, messages, actions, 
         }
         return true;
       } finally {
+        resumeInbox?.();
         release?.();
       }
     });
@@ -113,6 +123,7 @@ export function createConversationRoutes({ deps, store, hub, messages, actions, 
     if (parseTelegramConversationId(id)) {
       return topics.handle({ req, id, action, method, body, auth, keepOpen });
     }
+    if (action === "files") return files ? files.handle(req, id, method) : json({ error: "Dateiverzeichnis nicht eingerichtet" }, 503);
     const conversation = isConversationId(id) ? await store.getConversation(id) : null;
     if (!conversation) return json({ error: "Gespräch nicht gefunden" }, 404);
 
@@ -124,11 +135,11 @@ export function createConversationRoutes({ deps, store, hub, messages, actions, 
     }
     if (action === "messages") {
       if (method === "GET") {
-        return json({ messages: await decorateAll(id, (await store.getMessages(id)).map(toApiMessage)), ...hub.status(id) });
+        return json({ messages: await decorateAll(id, (await getMessages(id)).map(toApiMessage)), ...hub.status(id) });
       }
       if (method !== "POST") return methodNotAllowed("GET, POST");
       try {
-        return await messages.postMessage({ target: hub, conversation, body, source: auth.source });
+        return await messages.postMessage({ target: hub, conversation, body, source: messageSource(auth) });
       } catch (e) {
         // Inzwischen gelöscht: die Nachricht wurde nicht gespeichert
         if (!(await store.getConversation(id))) return json({ error: "Gespräch nicht gefunden" }, 404);

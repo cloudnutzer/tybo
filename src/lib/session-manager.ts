@@ -1,5 +1,7 @@
 import { conversationHasForeign, resetConversationOrigin } from "./conversation-origin";
 import { atomicWriteFile } from "./atomic-file";
+import { sessionMaxContextTokens } from "./session-context";
+import { sessionContextExceeded, validContextTokens } from "../web/session-context";
 /**
  * Session Manager — per-topic Claude CLI session continuity (docs/topic-sessions.md F-1).
  *
@@ -20,9 +22,10 @@ import { atomicWriteFile } from "./atomic-file";
 
 import { dirname, join } from "path";
 import { mkdir, readFile } from "fs/promises";
-import type { EngineId } from "./engines/types";
+import { ENGINE_IDS, type EngineId } from "./engines/types";
+import { currentAgySessionBinding, validAgyBinding, validAgySessionId } from "./engines/agy-auth";
 
-export type HandoverReason = "limit" | "outage" | "user" | "changed";
+export type HandoverReason = "limit" | "outage" | "user" | "changed" | "context";
 /** Nur Herkunft und Beginn, niemals eine fortsetzbare Session-ID. */
 export interface SessionHandover {
   agentName: string;
@@ -47,6 +50,8 @@ export interface BotSession {
   engine: EngineId;
   /** Session-ID des Motors (vorher claudeSessionId, alte Einträge werden beim Lesen übernommen) */
   engineSessionId?: string;
+  /** agy: Hash des beim Lauf erfassten Zugangs und Arbeitsordners. */
+  sessionBinding?: string;
   model: string;
   memoryWatermark?: number;
   startedAt: number; // epoch ms
@@ -70,7 +75,13 @@ export interface BotSession {
   idleDistillChecked?: boolean;
   /** Mindestens ein eigener Nutzertext widerlegt einen Hilfeweg (Issue #824). */
   refutedPathSeen?: boolean;
+  /** Kontext der letzten gemessenen Modellanfrage, einschließlich Cache. */
+  lastRequestContextTokens?: number;
+  /** Ein Fortsetzungsversuch nach einem Zeitlimit, verbraucht beim Vorbereiten des nächsten Turns. */
+  contextLimitDeferred?: boolean;
 }
+
+export type ExpiredSession = BotSession & { expirationReason?: "context" };
 
 /** Eintrag, wie er in Dateien vor Issue #122 stehen kann */
 export type LegacyBotSession = Omit<BotSession, "engine"> & { engine?: EngineId; claudeSessionId?: string };
@@ -105,9 +116,9 @@ function withHandovers<T>(action: (notes: Record<string, SessionHandover>) => Pr
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Ungültige Übergabenotizen");
         for (const [key, value] of Object.entries(raw)) {
           const note = value as SessionHandover;
-          if (!note || typeof note.agentName !== "string" || !["claude", "codex", "opencode", "api"].includes(note.engine)
+          if (!note || typeof note.agentName !== "string" || !ENGINE_IDS.includes(note.engine)
             || typeof note.model !== "string" || !Number.isFinite(note.since) || !Number.isFinite(note.notedAt)
-            || !["limit", "outage", "user", "changed"].includes(note.reason)) throw new Error("Ungültige Übergabenotiz");
+            || !["limit", "outage", "user", "changed", "context"].includes(note.reason)) throw new Error("Ungültige Übergabenotiz");
           const { agentName, engine, model, since, reason, notedAt } = note;
           handovers[key] = { agentName, engine, model, since, reason, notedAt };
         }
@@ -225,6 +236,9 @@ export function normalizeSession(raw: LegacyBotSession): BotSession {
   const engine: EngineId = rest.engine ?? "claude";
   const engineSessionId = rest.engineSessionId ?? (engine === "claude" ? claudeSessionId : undefined);
   const session: BotSession = { ...rest, engine };
+  if (!validContextTokens(rest.lastRequestContextTokens)) delete session.lastRequestContextTokens;
+  if (rest.contextLimitDeferred !== true) delete session.contextLimitDeferred;
+  if (engine !== "agy" || !validAgyBinding(rest.sessionBinding)) delete session.sessionBinding;
   if (rest.refutedPathSeen !== true) delete session.refutedPathSeen;
   if (rest.shownFactIds !== undefined && !Array.isArray(rest.shownFactIds)) delete session.shownFactIds;
   if (rest.shownKnowledgeIds !== undefined && (!Array.isArray(rest.shownKnowledgeIds)
@@ -232,6 +246,11 @@ export function normalizeSession(raw: LegacyBotSession): BotSession {
   if (engineSessionId) session.engineSessionId = engineSessionId;
   else delete session.engineSessionId;
   return session;
+}
+
+/** Alte agy-Einträge ohne Bindung werden ausschließlich als Verlauf übergeben. */
+export function sessionBindingMatches(session: Pick<BotSession, "engine" | "sessionBinding">, binding = currentAgySessionBinding()): boolean {
+  return session.engine !== "agy" || (validAgyBinding(session.sessionBinding) && session.sessionBinding === binding);
 }
 
 /**
@@ -288,7 +307,8 @@ export async function getResumableSession(
   sessionKey: string,
   agentName: string,
   model: string,
-  engine: EngineId
+  engine: EngineId,
+  sessionBinding?: string
 ): Promise<BotSession | undefined> {
   try {
     const sessions = await load();
@@ -296,7 +316,9 @@ export async function getResumableSession(
     if (!s?.engineSessionId) return undefined;
     if (s.engine !== engine) return undefined;
     if (s.model !== model) return undefined;
+    if (!sessionBindingMatches(s, sessionBinding) || (engine === "agy" && !validAgySessionId(s.engineSessionId))) return undefined;
     if (Date.now() - s.lastActivity > IDLE_HOURS * 3_600_000) return undefined;
+    if (sessionContextExceeded(s, sessionMaxContextTokens())) return undefined;
     return { ...s, foreignSeen: s.foreignSeen || await conversationHasForeign(sessionKey) };
   } catch {
     return undefined;
@@ -324,24 +346,42 @@ export async function takeExpiredSession(
   sessionKey: string,
   agentName: string,
   model: string,
-  engine: EngineId
-): Promise<BotSession | undefined> {
+  engine: EngineId,
+  sessionBinding?: string
+): Promise<ExpiredSession | undefined> {
   try {
     const sessions = await load();
     const key = storageKey(sessionKey, agentName);
     const s = sessions[key];
     if (!s?.engineSessionId) return undefined;
+    const maxTokens = sessionMaxContextTokens();
+    const contextExpired = sessionContextExceeded(s, maxTokens);
     const stillValid =
       s.engine === engine &&
       s.model === model &&
-      Date.now() - s.lastActivity <= IDLE_HOURS * 3_600_000;
+      sessionBindingMatches(s, sessionBinding) &&
+      (engine !== "agy" || validAgySessionId(s.engineSessionId)) &&
+      Date.now() - s.lastActivity <= IDLE_HOURS * 3_600_000 && !contextExpired;
     if (stillValid) return undefined;
     delete sessions[key];
     await persist();
-    return { ...s, foreignSeen: s.foreignSeen || await conversationHasForeign(sessionKey) };
+    const expirationReason = contextExpired && Date.now() - s.lastActivity <= SESSION_IDLE_MS ? "context" as const : undefined;
+    if (expirationReason) console.info(`[session-context-switch] at=${Date.now()} last=${s.lastRequestContextTokens} max=${maxTokens}`);
+    return { ...s, expirationReason, foreignSeen: s.foreignSeen || await conversationHasForeign(sessionKey) };
   } catch {
     return undefined;
   }
+}
+
+/** Nur der Turn-Start verbraucht den Aufschub, Status und Rückfragen lesen ihn unverändert. */
+export async function consumeContextDeferral(session: BotSession): Promise<void> {
+  if (!session.contextLimitDeferred) return;
+  const sessions = await load();
+  const stored = sessions[session.key];
+  if (stored?.engineSessionId !== session.engineSessionId || stored.engine !== session.engine
+    || stored.lastActivity !== session.lastActivity) return;
+  sessions[session.key] = { ...stored, contextLimitDeferred: false };
+  await persist();
 }
 
 /** All stored sessions under a session key (any agent). */
@@ -424,8 +464,11 @@ export async function recordSessionTurn(
   epoch?: number,
   shownFactIds?: string[],
   shownKnowledgeIds?: string[],
-  refutedPathSeen?: boolean
+  refutedPathSeen?: boolean,
+  sessionBinding?: string,
+  context?: { lastRequestContextTokens?: number; timedOut?: boolean }
 ): Promise<boolean> {
+  if (engine === "agy" && (!validAgyBinding(sessionBinding) || !validAgySessionId(engineSessionId))) return false;
   const recordEpoch = epoch ?? sessionEpoch(sessionKey);
   try {
     const foreignSeen = await conversationHasForeign(sessionKey);
@@ -436,14 +479,18 @@ export async function recordSessionTurn(
     const key = storageKey(sessionKey, agentName);
     const existing = sessions[key];
     const now = Date.now();
-    const sameSession = existing?.engine === engine && existing?.engineSessionId === engineSessionId;
+    const sameSession = existing?.engine === engine && existing?.engineSessionId === engineSessionId
+      && (engine !== "agy" || existing.sessionBinding === sessionBinding);
     const shown = shownFactIds ?? (sameSession ? existing.shownFactIds : undefined);
     const shownKnowledge = shownKnowledgeIds ?? (sameSession ? existing.shownKnowledgeIds : undefined);
+    const lastRequestContextTokens = validContextTokens(context?.lastRequestContextTokens)
+      ? context.lastRequestContextTokens : sameSession ? existing.lastRequestContextTokens : undefined;
     sessions[key] = {
       key,
       agentName,
       engine,
       engineSessionId,
+      ...(engine === "agy" ? { sessionBinding } : {}),
       model,
       memoryWatermark,
       startedAt: sameSession ? existing.startedAt : now,
@@ -453,6 +500,8 @@ export async function recordSessionTurn(
       ...((refutedPathSeen === true || (sameSession && existing.refutedPathSeen === true)) ? { refutedPathSeen: true } : {}),
       ...(shown ? { shownFactIds: shown } : {}),
       ...(shownKnowledge ? { shownKnowledgeIds: shownKnowledge } : {}),
+      ...(lastRequestContextTokens !== undefined ? { lastRequestContextTokens } : {}),
+      ...(context?.timedOut ? { contextLimitDeferred: true } : {}),
     };
     const saved = await persist();
     if (saved) await clearHandovers(sessionKey, agentName, recordEpoch);

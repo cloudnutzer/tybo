@@ -598,6 +598,31 @@ try {
   check("Session-Modus Nein gespeichert", await waitFor(`document.getElementById("field-SESSION_MODE").value === ""`));
   check("Nein schreibt off in die Test-.env", (await readEnvFile(join(dir, ".env"))).SESSION_MODE === "off");
 
+  // --- agy: ausdrückliche Auswahl und Zustimmung, ohne Konto- oder Modellaufruf --
+  check("agy-Anmeldeart ohne Vorauswahl", await js<boolean>('document.getElementById("field-AGY_AUTH").value === ""'));
+  await choose("field-AGY_AUTH", "account");
+  check("Kontowahl zeigt Solladresse und unbestätigtes Risiko", await waitFor('!document.querySelector(\'[data-field="AGY_ACCOUNT_EMAIL"]\').hidden && !document.querySelector(\'[data-field="AGY_ACCOUNT_CONSENT"]\').hidden && !document.getElementById("field-AGY_ACCOUNT_CONSENT").checked'));
+  check("FAQ und Bedingungen sind sichere anklickbare Quellen", await js<boolean>('document.querySelectorAll(\'[data-field="AGY_ACCOUNT_CONSENT"] a[target="_blank"][rel="noopener noreferrer"]\').length === 2'));
+  await typeInto("field-AGY_ACCOUNT_EMAIL", "pilot@example.invalid");
+  await shootAll("einrichtung-agy", async () => {
+    await js('document.querySelector(\'[data-field="AGY_ACCOUNT_CONSENT"]\').scrollIntoView({ block: "center" })');
+    check("agy-Kontohinweis ohne waagrechtes Scrollen", await noHorizontalScroll(await js<number>("innerWidth")));
+  });
+  await click('button[data-action="apply"]');
+  check("ohne Zustimmung wird account nicht gespeichert", await waitFor('document.getElementById("setup-panel").textContent.includes("Bitte das Risiko")'));
+  check("Ablehnung schreibt keine Anmeldeart", (await readEnvFile(join(dir, ".env"))).AGY_AUTH === undefined);
+  await click('#field-AGY_ACCOUNT_CONSENT');
+  await click('button[data-action="apply"]');
+  check("bestätigtes Risiko wird nicht erneut abgefragt", await waitFor('document.querySelector(\'[data-field="AGY_ACCOUNT_CONSENT"]\').hidden && document.getElementById("field-AGY_AUTH").value === ""'));
+  check("account ausdrücklich gespeichert", (await readEnvFile(join(dir, ".env"))).AGY_AUTH === "account");
+  check("kein agy-Anmeldeordner geschrieben", !existsSync(join(ctx.home, ".gemini")));
+  await typeInto("field-AGY_ACCOUNT_EMAIL", "other@example.invalid");
+  await js('document.getElementById("field-AGY_ACCOUNT_EMAIL").dispatchEvent(new Event("change"))');
+  check("neue Solladresse verlangt eigene Zustimmung", await waitFor('!document.querySelector(\'[data-field="AGY_ACCOUNT_CONSENT"]\').hidden'));
+  await choose("field-AGY_AUTH", "apiKey");
+  await click('button[data-action="apply"]');
+  check("Schlüsselmodus gespeichert, weiterhin kein Modellstart", await waitFor('document.getElementById("field-AGY_AUTH").value === "" && document.querySelector(\'[data-field="AGY_ACCOUNT_CONSENT"]\').hidden'));
+
   // --- Kimi K3 erscheint beim Eintragen eines OpenRouter-Schlüssels --------------
   check("OpenRouter-Hilfe nennt Kimi K3 und den bevorzugten Unteranbieter", await js<boolean>(`(() => {
     const help = document.querySelector('[data-field="OPENROUTER_API_KEY"]').textContent;

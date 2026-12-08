@@ -1,6 +1,6 @@
 /**
  * Plattform-Details der Motor-Prozesse (Issue #325), gemeinsam für Claude,
- * Codex und OpenCode: Befehlszeile mit Wachhalten (macOS), eigene
+ * Codex, OpenCode und agy: Befehlszeile mit Wachhalten (macOS), eigene
  * Prozessgruppe (alles außer Windows) und Beenden des ganzen Prozessbaums.
  *
  * Welches Signal zuerst kommt und wie lange bis SIGKILL gewartet wird,

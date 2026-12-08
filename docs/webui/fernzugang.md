@@ -258,7 +258,7 @@ cloudflared verbindet sich von 127.0.0.1 und setzt die Kopfzeile
 `CF-Connecting-IP` mit der Adresse des Besuchers. Ist `WEB_PUBLIC_ORIGIN`
 gesetzt, gilt jede solche Anfrage als getunnelt. Dann gilt:
 
-- Host genau der aus `WEB_PUBLIC_ORIGIN`, bei schreibenden Anfragen Origin
+- Host genau der aus `WEB_PUBLIC_ORIGIN`, bei schreibenden Browser-Anfragen Origin
   genau `WEB_PUBLIC_ORIGIN`, sonst 421 bzw. 403
 - gültiger Access-Nachweis, sonst 403 „Zugang von unterwegs nur mit gültiger
   Cloudflare-Access-Anmeldung“, und zwar vor Anmeldung, Seiten, Dateien,
@@ -278,6 +278,75 @@ abgelehnt.
 Im Log stehen nur Ergebnis und Grund (`Access ok für …`,
 `Access abgelehnt für …: abgelaufen`), nie der Nachweis selbst. Gleiche
 Meldungen erscheinen höchstens einmal pro Minute.
+
+### Aufrufe der iPhone-App
+
+Die nativen Teile der iPhone-App nutzen **Weg A** (Issue #635): Nach der
+Anmeldung im WebView übernimmt die App dessen `CF_Authorization`-Cookie für
+die öffentliche WebUI-Domain. Gemeint ist das Anwendungscookie, nicht das
+gleichnamige Cookie auf `<team>.cloudflareaccess.com`. Die App liest es über
+`WKHTTPCookieStore`, auch wenn das `HttpOnly`-Flag gesetzt ist; JavaScript
+muss es nicht lesen können. Cloudflare beschreibt die beiden Cookies und
+das einstellbare Flag in der
+[Cookie-Dokumentation](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/).
+
+Native Aufrufe senden an die öffentliche HTTPS-Adresse aus `WEB_PUBLIC_ORIGIN`
+diese Kopfzeilen (die Werte sind Platzhalter):
+
+```http
+Cookie: CF_Authorization=<Access-Nachweis aus dem WebView>
+Authorization: Bearer tybo_dev_…
+```
+
+Das Gerätetoken stammt aus der [Kopplung mit der WebUI](geraetetokens.md).
+Ein `tybo_web`-Cookie und ein Browser-`Origin` sind dabei nicht nötig, auch
+nicht für `POST /api/conversations` oder das Senden einer Nachricht.
+Cloudflare prüft das Cookie und reicht den Nachweis als
+`Cf-Access-Jwt-Assertion` an die WebUI weiter
+([Cloudflare zur Prüfung am Server](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)).
+Die WebUI prüft Host und Access weiterhin vor dem Gerätetoken. Ohne gültigen
+Access-Nachweis bleibt der Zugang gesperrt, auch mit gültigem Gerätetoken;
+die Gerätenutzung und der Zähler falscher Geräte-Bearer bleiben unberührt.
+Die Rechte des Geräts richten sich nach dem [Gerätetoken-Vertrag](geraetetokens.md#geltung-und-grenzen).
+
+**Wenn Access abläuft:** In der Praxis antwortet Cloudflare selbst mit
+`302` und `Location` auf `https://<team>.cloudflareaccess.com/…`. Die WebUI
+sieht diese Anfrage nicht. `URLSession` folgt Weiterleitungen standardmäßig
+und bekäme dann eine HTML-Anmeldeseite mit `200` statt der erwarteten
+API-Antwort. Die App muss Weiterleitungen abschalten oder den Zielhost
+erkennen und die Anmeldung im WebView öffnen. Für normale und flüchtige
+Sitzungen lässt sich die Weiterleitung im
+[URLSession-Delegate](https://developer.apple.com/documentation/foundation/urlsessiontaskdelegate/urlsession%28_%3Atask%3Awillperformhttpredirection%3Anewrequest%3Acompletionhandler%3A%29)
+mit `nil` ablehnen. Hintergrund-Sitzungen folgen laut Apple immer;
+dort muss die App den Zielhost der Antwort prüfen. Ein `200` allein ist
+kein Nachweis einer erfolgreichen API-Anfrage.
+
+Erreicht ein ungültiger Nachweis doch die WebUI, etwa bei abweichender Uhr
+oder falscher Access-Policy, ist deren Antwort nur der seltene Rückfall:
+`/api` und `/api/…` liefern weiterhin `403` und denselben `error`-Text,
+zusätzlich `reason` aus dem Typ `AccessReason` in `src/web/access.ts`.
+Seiten liefern weiter reinen Text; die Sicherheits-Kopfzeilen bleiben
+erhalten. Die App unterscheidet die Gründe so:
+
+| `reason` | Reaktion der App |
+| --- | --- |
+| `fehlt`, `abgelaufen`, `noch-nicht-gueltig` | „App öffnen und neu anmelden“ zeigen und die Access-Anmeldung im WebView erneuern. |
+| `schluesselabruf` | Vorübergehender Fehler: später erneut versuchen. Keine neue Anmeldung verlangen. |
+| `nicht-eingerichtet`, `aud`, `iss`, `signatur`, `schluessel-unbekannt`, `format`, `algorithmus`, `zeitangaben` | Fehler in der Einrichtung: Access-Konfiguration prüfen lassen. Keine Schleife aus Neuanmeldungen auslösen. |
+
+Nur die drei genannten Gründe verlangen eine neue Access-Anmeldung. Andere
+`403`-Antworten, etwa wegen fehlender Geräte-Rechte, sind kein solcher Anlass.
+Bei gültigem Access-Nachweis und widerrufenem Gerätetoken kommt `401`;
+dann ist eine neue Kopplung nötig. `reason` enthält nur den festen
+Fehlerschlüssel, keine Tokens, Tokenbestandteile oder Zugangsdaten. Das ist
+auch über den nur durch die Cloudflare-Kante erreichbaren Tunnel vertretbar.
+
+Für die Sitzungsdauer gilt die Empfehlung unter
+[2. Access-Anwendung](#2-access-anwendung). Läuft die Access-Sitzung ab,
+muss die App den WebView öffnen und dessen erneuerten Nachweis übernehmen;
+das Gerätetoken bleibt dabei gültig. **Weg B mit einem Service-Token ist
+bewusst nicht gebaut.** Die Access-Prüfung wird nicht gelockert, Tailscale
+bleibt unverändert.
 
 ## Weg 3: Nur auf diesem Rechner
 

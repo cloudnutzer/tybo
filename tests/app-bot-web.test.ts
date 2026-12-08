@@ -7,6 +7,8 @@ import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAgentByTopicId } from "../src/agents";
+import { LOGIN_GLOBAL_LOCK_TEXT } from "../src/web/auth";
+import type { SendAndRecordInput } from "../src/lib/outbox";
 import { startBotWeb, type BotWebDeps } from "../src/app/bot-web";
 import { createBotCommandServices } from "../src/app/command-services";
 import type { TurnOptions, TurnSink } from "../src/lib/chat-turn";
@@ -63,6 +65,20 @@ describe("startBotWeb", () => {
       log: () => {}, lanAddresses: () => [],
     });
     expect(received?.telegramConfigured).toBe(configured);
+  });
+
+  test.each([false, true])("Login-Sperre meldet über die Outbox an den Nutzer, Telegram eingerichtet: %s", async configured => {
+    const sent: SendAndRecordInput[] = [];
+    const env = configured ? { TELEGRAM_BOT_TOKEN: "123:test", TELEGRAM_USER_ID: "4242" } : {};
+    const { options } = await wire(env, { noticeSender: async input => { sent.push(input); return { sent: configured, recorded: true }; } });
+    let received: WebServerDeps | undefined;
+    await startWebUi({ ...options, env: { ...env, WEB_ENABLED: "true", WEB_PASSWORD: "test-passwort-lang" },
+      createServer: async (_config, deps) => { received = deps; return { url: "http://127.0.0.1:3199" } as WebServer; },
+      log: () => {}, lanAddresses: () => [],
+    });
+    expect(received?.notifyLoginLock).toBe(options.notifyLoginLock);
+    await received!.notifyLoginLock!();
+    expect(sent).toEqual([{ chatId: configured ? "4242" : "web", source: "webui-sicherheit", format: "plain", text: LOGIN_GLOBAL_LOCK_TEXT }]);
   });
 
   test("OpenRouter-Port gelangt über startWebUi zum Server und liest den Schlüssel zur Aufrufzeit", async () => {

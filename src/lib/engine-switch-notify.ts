@@ -2,6 +2,9 @@
 import { switchWindowLabel } from "./engine-switch-text";
 export { switchWindowLabel } from "./engine-switch-text";
 import { engineIsReady, engineModelAndEffort, generalOrder, stageLabel, type EngineChoiceDeps } from "./engine-choice";
+import { agyAccessForStatus } from "./engines/agy";
+import { AGY_ACCOUNT_NOTICE } from "./engines/agy-access";
+import { AGY_ERROR_TEXT } from "./engines/agy-errors";
 import { formatSwitchTime, pickStage, stageBlock, stageId, type PendingSwitchNotice, type Stage, type SwitchBlock, type SwitchNotices, type SwitchReady } from "./engine-switch";
 import { checkEngine, type EngineId, type EngineStatus } from "./engines";
 import { CLAUDE_NOT_INSTALLED, CODEX_NOT_INSTALLED } from "./engines/check";
@@ -237,7 +240,7 @@ async function engineStatuses(order: readonly Stage[], d: SwitchNotifyDeps): Pro
 
 function readiness(statuses: SwitchStatuses): SwitchReady {
   const ready = (engine: EngineId) => ({ ready: !!statuses[engine] && engineIsReady(engine, statuses[engine]!) });
-  return { claude: ready("claude"), codex: ready("codex"), opencode: ready("opencode"), api: ready("api") };
+  return { claude: ready("claude"), codex: ready("codex"), opencode: ready("opencode"), api: ready("api"), agy: ready("agy") };
 }
 
 /** Alle Auslöser prüfen dieselbe allgemeine Reihenfolge, niemals den Gesprächswunsch. */
@@ -299,6 +302,8 @@ async function checkSwitch(statuses: SwitchStatuses | undefined, deps: Partial<S
         delete left[returned];
       }
     }
+    // Die Zugangssperre meldet der Chat mit seinem dauerhaften Ereignismerker.
+    if (order[oldIndex]?.engine === "agy" && agyAccessForStatus().access.state === "blocked") text = undefined;
     const at = new Date(now).toISOString();
     const pending = text ? { id: d.id(), text, createdAt: at, attempts: 0, nextAt: at } : undefined;
     // Vergleich-und-Setzen: mutate darf später auf einem fremden Stand erneut laufen.
@@ -366,4 +371,11 @@ export function noFreeSwitchNotice(freeAt: string | undefined, timeZone: string)
   return "Alle Motoren sind am Limit oder nicht bereit. " + (freeAt
     ? `Bis ${formatSwitchTime(freeAt, timeZone)} Uhr antworten Ersatzmodelle mit eingeschränktem Werkzeugumfang.`
     : "Es antworten Ersatzmodelle mit eingeschränktem Werkzeugumfang.");
+}
+
+/** Die Risikowarnung wird hier nicht wiederholt, nur die beiden Quellen verlinkt. */
+export function agyBlockedNotice(next: Stage | null): string {
+  return AGY_ERROR_TEXT.account_blocked + " " + (next ? `${stageLabel(next)} übernimmt diesen Turn.`
+    : "Keine weitere Motorstufe ist verfügbar; Ersatzmodelle werden versucht, falls eingerichtet.")
+    + ` FAQ: ${AGY_ACCOUNT_NOTICE.faq} Bedingungen: ${AGY_ACCOUNT_NOTICE.terms}`;
 }

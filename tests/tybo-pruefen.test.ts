@@ -17,6 +17,7 @@ import type { CommandResult, RunOptions, SetupContext } from "../src/setup/conte
 import { LOCAL_SUPABASE_URL } from "../src/setup/local-supabase";
 import { createProviders } from "../src/setup/providers";
 import { prerequisitesStep } from "../src/setup/steps/prerequisites";
+import { groupStep } from "../src/setup/steps/telegram";
 import type { SetupStep, StepId, StepStatus } from "../src/setup/model";
 import { CLI_REQUIRED_FLAGS } from "../src/lib/voice-brain/backends/claude-cli";
 import type { CallModelDeps } from "../src/lib/voice-brain/call-model";
@@ -76,6 +77,27 @@ describe("Zeilen aus Schritt-Zuständen", () => {
     expect(stepLine({ title: "C", optional: true }, partial()).status).toBe("warn");
     expect(stepLine({ title: "D", optional: false }, missing()).status).toBe("fail");
     expect(stepLine({ title: "D", optional: false }, partial()).status).toBe("fail");
+  });
+
+  test("Issue #813: Topic-Gruppe besteht im Bericht mit Herkunft, ohne Telegram-Aufruf", async () => {
+    const env = `TELEGRAM_BOT_TOKEN=${FAKE.token}\nTELEGRAM_USER_ID=${FAKE.userId}\n`;
+    const ctx = await makeCtx({ env });
+    await writeFile(join(ctx.root, "config", "topics.json"), JSON.stringify({ [FAKE.groupId]: { "1": "general" } }));
+    const report = await collectReport({ ctx, steps: [groupStep], specials: [] });
+    expect(report.lines[0]).toEqual({ section: "Einrichtung", label: "Forum-Gruppe", status: "pass", detail: "Forum-Gruppe aus config/topics.json ist eingetragen." });
+    expect(reportExitCode(report)).toBe(0);
+    expect(formatReport(report)).not.toContain(FAKE.groupId);
+    expect(ctx.providers.calls.filter(c => c.method.startsWith("telegram"))).toEqual([]);
+    expect(await Bun.file(ctx.envPath).text()).toBe(env);
+    expect(await backupsOf(ctx)).toEqual([]);
+  });
+
+  test("Issue #813: ohne beide Gruppenquellen bleibt der Bericht bei übersprungen", async () => {
+    const ctx = await makeCtx({ env: "" });
+    expect(stepLine(groupStep, await groupStep.status(ctx))).toEqual({
+      section: "Einrichtung", label: "Forum-Gruppe", status: "skip",
+      detail: "Übersprungen: Keine Forum-Gruppe eingetragen, es gibt nur den Direktchat.",
+    });
   });
 });
 

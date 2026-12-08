@@ -30,13 +30,16 @@
  * passende Fakten, die die Session noch nicht kennt, aus demselben Suchvektor wie
  * die Treffer; was gezeigt wurde, meldet er über onFactsShown, gespeichert wird es
  * erst nach einem gelungenen Lauf (chat-turn.ts, session-manager.ts).
- * Wissen (Issue #822, Entscheidung 0031): eigene Bedeutungssuche bei 0,5,
+ * Wissen (Issue #822, Entscheidung 0031): eigene Wissensabfrage bei 0,5,
  * ohne Vorrang-Kategorien oder Textrückfall. Fünf Kandidaten, nach Ausschluss
  * von shownKnowledgeIds höchstens zwei im Abschnitt RELEVANT KNOWLEDGE.
  * Auch IDs aus dem frischen Prompt zählen mit; onKnowledgeShown meldet den
- * neuen Stand, verbucht wird erst nach gelungenem Lauf. Ein Embedding und
- * die anschließende Wissens-RPC laufen parallel zur Fakten- und Nachrichtensuche, geschützt
- * durch Störungszustand und Turn-Frist. Frisch und beim Nachschlagen bleibt 0,7.
+ * neuen Stand, verbucht wird erst nach gelungenem Lauf. Gedächtnis, Suche und
+ * Wissen teilen bei Bedarf einen Vektor je Turn (#935), auch beim Neuaufbau.
+ * Verlauf/IDs und die übrigen Quellen starten parallel; die Suche wartet auf
+ * IDs und Vektor. Fakten und Ziele kommen nur hier aus dem Store-gebundenen
+ * Fünf-Minuten-Speicher. Störungszustand und Turn-Frist gelten weiterhin.
+ * Frisch und beim Nachschlagen bleibt die Wissensschwelle 0,7.
  * Der feste Kern (memory/core.ts, Issue #522) steht nur im frischen Prompt und
  * im Fallback-Kontext, neben dem Profil und außerhalb des Budgets der
  * Ähnlichkeitssuche; gelesen wird er jedes Mal, also ohne Neustart aktuell.
@@ -60,6 +63,7 @@ import {
   formatConsultationRules,
   formatPromptTime,
   IMAGE_TAG_SECTION,
+  manualIssuesSection,
   MEMORY_TAGS_SECTION,
   NO_CONSULTATION_RULES,
   promptTimeZone,
@@ -79,6 +83,7 @@ import { QUESTION_TAG_SECTION } from "./turn-questions";
 import type { HandoverReason } from "./session-manager";
 import type { EngineId } from "./engines/types";
 import { claudeNotesSection } from "./engines/claude-notes";
+import { readAgyProjectRules } from "./engines/agy-rules";
 import { projectSecrets } from "./jobs/mask";
 import { getSettings } from "./settings";
 import { searchTextForPrompt } from "./prompt-search-text";
@@ -86,10 +91,18 @@ import { memorySearchScope, warnMemorySearchFallback, type MemorySearchScope } f
 import { ownChatIds } from "./own-chats";
 import { getTopicName } from "./topic-names";
 import { searchHitOrigin, type SearchOriginSources } from "./prompt-search-origin";
+import { getTopicPurposesForChat } from "../agents/base";
+import { buildTopicPurposeContext, type TopicPurposeSources } from "./topic-purpose";
+import { timed } from "./turn-timing";
+import { promptEmbedding, type PromptEmbedding } from "./prompt-embedding";
 
 export type { PromptChannel } from "../agents/prompt-parts";
 
 const PROJECT_ROOT = process.cwd();
+/** Dieselbe Einteilung steuert Zusatzkontext und Neuaufbau beim Motorwechsel. */
+export function promptVariant(engine?: EngineId): "standard" | "codex" | "agy" {
+  return engine === "codex" || engine === "agy" ? engine : "standard";
+}
 /**
  * Gelesene Nachrichten aus dem eigenen Topic, wie im Suchausschluss des Resume.
  * Ist die aktuelle Frage darunter, bleiben nach ihrem Entfernen neun Zeilen.
@@ -134,6 +147,8 @@ export interface PromptContextOptions {
   /** Kanal der Antwort; fehlt er, gelten die Telegram-Regeln */
   channel?: PromptChannel;
   engine?: EngineId;
+  /** Arbeitsordner des Motoraufrufs, insbesondere für native agy-Regeln. */
+  cwd?: string;
   handover?: PromptHandover;
 }
 
@@ -141,6 +156,7 @@ export interface ResumePromptOptions {
   userMessage: string;
   chatId: string;
   topicId?: number;
+  engine?: EngineId;
   /** Beginn der Session (ms): Merk-Einträge danach kommen in den Prompt */
   sinceMs?: number;
   channel?: PromptChannel;
@@ -169,7 +185,7 @@ export interface PromptContext {
 }
 
 /** Woher der Builder seine Angaben holt; Tests reichen Fakes herein */
-export interface PromptSources extends SearchOriginSources {
+export interface PromptSources extends SearchOriginSources, TopicPurposeSources {
   searchScope(): MemorySearchScope;
   /** Je Suche frisch bestimmen; Tests lesen keine echten Listen. */
   ownChatIds(): string[];
@@ -181,39 +197,46 @@ export interface PromptSources extends SearchOriginSources {
   /** Fester Kern; ohne Kern leer */
   core(): Promise<string>;
   /** Als Text, wenn die Quelle die gezeigten Fakten nicht nennt */
-  memory(userMessage: string): Promise<string | MemorySelection>;
+  memory(userMessage: string, embedding?: PromptEmbedding): Promise<string | MemorySelection>;
   /** Als Text, wenn die Quelle keine Kennungen liefert. */
-  knowledge(userMessage: string): Promise<string | KnowledgeSelection>;
+  knowledge(userMessage: string, embedding?: PromptEmbedding): Promise<string | KnowledgeSelection>;
   /** Bedeutungstreffer für Folgenachrichten, mit IDs zum Ausschluss gezeigter Einträge. */
-  followUpKnowledge(userMessage: string): Promise<KnowledgeHit[]>;
-  /** Fertiger Abschnitt mit den Projekt-Notizen von Claude Code, nur für Codex */
-  claudeNotes(): Promise<string>;
+  followUpKnowledge(userMessage: string, embedding?: PromptEmbedding): Promise<KnowledgeHit[]>;
+  /** Fertiger Abschnitt mit den Projekt-Notizen von Claude Code, je Motor getrennt schaltbar. */
+  claudeNotes(engine: "codex" | "agy", cwd: string): Promise<string>;
+  agyRules(cwd: string): Promise<string>;
   /** Letzte Nachrichten des Topics, älteste zuerst; topicId null heißt ohne Topic */
   recent(chatId: string, limit: number, topicId: number | null): Promise<Message[]>;
   /** Dieselbe Auswahl wie recent, nur Zeilen-IDs für den Ausschluss im Resume */
   recentIds(chatId: string, limit: number, topicId: number | null): Promise<string[]>;
-  similar(chatId: string, query: string, limit: number, options?: MessageSearchOptions): Promise<Message[]>;
+  similar(chatId: string, query: string, limit: number, options?: MessageSearchOptions, embedding?: PromptEmbedding): Promise<Message[]>;
   /** Treffer für eine Folgenachricht samt Fakten aus demselben Suchvektor */
-  followUp(chatId: string, query: string, limit: number, facts: FactWish, options?: MessageSearchOptions): Promise<HitsWithFacts>;
+  followUp(chatId: string, query: string, limit: number, facts: FactWish, options?: MessageSearchOptions, embedding?: PromptEmbedding): Promise<HitsWithFacts>;
   /** Neue oder geänderte Merk-Einträge seit since, schon als Zeilen */
   memorySince(since: Date): Promise<string | MemorySelection>;
   now(): Date;
   timeZone(): string;
 }
 
-const readClaudeNotes = () => claudeNotesSection({ projectRoot: PROJECT_ROOT, home: homedir(), secrets: projectSecrets(PROJECT_ROOT) });
+const readClaudeNotes = (cwd: string) => claudeNotesSection({ projectRoot: cwd, home: homedir(), secrets: projectSecrets(cwd) });
+const readAgyRules = (cwd: string) => readAgyProjectRules({ cwd, home: homedir(), secrets: projectSecrets(cwd) }).section;
 /** Bei bekannter Störung auch keine vorgelagerte Vektorsuche beim Anbieter starten. */
 function databaseContext<T>(read: () => Promise<T>, empty: T): Promise<T> {
   return getStore().backend === "supabase" ? readSupabaseContext(read, empty) : read();
 }
 let claudeNotesSource = readClaudeNotes;
+let agyRulesSource = readAgyRules;
 /** Tests mit Teil-Quellen dürfen nie die echten Notizen lesen. */
-export function setClaudeNotesSourceForTests(source: (() => string) | null): void {
+export function setClaudeNotesSourceForTests(source: ((cwd: string) => string) | null): void {
   claudeNotesSource = source ?? readClaudeNotes;
+}
+export function setAgyRulesSourceForTests(source: ((cwd: string) => string) | null): void {
+  agyRulesSource = source ?? readAgyRules;
 }
 
 /** Echte Quellen; ohne Datenbank (Issue #314) gibt es keinen Verlauf, keine Treffer und kein Delta */
 export const defaultPromptSources: PromptSources = {
+  topicPurposes: getTopicPurposesForChat,
   topicName: getTopicName,
   searchScope: memorySearchScope,
   ownChatIds,
@@ -222,21 +245,35 @@ export const defaultPromptSources: PromptSources = {
   consultation: name => formatConsultationRules(name),
   profile: getUserProfile,
   core: () => coreForPrompt(),
-  memory: userMessage => databaseContext(() => getMemorySelection(userMessage), { context: "", factIds: [] }),
-  knowledge: userMessage => databaseContext(() => getKnowledgeSelection(userMessage), { context: "", knowledgeIds: [] }),
-  followUpKnowledge: userMessage => databaseContext(() => getFollowUpKnowledge(userMessage), []),
-  claudeNotes: async () => getSettings().engine?.codex?.claudeNotes === false ? "" : claudeNotesSource(),
+  memory: (userMessage, embed) => databaseContext(() => getMemorySelection(userMessage, { embed }), { context: "", factIds: [] }),
+  knowledge: (userMessage, embed) => databaseContext(() => getKnowledgeSelection(userMessage, { embed }), { context: "", knowledgeIds: [] }),
+  followUpKnowledge: (userMessage, embed) => databaseContext(() => getFollowUpKnowledge(userMessage, { embed }), []),
+  claudeNotes: async (engine, cwd) => getSettings().engine?.[engine]?.claudeNotes === false ? "" : claudeNotesSource(cwd),
+  agyRules: async cwd => agyRulesSource(cwd),
   recent: (chatId, limit, topicId) => storeOr([], store => store.messages.recent(chatId, limit, topicId)),
   recentIds: (chatId, limit, topicId) => storeOr([], store => store.messages.recentIds(chatId, limit, topicId)),
-  similar: (chatId, query, limit, options) => storeOr([], store => store.messages.search(chatId, query, limit, options)),
-  followUp: (...args) => databaseContext(() => followUpSearch(...args), { messages: [], facts: [] }),
+  similar: async (chatId, query, limit, options, embed) => {
+    const embedding = await embed?.();
+    const search = { ...options, ...(embedding ? { embedding } : {}) };
+    return timed("search", () => storeOr([], store => store.messages.search(chatId, query, limit, search)));
+  },
+  followUp: async (chatId, query, limit, facts, options, embed) => {
+    const embedding = await embed?.();
+    const search = { ...options, ...(embedding ? { embedding } : {}) };
+    return timed("search", () => databaseContext(() => followUpSearch(chatId, query, limit, facts, search), { messages: [], facts: [] }));
+  },
   memorySince: async since => memoryDeltaSelection(await storeOr([], store => store.memory.changedSince(since))),
   now: () => new Date(),
   timeZone: promptTimeZone,
 };
 
 function withDefaults(sources: Partial<PromptSources>): PromptSources {
-  return { ...defaultPromptSources, ...sources };
+  return { ...defaultPromptSources, ...sources,
+    // Echte Suchquellen messen nach dem gemeinsamen Embedding. Eigene Quellen
+    // (etwa Tests) behalten ihre Messung auch ohne Kenntnis der Phasenzeiten.
+    ...(sources.similar ? { similar: (...args: Parameters<PromptSources["similar"]>) => timed("search", () => sources.similar!(...args)) } : {}),
+    ...(sources.followUp ? { followUp: (...args: Parameters<PromptSources["followUp"]>) => timed("search", () => sources.followUp!(...args)) } : {}),
+  };
 }
 
 /** Unbekannte Chats und WhatsApp bleiben auch mit own beim bisherigen Weg. */
@@ -317,6 +354,7 @@ export const HANDOVER_REASONS: Record<HandoverReason, string> = {
   outage: "Ausfall",
   user: "Wahl des Nutzers",
   changed: "Einstellung oder Verfügbarkeit geändert",
+  context: "Kontextgrenze erreicht",
 };
 
 function handoverLine(handover: PromptHandover): string {
@@ -331,19 +369,22 @@ function handoverLine(handover: PromptHandover): string {
  */
 export async function buildResumePrompt(opts: ResumePromptOptions, sources: Partial<PromptSources> = {}): Promise<string> {
   const s = withDefaults(sources);
+  const topic = await buildTopicPurposeContext(opts, s);
   const searchText = searchTextForPrompt(opts.userMessage);
+  const embed = promptEmbedding(searchText);
   const scope = searchText.trim() ? promptSearchScope(opts.chatId, s) : {};
   const timeZone = s.timeZone();
   const known = opts.shownFactIds ?? [];
   const wish: FactWish = { limit: FOLLOW_UP_FACTS + FOLLOW_UP_FACT_SPARE, excludeIds: known };
   // Auch beim Resume gehört die gespeicherte Frage zum jüngsten Verlauf.
-  const excludeIds = await s.recentIds(opts.chatId, RECENT_LIMIT, opts.topicId ?? null);
-  const [found, delta, knowledge] = await Promise.all([
+  const recentRead = timed("history", () => s.recentIds(opts.chatId, RECENT_LIMIT, opts.topicId ?? null));
+  const [excludeIds, found, delta, knowledge] = await Promise.all([
+    recentRead,
     searchText.trim()
-      ? orEmpty(() => s.followUp(opts.chatId, searchText, SIMILAR_LIMIT, wish, { excludeIds, minTerms: 2, ...scope }), { messages: [], facts: [] } as HitsWithFacts)
+      ? recentRead.then(excludeIds => orEmpty(() => s.followUp(opts.chatId, searchText, SIMILAR_LIMIT, wish, { excludeIds, minTerms: 2, ...scope }, embed), { messages: [], facts: [] } as HitsWithFacts))
       : { messages: [], facts: [] } as HitsWithFacts,
-    opts.sinceMs ? orEmpty(() => s.memorySince(new Date(opts.sinceMs!)), "") : Promise.resolve(""),
-    searchText.trim() ? orEmpty(() => s.followUpKnowledge(searchText), []) : [],
+    opts.sinceMs ? timed("memory", () => orEmpty(() => s.memorySince(new Date(opts.sinceMs!)), "")) : Promise.resolve(""),
+    searchText.trim() ? timed("knowledge", () => orEmpty(() => s.followUpKnowledge(searchText, embed), [])) : [],
   ]);
   const { context: updates, factIds: updatedIds } = asSelection(delta);
   const shown = new Set([...known, ...updatedIds]);
@@ -366,6 +407,7 @@ export async function buildResumePrompt(opts: ResumePromptOptions, sources: Part
     ...section("RELEVANT KNOWLEDGE", freshKnowledge.length
       ? `Stored knowledge that may fit this message and was not shown earlier in this session:\n${freshKnowledge.map(knowledgeLine).join("\n")}` : ""),
     ...await similarSection(withoutMessageIds(found.messages, excludeIds).slice(0, SIMILAR_LIMIT), timeZone, opts, scope, s),
+    ...(topic.prompt ? [topic.prompt] : []),
     `## USER MESSAGE\n${opts.userMessage}`,
   ].join(SECTION_BREAK);
 }
@@ -377,25 +419,31 @@ export async function buildResumePrompt(opts: ResumePromptOptions, sources: Part
  */
 export async function buildPromptContext(opts: PromptContextOptions, sources: Partial<PromptSources> = {}): Promise<PromptContext> {
   const s = withDefaults(sources);
+  const topic = await buildTopicPurposeContext(opts, s);
   const timeZone = s.timeZone();
   const { userMessage, chatId, agentName } = opts;
+  const variant = promptVariant(opts.engine);
+  const cwd = opts.cwd ?? PROJECT_ROOT;
   const searchText = searchTextForPrompt(userMessage);
+  const embed = promptEmbedding(searchText);
   const scope = searchText.trim() ? promptSearchScope(chatId, s) : {};
   // Nur das eigene Topic: null statt undefined, sonst kämen Forum-Topics dazu.
-  const recentRead = s.recent(chatId, opts.handover ? HANDOVER_MAX_MESSAGES : RECENT_LIMIT, opts.topicId ?? null);
+  // Phasenzeiten (Issue #933): jede Quelle einzeln, die Suche ab dem fertigen Verlauf
+  const recentRead = timed("history", () => s.recent(chatId, opts.handover ? HANDOVER_MAX_MESSAGES : RECENT_LIMIT, opts.topicId ?? null));
 
-  const [profile, core, selection, recent, hits, knowledgeSelection, claudeNotes] = await Promise.all([
-    s.profile(),
+  const [profile, core, selection, recent, hits, knowledgeSelection, claudeNotes, projectRules] = await Promise.all([
+    timed("profile", () => s.profile()),
     orEmpty(() => s.core(), ""),
     // Ohne Nutzertext keine Rangfolge oder Nachrichtensuche, aber weiterhin
     // Fakten und Ziele (MEMORY) sowie Vorrang-Kategorien (KNOWLEDGE BASE).
-    s.memory(searchText),
+    timed("memory", () => s.memory(searchText, embed)),
     recentRead,
     searchText.trim()
-      ? recentRead.then(recent => orEmpty(() => s.similar(chatId, searchText, SIMILAR_LIMIT, { excludeIds: messageIds(recent), minTerms: 2, ...scope }), [] as Message[]))
+      ? recentRead.then(recent => orEmpty(() => s.similar(chatId, searchText, SIMILAR_LIMIT, { excludeIds: messageIds(recent), minTerms: 2, ...scope }, embed), [] as Message[]))
       : [],
-    orEmpty(() => s.knowledge(searchText), ""),
-    opts.engine === "codex" ? orEmpty(() => s.claudeNotes(), "") : "",
+    timed("knowledge", () => orEmpty(() => s.knowledge(searchText, embed), "")),
+    variant !== "standard" ? orEmpty(() => s.claudeNotes(variant, cwd), "") : "",
+    variant === "agy" ? orEmpty(() => s.agyRules(cwd), "") : "",
   ]);
   const { context: memory, factIds: shownFactIds } = asSelection(selection);
   const { context: knowledge, knowledgeIds: shownKnowledgeIds } = typeof knowledgeSelection === "string"
@@ -408,12 +456,14 @@ export async function buildPromptContext(opts: PromptContextOptions, sources: Pa
   const agent = s.agent(agentName);
   const systemPrompt = agent?.systemPrompt ?? FALLBACK_SYSTEM_PROMPT;
   const lookup = factLookupSection(agent?.allowedTools);
+  const manualIssues = manualIssuesSection(agent?.allowedTools);
   // Darf der Agent niemanden fragen, steht das ausdrücklich da, auch gegen Weiterleitungsvorschläge im Prompt
   const consultation = s.consultation(agentName) || NO_CONSULTATION_RULES;
 
   const instructions = [
     systemPrompt,
     ...(overrides ? [overrides] : []),
+    ...(projectRules ? [projectRules] : []),
   ];
   const context = [
     formatChannelRules(opts.channel ?? DEFAULT_PROMPT_CHANNEL),
@@ -425,8 +475,10 @@ export async function buildPromptContext(opts: PromptContextOptions, sources: Pa
     ...(claudeNotes ? [claudeNotes] : []),
     ...section("RECENT CONVERSATION", handover && opts.handover ? `${handoverLine(opts.handover)}\n${handover}` : conversation),
     ...similar,
+    ...(topic.prompt ? [topic.prompt] : []),
   ];
   const rules = [
+    ...(manualIssues ? [manualIssues] : []),
     ...(consultation ? [consultation] : []),
     ...(lookup ? [lookup] : []),
     MEMORY_TAGS_SECTION,
@@ -449,6 +501,7 @@ export async function buildPromptContext(opts: PromptContextOptions, sources: Pa
     ...section("KNOWLEDGE BASE", knowledge),
     ...section("RECENT CONVERSATION", conversation),
     ...similar,
+    ...(topic.fallback ? [topic.fallback] : []),
   ].join("\n\n");
 
   return { fullPrompt, apiSystem, apiPrompt, fallbackContext, shownFactIds, shownKnowledgeIds };

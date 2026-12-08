@@ -94,3 +94,32 @@ test('leere und falsche Werte in "*": kein Agent, gültiger Chat-Eintrag geht we
     rmSync(join(dir, "config"), { recursive: true, force: true });
   }
 });
+
+test("Objekt-Einträge liefern Agenten weiterhin als Strings an Routing und Seitenleiste", () => {
+  const { agents, mapping } = probe({ "*": { "3": { agent: "finance", purpose: "Finanzen" } }, [CHAT]: { "3": { agent: "research", purpose: "Recherche" } } });
+  expect(agents).toEqual({ ...NONE, [`3@${CHAT}`]: "research", [`3@${OTHER}`]: "finance", "3@-": "finance" });
+  expect(mapping).toEqual({ chat: { "3": "research" }, other: { "3": "finance" } });
+});
+
+test("Zwecke mit Hot-Reload, Stern-Vererbung, General ausgeschlossen und keine zusätzlichen Chat-IDs", () => {
+  mkdirSync(join(dir, "config"));
+  const code = `
+    import { writeFileSync, utimesSync, unlinkSync } from "node:fs";
+    const { getTopicPurposesForChat, getTopicConfigChatIds } = await import(${JSON.stringify(BASE)});
+    const put = (map, time) => { writeFileSync("config/topics.json", JSON.stringify(map)); utimesSync("config/topics.json", time, time); };
+    put({ "*": { "1": {agent:"general",purpose:"General"}, "3": {agent:"research",purpose:"Recherche"} }, "${CHAT}": { "5": {agent:"cto",purpose:"Bau\\nund Tests"} } }, 10000);
+    const first = getTopicPurposesForChat("${CHAT}");
+    const other = getTopicPurposesForChat("${OTHER}");
+    const ids = getTopicConfigChatIds();
+    put({ "${CHAT}": { "5": {agent:"cto",purpose:"Veröffentlichung"} } }, 20000);
+    const next = getTopicPurposesForChat("${CHAT}");
+    unlinkSync("config/topics.json");
+    console.log(JSON.stringify({first, other, ids, next, removed:getTopicPurposesForChat("${CHAT}")}));
+  `;
+  const result = Bun.spawnSync([process.execPath, "-e", code], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout.toString().trim().split("\n").at(-1)!)).toEqual({
+    first: { "3": "Recherche", "5": "Bau und Tests" }, other: { "3": "Recherche" }, ids: [CHAT],
+    next: { "5": "Veröffentlichung" }, removed: {},
+  });
+});

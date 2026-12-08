@@ -1,0 +1,6 @@
+{"type":"system","subtype":"init","session_id":"context-fixture"}
+{"type":"assistant","parent_tool_use_id":null,"message":{"id":"request-1","usage":{"input_tokens":1200,"cache_read_input_tokens":180000,"cache_creation_input_tokens":20000,"output_tokens":90},"content":[{"type":"tool_use","id":"tool-1","name":"Read","input":{"file_path":"beispiel.txt"}}]}}
+{"type":"assistant","parent_tool_use_id":"tool-1","message":{"id":"subagent-1","usage":{"input_tokens":900000,"cache_read_input_tokens":10000,"cache_creation_input_tokens":1000},"content":[]}}
+{"type":"assistant","parent_tool_use_id":null,"message":{"id":"request-2","usage":{"input_tokens":300,"cache_read_input_tokens":201200,"cache_creation_input_tokens":4000,"output_tokens":50},"content":[{"type":"text","text":"Die Beispieldatei ist gelesen."}]}}
+{"type":"assistant","parent_tool_use_id":"tool-1","message":{"id":"subagent-2","usage":{"input_tokens":999999},"content":[]}}
+{"type":"result","subtype":"success","is_error":false,"session_id":"context-fixture","result":"Die Beispieldatei ist gelesen.","usage":{"input_tokens":1500,"cache_read_input_tokens":381200,"cache_creation_input_tokens":24000}}

@@ -18,6 +18,18 @@ import { createCommandRegistry } from "../src/lib/commands/registry";
 import type { CommandServices } from "../src/lib/commands/types";
 import { createBotCommands } from "../src/web/bot-commands";
 import type { CommandRequest } from "../src/web/commands";
+import { fakeClock, flush } from "./call-fixture";
+
+function noticeClock() {
+  const clock = fakeClock();
+  return {
+    clock,
+    queueNoticeTimer: (fn: () => void, ms: number) => {
+      const timer = clock.setTimeout(fn, ms);
+      return () => clock.clearTimeout(timer);
+    },
+  };
+}
 
 function held() {
   let release!: () => void;
@@ -66,55 +78,72 @@ describe("Hinweistext", () => {
 describe("Wartehinweis im execution-context", () => {
   test("Standard: vor 3 Sekunden keiner, danach genau einer, nach dem Start keiner mehr", async () => {
     expect(QUEUE_NOTICE_DELAY_MS).toBe(3000);
+    const { clock, queueNoticeTimer } = noticeClock();
     const release = fillSlots(["dm:1", "topic:-1:2", "web:3"]);
     cleanup.push(release);
     const seen: QueueWaitInfo[] = [];
     const turn = runCancelable("topic:-1:9", () => runExecution("topic:-1:9", "general", async () => "fertig"), {
       onQueueWait: info => void seen.push(info),
+      queueNoticeTimer,
     });
-    await Bun.sleep(2700);
+    await flush();
+    expect(clock.pending()).toBe(1);
+    await clock.advance(QUEUE_NOTICE_DELAY_MS - 1);
     expect(seen).toHaveLength(0);
-    await Bun.sleep(500);
+    await clock.advance(1);
     expect(seen).toHaveLength(1);
     // N zählt belegte Plätze: nicht den Wartenden, nicht seinen Update-Bereich
     expect(seen[0]).toEqual({ running: 3, keys: ["dm:1", "topic:-1:2", "web:3"] });
     cleanup = [];
     await release();
     expect(await turn).toBe("fertig");
-    await Bun.sleep(20);
+    await clock.advance(QUEUE_NOTICE_DELAY_MS * 2);
     expect(seen).toHaveLength(1);
+    expect(clock.pending()).toBe(0);
   }, 10_000);
 
   test("Start vor Ablauf der Frist: kein Hinweis", async () => {
+    const { clock, queueNoticeTimer } = noticeClock();
     const release = fillSlots(["q-n-1", "q-n-2", "q-n-3"]);
+    cleanup.push(release);
     const seen: QueueWaitInfo[] = [];
     const turn = runCancelable("topic:-1:10", () => runExecution("topic:-1:10", "general", async () => {}), {
       onQueueWait: info => void seen.push(info),
-      queueNoticeMs: 40,
+      queueNoticeTimer,
     });
-    await Bun.sleep(10);
+    await flush();
+    expect(clock.pending()).toBe(1);
+    await clock.advance(QUEUE_NOTICE_DELAY_MS - 1);
+    expect(seen).toHaveLength(0);
     await release();
     await turn;
-    await Bun.sleep(60);
+    expect(clock.pending()).toBe(0);
+    await clock.advance(QUEUE_NOTICE_DELAY_MS * 2);
     expect(seen).toHaveLength(0);
   });
 
   test("Abbruch vor Ablauf der Frist: kein Hinweis, auch später nicht", async () => {
+    const { clock, queueNoticeTimer } = noticeClock();
     const release = fillSlots(["q-n-4", "q-n-5", "q-n-6"]);
     cleanup.push(release);
     const seen: QueueWaitInfo[] = [];
     const turn = runCancelable("topic:-1:11", () => runExecution("topic:-1:11", "general", async () => {}), {
       onQueueWait: info => void seen.push(info),
-      queueNoticeMs: 40,
+      queueNoticeTimer,
     }).catch(e => e);
-    await Bun.sleep(10);
+    await flush();
+    expect(clock.pending()).toBe(1);
+    await clock.advance(QUEUE_NOTICE_DELAY_MS - 1);
+    expect(seen).toHaveLength(0);
     abortExecutions("topic:-1:11");
     expect(((await turn) as Error).name).toBe("AbortError");
-    await Bun.sleep(60);
+    expect(clock.pending()).toBe(0);
+    await clock.advance(QUEUE_NOTICE_DELAY_MS * 2);
     expect(seen).toHaveLength(0);
   });
 
   test("genau einmal pro Turn, auch wenn der Turn zweimal wartet", async () => {
+    const { clock, queueNoticeTimer } = noticeClock();
     const keys = ["q-n-7", "q-n-8", "q-n-9"];
     let release = fillSlots(keys);
     const seen: QueueWaitInfo[] = [];
@@ -129,16 +158,17 @@ describe("Wartehinweis im execution-context", () => {
         secondWait();
         await again;
       },
-      { onQueueWait: info => void seen.push(info), queueNoticeMs: 20 }
+      { onQueueWait: info => void seen.push(info), queueNoticeMs: 20, queueNoticeTimer }
     );
-    await Bun.sleep(40);
+    await flush();
+    await clock.advance(40);
     expect(seen).toHaveLength(1);
     // Plätze kurz frei, der erste Aufruf läuft; dann sofort wieder belegen
     const firstDone = release();
     await firstDone;
     release = fillSlots(keys);
     await secondStarted;
-    await Bun.sleep(40);
+    await clock.advance(40);
     await release();
     await turn;
     expect(seen).toHaveLength(1);

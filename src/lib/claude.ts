@@ -32,7 +32,7 @@ import { claudeAuthProblem } from "./engines/claude-auth";
 import { abortAllEngineCalls, abortEngineCalls, activeEngineCallCount } from "./engines/calls";
 import { homeDirectory, keepAwakeCommand } from "./engines/platform";
 import { toolLabel } from "./engines/tool-labels";
-import { checkAborted, currentExecution } from "./execution-context";
+import { abortError, checkAborted, currentExecution } from "./execution-context";
 import { terminateProcessTree } from "./process-tree";
 import { StreamPhaseTracker, stallPhaseLogText, type StallPhase } from "./stream-phase";
 import { PRINT_MODE_DISALLOWED_TOOLS, subprocessEnv } from "./subprocess-env";
@@ -54,6 +54,9 @@ import {
   type RunStep,
   type StreamOutcome,
 } from "./claude/stream";
+import { currentTurnTimer } from "./turn-timing";
+import { checkLeanCliFlags, leanCliArgs, resetLeanCliFlagsForTests } from "./claude/lean";
+import { withClaudeMcpConfig, type ClaudeMcpServers } from "./claude/mcp-config";
 
 export { conversationEnv } from "./subprocess-env";
 export { IDLE_CHECK_INTERVAL_MS } from "./claude/process";
@@ -93,6 +96,10 @@ export interface ClaudeOptions {
    * Aufrufdiagnose. Der Aufrufer schreibt selbst einen kontrollierten Grund.
    */
   quiet?: boolean;
+  /** Hilfsaufruf ohne Projektkontext, MCP, Werkzeuge oder Sitzungsdatei; nie mit Resume. */
+  lean?: boolean;
+  /** Eigene strikte MCP-Liste; undefined lässt die CLI ihre bisherigen Quellen lesen. */
+  mcpServers?: ClaudeMcpServers;
 }
 
 /** Anfrage an callClaudeStreaming: dazu Fortschritt und Leerlauf-Grenze */
@@ -114,6 +121,9 @@ export interface ClaudeStreamOptions extends ClaudeOptions {
 
 /** Ergebnis eines Claude-Aufrufs */
 export interface ClaudeResult {
+  /** Kontext einzelner Modellanfragen aus assistant.usage, auch ohne result-Ereignis. */
+  firstRequestContextTokens?: number;
+  lastRequestContextTokens?: number;
   /** Antworttext; leer bei Abbruch und Zeitlimit */
   text: string;
   isError: boolean;
@@ -209,6 +219,7 @@ let startProcess: typeof spawn = spawn;
 /** Nur für Tests: Prozessstart durch eine Attrappe ersetzen, null stellt zurück. */
 export function setSpawnForTests(fn: typeof spawn | null): void {
   startProcess = fn ?? spawn;
+  resetLeanCliFlagsForTests();
 }
 
 /**
@@ -271,6 +282,7 @@ function printModeFlags(format: "json" | "text" | "stream-json", o: ClaudeOption
     "--disallowedTools", PRINT_MODE_DISALLOWED_TOOLS.join(","),
     ...(o.resumeSessionId ? ["--resume", o.resumeSessionId] : []),
     ...(o.maxTurns ? ["--max-turns", o.maxTurns] : []),
+    ...(o.lean ? leanCliArgs() : []),
   ];
 }
 
@@ -282,8 +294,28 @@ function printModeFlags(format: "json" | "text" | "stream-json", o: ClaudeOption
  * Befunde zurück (9.9.2026). Den API-Schlüssel setzt subprocessEnv nach
  * CLAUDE_AUTH, für alle drei Wege gleich.
  */
-function cliEnv(cwd: string): Record<string, string> {
-  return { ...subprocessEnv({ cwd, home: homeDir, conversationKey: currentExecution()?.key }), HOME: homeDir, PATH: process.env.PATH || "" };
+function cliEnv(cwd: string, lean = false, logFilter = true, mcpServers?: ClaudeMcpServers): Record<string, string> {
+  return { ...subprocessEnv({ cwd, home: homeDir, conversationKey: currentExecution()?.key,
+    mcpServers: lean ? {} : mcpServers, logFilter }), HOME: homeDir, PATH: process.env.PATH || "" };
+}
+
+/** Hilfe läuft durch denselben Prozesskern: Zeitlimit, /stop und Herunterfahren gelten auch hier. */
+async function leanOptions(request: ClaudeOptions, cwd: string): Promise<ClaudeOptions | null> {
+  if (!request.lean || request.resumeSessionId) return { ...request, lean: false };
+  try {
+    const lean = await checkLeanCliFlags(async () => {
+      const run = await runClaudeProcess({ command: [cliProgram, "--help"], cwd,
+        env: cliEnv(cwd, true, false), input: "", timeoutMs: Math.min(5_000, request.timeoutMs ?? 5_000),
+        abortKey: request.abortKey, signal: request.signal, quiet: true }, runtime());
+      if (run.aborted) throw abortError();
+      return run.exitCode === 0 && !run.limit && run.readError === undefined ? run.stdout : null;
+    });
+    checkAborted();
+    return request.signal?.aborted ? null : { ...request, lean, ...(lean ? { mcpServers: undefined } : {}) };
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") return null;
+    throw error;
+  }
 }
 
 /**
@@ -359,18 +391,20 @@ export async function callClaude(request: ClaudeOptions): Promise<ClaudeResult> 
   const workDir = request.cwd || process.cwd();
   const blocked = blockedByAuth();
   if (blocked) return blocked;
-  const run = await runClaudeProcess(
+  const options = request.lean ? await leanOptions(request, workDir) : request;
+  if (!options) return { text: "", isError: true, aborted: true };
+  const run = await withClaudeMcpConfig(options.mcpServers, workDir, mcpFlags => runClaudeProcess(
     {
-      command: keepAwakeCommand([cliProgram, ...printModeFlags(format, request, model)], clock.os),
+      command: keepAwakeCommand([cliProgram, ...printModeFlags(format, options, model), ...mcpFlags], clock.os),
       cwd: workDir,
-      env: cliEnv(workDir),
+      env: cliEnv(workDir, options.lean, !request.lean, options.mcpServers),
       input: request.prompt,
       timeoutMs: limitMs,
       abortKey: request.abortKey,
       signal: request.signal,
     },
     runtime()
-  );
+  ));
   if (run.aborted) return { text: "", isError: true, aborted: true };
   if (run.limit) {
     if (!request.quiet) console.error(`[Claude] Zeitlimit nach ${Math.round(limitMs / 1000)}s (Modell ${model}), Prozessbaum beendet`);
@@ -403,13 +437,16 @@ function jsonResult(output: string, cwd: string): ClaudeResult {
   if (parsed === undefined) return { text: output, ...resultStatus(output) };
   const events: any[] | null = Array.isArray(parsed) ? parsed : null;
   const tools: TurnTools | undefined = events ? { uses: events.flatMap(toolUsesFromEvent), cwd } : undefined;
-  const withTools = tools ? { tools } : {};
   // Nur für das Urteil: falls --verbose Limit-Ereignisse enthält, dieselben
-  // Regeln wie beim Strom. JSON gibt weiterhin keine Messwerte zurück (M14-01).
+  // Regeln wie beim Strom. Limit-Messwerte bleiben hier intern (M14-01).
+  // Einzelne assistant-Anfragen liefern dagegen denselben Kontext wie im Strom.
   let reading = startStreamReading();
   for (const event of events ?? []) {
-    if (event?.type === "rate_limit_event") reading = readStreamEvent(reading, event, clock.now()).reading;
+    if (event?.type === "rate_limit_event" || event?.type === "assistant") reading = readStreamEvent(reading, event, clock.now()).reading;
   }
+  const withTools = { ...(tools ? { tools } : {}),
+    ...(reading.firstRequestContextTokens !== undefined ? { firstRequestContextTokens: reading.firstRequestContextTokens } : {}),
+    ...(reading.lastRequestContextTokens !== undefined ? { lastRequestContextTokens: reading.lastRequestContextTokens } : {}) };
   const rateLimit = reading.rateLimit;
   const final = events ? events.find((e) => e?.type === "result") : parsed;
   if (!final) return { text: "", isError: true, ...limitErrorDetails(true, "", rateLimit), ...withTools };
@@ -466,15 +503,20 @@ export async function callClaudeStreaming(request: ClaudeStreamOptions): Promise
   const workDir = request.cwd || process.cwd();
   const blocked = blockedByAuth(request.quiet);
   if (blocked) return blocked;
+  const options = request.lean ? await leanOptions(request, workDir) : request;
+  if (!options) return { text: "", isError: true, aborted: true };
   let reading = startStreamReading();
   // Die CLI schickt auch während langer Werkzeuge alle 30 s tool_progress,
   // beim Generieren kommen die stream_event-Deltas dazu: ein arbeitender Lauf
   // ist nie still
   const phase = new StreamPhaseTracker(clock.now());
 
+  // Phasenzeiten (Issue #933): erstes gültiges Ereignis des Laufs
+  const timer = currentTurnTimer();
   const onLine = (line: string, alive: () => number) => {
     const event = parseStreamLine(line);
     if (!event) return;
+    if (timer?.has("engineCall")) timer.markOnce("firstEvent");
     const at = alive();
     phase.observe(event, at);
     const step = readStreamEvent(reading, event, at);
@@ -485,11 +527,11 @@ export async function callClaudeStreaming(request: ClaudeStreamOptions): Promise
     }
   };
 
-  const run = await runClaudeProcess(
+  const run = await withClaudeMcpConfig(options.mcpServers, workDir, mcpFlags => runClaudeProcess(
     {
-      command: keepAwakeCommand([cliProgram, ...printModeFlags("stream-json", request, model)], clock.os),
+      command: keepAwakeCommand([cliProgram, ...printModeFlags("stream-json", options, model), ...mcpFlags], clock.os),
       cwd: workDir,
-      env: cliEnv(workDir),
+      env: cliEnv(workDir, options.lean, !request.lean, options.mcpServers),
       input: request.prompt,
       timeoutMs: request.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
       idleTimeoutMs: request.idleTimeoutMs,
@@ -499,13 +541,15 @@ export async function callClaudeStreaming(request: ClaudeStreamOptions): Promise
       onLine,
     },
     runtime()
-  );
+  ));
 
   const outcome = finishStreamReading(reading);
   // Bis hierher gemeldete Kosten und Limits gehen bei jedem Ausgang mit.
   const measured = {
     ...(outcome.costUsd !== undefined ? { costUsd: outcome.costUsd } : {}),
     ...(outcome.rateLimit ? { rateLimit: outcome.rateLimit } : {}),
+    ...(outcome.firstRequestContextTokens !== undefined ? { firstRequestContextTokens: outcome.firstRequestContextTokens } : {}),
+    ...(outcome.lastRequestContextTokens !== undefined ? { lastRequestContextTokens: outcome.lastRequestContextTokens } : {}),
     ...(outcome.usageReport ? { usageReport: outcome.usageReport } : {}),
   };
   if (run.aborted) return { text: "", isError: true, aborted: true, ...measured };

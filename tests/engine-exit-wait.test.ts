@@ -41,6 +41,14 @@ function fakePlatform(aliveUntil: Record<number, number>, clock: { t: number }) 
 const proc = (pid: number): EngineProc => ({ pid, kill: () => {} });
 
 describe("waitForEngineExit mit Attrappe", () => {
+  test("beendeter Gruppenführer beweist das Ende seiner Kinder nicht", async () => {
+    const clock = { t: 0 };
+    const { platform } = fakePlatform({ 100: 3_050 }, clock);
+    const leader = { ...proc(100), exitCode: 0, exited: Promise.resolve(0) };
+    expect(await waitForEngineExit([leader], 5_000, { platform, now: () => clock.t, sleep: async ms => void (clock.t += ms) })).toBe(0);
+    expect(clock.t).toBe(3_050);
+  });
+
   test("wartet, bis alle Gruppen leer sind; kein SIGKILL", async () => {
     const clock = { t: 0 };
     const { platform, signals } = fakePlatform({ 100: 1_000, 200: 2_500 }, clock);

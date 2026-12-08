@@ -40,7 +40,7 @@ const MATCH_THRESHOLD = 0.5;
 const MAX_FACTS = 20;
 
 /** Treffer nach Bedeutung; leer, wenn kein Vektor da ist oder nichts passt */
-async function byMeaning(db: SearchDb, embedded: EmbedResult | null, chatId: unknown, limit: unknown, options: MessageSearchOptions): Promise<unknown[]> {
+async function byMeaning(db: SearchDb, embedded: EmbedResult | null, chatId: unknown, limit: unknown, options: MessageSearchOptions, checkedOnly: boolean): Promise<unknown[]> {
   if (!embedded?.ok || !embedded.config) return [];
   if (options.chatIds) {
     const result = await db.rpc("match_messages_in_chats_checked", {
@@ -61,7 +61,7 @@ async function byMeaning(db: SearchDb, embedded: EmbedResult | null, chatId: unk
     // Datenbank ohne Migration 20261015: nur die Nachrichten selbst
     checked = await db.rpc("match_messages_checked", checkedArgs);
   }
-  if (checked.error && MISSING_FUNCTION_CODES.includes(String(checked.error.code))) {
+  if (!checkedOnly && checked.error && MISSING_FUNCTION_CODES.includes(String(checked.error.code))) {
     // Datenbank ohne Migration 20260928: die alte Suche, dort gibt es keine Umstellung
     return ((await db.rpc("match_messages", search)).data as unknown[] | null) ?? [];
   }
@@ -109,29 +109,35 @@ async function factsByMeaning(db: SearchDb, embedded: EmbedResult | null, wish: 
   return error ? null : ((data as unknown[] | null) ?? []);
 }
 
+/**
+ * Gemeinsamer Suchweg mit fertigem Vektor. Der Bot nutzt ausschließlich geprüfte
+ * RPCs; die alte Edge-Schnittstelle behält ihren Rückfall für alte Datenbanken.
+ * Anbieter und Modell bleiben bei jedem Vergleich Teil der Datenbankabfrage.
+ */
+export async function searchMemoryWithEmbedding(client: SearchDb, body: Record<string, unknown>, embedded: EmbedResult | null, checkedOnly = true): Promise<Response> {
+  const query = String(body.query);
+  const limit = messageCandidateLimit(Number(body.limit ?? 10));
+  const excludeIds = Array.isArray(body.exclude_ids) ? body.exclude_ids.map(String) : [];
+  const options: MessageSearchOptions = { excludeIds, minTerms: Number(body.min_terms) >= 2 ? 2 : 1,
+    chatIds: validSearchChatIds(body.chat_ids, body.chat_id) };
+  const candidates = messageCandidateLimit(limit, excludeIds);
+  const wish = factWish(body.facts);
+
+  // Scheitert die Suche nach Bedeutung, bleibt die Textsuche
+  const hits = withoutMessageIds(await byMeaning(client, embedded, body.chat_id, candidates, options, checkedOnly).catch(() => []) as { id?: unknown }[], excludeIds);
+  const rows = (hits.length ? hits : await byText(client, body.chat_id, query, limit, options)).slice(0, limit);
+  const messages = shapeHits(rows as object[], query);
+  const scope = "chat_ids" in body ? { memory_scope: options.chatIds ? "own" : "chat" } : {};
+  if (!wish) return jsonResponse("chat_ids" in body ? { messages, ...scope } : messages);
+  return jsonResponse({ messages, facts: await factsByMeaning(client, embedded, wish).catch(() => null), ...scope });
+}
+
 export const searchMemory: EdgeFunction<SearchDb> = {
   required: ["chat_id", "query"],
   missingMessage: "Missing required fields",
   failure: (error) => ({ error }),
   async run({ body, db, embed }) {
-    const query = String(body.query);
-    const limit = messageCandidateLimit(Number(body.limit ?? 10));
-    const excludeIds = Array.isArray(body.exclude_ids) ? body.exclude_ids.map(String) : [];
-    const options: MessageSearchOptions = { excludeIds, minTerms: Number(body.min_terms) >= 2 ? 2 : 1,
-      chatIds: validSearchChatIds(body.chat_ids, body.chat_id) };
-    const candidates = messageCandidateLimit(limit, excludeIds);
-    const client = db();
-    const wish = factWish(body.facts);
-
-    // Gekürzt wie beim Speichern: das Modell nimmt nur rund 8000 Token. Einmal je Anfrage, für Nachrichten und Fakten
-    const embedded = await embed(query.substring(0, 8000)).catch(() => null);
-
-    // Scheitert die Suche nach Bedeutung, bleibt die Textsuche
-    const hits = withoutMessageIds(await byMeaning(client, embedded, body.chat_id, candidates, options).catch(() => []) as { id?: unknown }[], excludeIds);
-    const rows = (hits.length ? hits : await byText(client, body.chat_id, query, limit, options)).slice(0, limit);
-    const messages = shapeHits(rows as object[], query);
-    const scope = "chat_ids" in body ? { memory_scope: options.chatIds ? "own" : "chat" } : {};
-    if (!wish) return jsonResponse("chat_ids" in body ? { messages, ...scope } : messages);
-    return jsonResponse({ messages, facts: await factsByMeaning(client, embedded, wish).catch(() => null), ...scope });
+    const embedded = await embed(String(body.query).substring(0, 8000)).catch(() => null);
+    return searchMemoryWithEmbedding(db(), body, embedded, false);
   },
 };

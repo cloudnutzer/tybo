@@ -3,15 +3,15 @@
  * Modell, Herkunft, Tokens und Kosten, in derselben SQLite-Datei wie
  * Tagesbudget und Abo-Zähler (spend/ledger.ts), Tabelle `engine_runs`.
  *
- * Es gibt keine Preistabelle: Dollar stehen nur dort, wo der Motor sie
- * meldet. Fehlt die Meldung (Codex immer, Claude im Textformat), steht in
+ * Dollar stammen vom Motor; bei agy/apiKey sind es datierte Neon-
+ * Listenpreis-Schätzungen aus agy-cost.ts. Fehlt die Meldung, steht in
  * `cost_usd` NULL, nie 0. Eine gemeldete 0 bleibt 0.
  *
  * Fail-open wie spend/subscription.ts: ein Speicherfehler heißt „nichts
  * gebucht" (Logzeile), nie eine Ausnahme beim Aufrufer.
  */
 import type { Database } from "bun:sqlite";
-import type { EngineId, EngineUsage } from "../engines/types";
+import type { EngineAccounting, EngineId, EngineUsage } from "../engines/types";
 import { openSpendFile } from "./ledger";
 
 /** Motor eines Laufs; "openrouter" nur für das Agent SDK über OpenRouter */
@@ -27,6 +27,7 @@ export interface EngineRun {
   /** Modell wie übergeben; fehlt es, wird "" gespeichert */
   model?: string;
   usage?: EngineUsage;
+  accounting?: EngineAccounting;
   /** Kosten laut Motor; fehlt: nicht gemeldet */
   costUsd?: number;
 }
@@ -42,7 +43,9 @@ CREATE TABLE IF NOT EXISTS engine_runs (
   output_tokens INTEGER,
   cached_input_tokens INTEGER,
   reasoning_output_tokens INTEGER,
-  cost_usd REAL
+  cost_usd REAL,
+  auth_mode TEXT,
+  billing_kind TEXT
 );
 CREATE INDEX IF NOT EXISTS engine_runs_at ON engine_runs (at_ms);`;
 
@@ -61,6 +64,15 @@ function withRuns<T>(work: (handle: Database) => T): T {
   const handle = openSpendFile();
   try {
     handle.exec(RUNS_SCHEMA);
+    for (const column of ["auth_mode", "billing_kind"]) {
+      const columns = () => handle.query("PRAGMA table_info(engine_runs)").all() as { name: string }[];
+      if (columns().some(entry => entry.name === column)) continue;
+      try { handle.exec(`ALTER TABLE engine_runs ADD COLUMN ${column} TEXT`); }
+      catch (error) {
+        // Ein paralleler Bot-/CLI-Prozess kann dieselbe Migration abgeschlossen haben.
+        if (!columns().some(entry => entry.name === column)) throw error;
+      }
+    }
     return work(handle);
   } finally {
     handle.close();
@@ -76,8 +88,8 @@ export function storeEngineRun(run: EngineRun, atMs: number = Date.now()): boole
       handle
         .query(
           `INSERT INTO engine_runs
-             (at_ms, engine, model, origin, input_tokens, output_tokens, cached_input_tokens, reasoning_output_tokens, cost_usd)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+             (at_ms, engine, model, origin, input_tokens, output_tokens, cached_input_tokens, reasoning_output_tokens, cost_usd, auth_mode, billing_kind)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
         )
         .run(
           atMs,
@@ -88,7 +100,9 @@ export function storeEngineRun(run: EngineRun, atMs: number = Date.now()): boole
           tokensOrNull(run.usage?.outputTokens),
           tokensOrNull(run.usage?.cachedInputTokens),
           tokensOrNull(run.usage?.reasoningOutputTokens),
-          amountOrNull(run.costUsd),
+          run.engine === "agy" && run.accounting?.billing === "subscription" ? null : amountOrNull(run.costUsd),
+          run.engine === "agy" ? run.accounting?.auth ?? null : null,
+          run.engine === "agy" ? run.accounting?.billing ?? null : null,
         ),
     );
     return true;
@@ -101,6 +115,8 @@ export function storeEngineRun(run: EngineRun, atMs: number = Date.now()): boole
 /** Summe der Läufe eines Motors ab einem Zeitpunkt */
 export interface EngineTally {
   engine: string;
+  authMode: string | null;
+  billingKind: string | null;
   runs: number;
   /** Summe der gemeldeten Eingabe-Tokens; null, wenn kein Lauf sie meldete */
   inputTokens: number | null;
@@ -113,6 +129,8 @@ export interface EngineTally {
 
 interface TallyRow {
   engine: string;
+  auth_mode: string | null;
+  billing_kind: string | null;
   runs: number;
   input_tokens: number | null;
   output_tokens: number | null;
@@ -127,14 +145,16 @@ export function engineTallies(sinceMs: number): EngineTally[] | null {
       (handle) =>
         handle
           .query(
-            `SELECT engine, COUNT(*) AS runs, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+            `SELECT engine, auth_mode, billing_kind, COUNT(*) AS runs, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
                     TOTAL(cost_usd) AS usd, COUNT(cost_usd) AS priced
-             FROM engine_runs WHERE at_ms >= ? GROUP BY engine ORDER BY engine`,
+             FROM engine_runs WHERE at_ms >= ? GROUP BY engine, auth_mode, billing_kind ORDER BY engine, auth_mode, billing_kind`,
           )
           .all(sinceMs) as TallyRow[],
     );
     return rows.map((row) => ({
       engine: row.engine,
+      authMode: row.auth_mode,
+      billingKind: row.billing_kind,
       runs: row.runs,
       inputTokens: row.input_tokens,
       outputTokens: row.output_tokens,

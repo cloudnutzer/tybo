@@ -7,13 +7,14 @@
  * läuft schon beim Schreiben nach job.log durch createStreamMasker, auch
  * wenn ein Geheimnis über mehrere Ausgabestücke verteilt ankommt.
  *
- * Maskiert werden, unabhängig von der Länge und überall, wo sie im Text
- * stehen, auch mitten in einem Wort:
- * - aus der .env jeder Wert;
- * - aus der Prozess-Umgebung die Werte geheim benannter Variablen
- *   (isSecretName).
- * Kurze Werte (true, 5) treffen so auch harmlose Stellen; das ist gewollt,
- * denn kein Wert aus der .env darf in einer Meldung stehen.
+ * Maskiert werden, überall, wo sie im Text stehen, auch mitten in einem Wort:
+ * - Werte geheim benannter Variablen (isSecretName) in jeder Länge, aus der
+ *   .env und aus der Prozess-Umgebung;
+ * - die übrigen Werte der .env ab MIN_PLAIN_LENGTH Zeichen (Telefonnummern,
+ *   Adressen, IDs).
+ * Kürzere übrige Werte (Ziffern, true, Ports, Vornamen) bleiben stehen. Bis
+ * Issue #919 galt jeder .env-Wert (#103); eine einzelne Ziffer machte dann
+ * aus Preisen, Längen und Modellnamen Lücken wie „4.09[verborgen] €“.
  *
  * Vor dem Maskieren fallen unsichtbare Zeichen weg (stripInvisibleChars wie
  * beim Telegram-Versand), sonst setzte die Bereinigung dort ein durch
@@ -44,6 +45,9 @@ export function mergeSecretValues(...lists: readonly (readonly SecretValue[])[])
   return [...values].sort((a, b) => b.length - a.length);
 }
 
+/** Ab dieser Länge (ohne Leerraum am Rand) gilt auch ein .env-Wert ohne geheimen Namen als schützenswert */
+export const MIN_PLAIN_LENGTH = 8;
+
 export function secretValues(dotenv: Env, processEnv: Env = {}): SecretValue[] {
   const values = new Set<string>();
   const add = (raw: string | undefined) => {
@@ -51,7 +55,9 @@ export function secretValues(dotenv: Env, processEnv: Env = {}): SecretValue[] {
     values.add(raw);
     values.add(raw.trim());
   };
-  for (const value of Object.values(dotenv)) add(value);
+  for (const [name, value] of Object.entries(dotenv)) {
+    if (isSecretName(name) || (typeof value === "string" && [...value.trim()].length >= MIN_PLAIN_LENGTH)) add(value);
+  }
   for (const [name, value] of Object.entries(processEnv)) if (isSecretName(name)) add(value);
   // Längste zuerst: ein Wert, der einen anderen enthält, wird ganz ersetzt
   return [...values].sort((a, b) => b.length - a.length);

@@ -5,6 +5,7 @@
  */
 
 import { networkInterfaces } from "node:os";
+import { askTimeoutMs } from "./ask";
 import { loadWebConfig, type WebConfig } from "./config";
 import type { AgentInfo } from "./agents";
 import type { AgentCatalogPort } from "./agent-catalog";
@@ -20,7 +21,7 @@ import type { CallPort } from "./call-protocol";
 import type { VoiceClonePort } from "./voice-clone";
 import type { VoiceAgentSessionPort } from "./voice-agent-page";
 import type { InstructionsPort } from "./instructions";
-import type { ModelCatalog, OpenCodeModelsPort } from "./models";
+import type { ModelCatalog, OpenCodeModelsPort, AgyModelsPort } from "./models";
 import type { OpenRouterKeyPort } from "./openrouter-key";
 import type { StatusPort } from "./status";
 import type { JobsPort } from "./jobs";
@@ -42,6 +43,9 @@ import type { PushDeps } from "./push-api";
 type Env = Record<string, string | undefined>;
 
 export interface StartWebUiOptions {
+  notifyLoginLock?: WebServerDeps["notifyLoginLock"];
+  inboxStorage?: WebServerDeps["inboxStorage"];
+  inboxFile?: string;
   env: Env;
   chat: WebChat;
   /** Telegram-Direktchat und -Topics zum Lesen (Issue #17); in bot.ts createBotTelegram */
@@ -89,6 +93,7 @@ export interface StartWebUiOptions {
   models?: ModelCatalog;
   /** `opencode models` für die Modell-Liste (Issue #129); in bot.ts listOpenCodeModels */
   opencodeModels?: OpenCodeModelsPort;
+  agyModels?: AgyModelsPort;
   /** Status und Neustart-Anforderung (Issue #37); in bot.ts createBotStatus */
   status?: StatusPort;
   /** Routinen-Zentrale, nur lesend (Issue #284); in bot.ts createBotRoutines */
@@ -117,6 +122,7 @@ export interface StartWebUiOptions {
   keys?: KeysPort;
   /** Web Push (Issue #225): Schlüssel und Kontakt; in bot.ts prepareBotPush aus ./bot-push */
   push?: PushDeps;
+  apns?: import("./apns").ApnsSender;
   /** Meldungen für reine Web-Gespräche (Issue #227); in bot.ts getDisplayOnlyPage und onMessageSaved */
   webNotices?: WebServerDeps["webNotices"];
   /**
@@ -182,6 +188,10 @@ export async function startWebUi(options: StartWebUiOptions): Promise<WebServer 
   let server: WebServer;
   try {
     server = await options.createServer(config, {
+      notifyLoginLock: options.notifyLoginLock,
+      askTimeoutMs: askTimeoutMs(options.env.WEB_ASK_TIMEOUT_MS),
+      inboxStorage: options.inboxStorage,
+      inboxFile: options.inboxFile,
       chat: options.chat,
       telegram: options.telegram,
       telegramConfigured: options.telegramConfigured,
@@ -208,6 +218,7 @@ export async function startWebUi(options: StartWebUiOptions): Promise<WebServer 
       instructions: options.instructions,
       models: options.models,
       opencodeModels: options.opencodeModels,
+      agyModels: options.agyModels,
       status: options.status,
       routines: options.routines,
       jobs: options.jobs,
@@ -223,11 +234,13 @@ export async function startWebUi(options: StartWebUiOptions): Promise<WebServer 
       choices: options.choices,
       keys: options.keys,
       push: options.push,
+      apns: options.apns,
       webNotices: options.webNotices,
       cliTokenFile: options.cliTokenFile ?? defaultCliTokenFile(),
       log,
     });
   } catch (e) {
+    options.apns?.close();
     const reason = scrub(e instanceof Error ? e.message : String(e), config.password);
     log(`WebUI startet nicht auf ${config.host}:${config.port}: ${reason} (Bot läuft ohne WebUI weiter)`);
     return null;

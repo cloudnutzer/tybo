@@ -242,6 +242,13 @@ describe("Hintergrund-Jobs", () => {
     expect(findStuckJobs([waiting], NOW, () => false)).toEqual({ running: 0, stuck: [] });
   });
 
+  test("Platzwartende laufen nicht über ihr Zeitbudget, ein toter Wächter wird erkannt", () => {
+    const queued = job({ title: "Schlange", phase: "queued", createdAt: new Date(NOW - 99 * H).toISOString(), startedAt: undefined });
+    expect(findStuckJobs([queued], NOW, () => true)).toEqual({ running: 0, stuck: [] });
+    expect(findStuckJobs([{ ...queued, phase: "starting" }], NOW, () => true)).toEqual({ running: 1, stuck: [] });
+    expect(findStuckJobs([queued], NOW, () => false)).toEqual({ running: 0, stuck: ["Schlange (Wächter tot)"] });
+  });
+
   test("nach einer Antwort gilt nur der Rest des Arbeitszeitbudgets", () => {
     const resumed = job({ title: "Antwort", run: 2, budgetUsedMs: 2.5 * H });
     expect(findStuckJobs([resumed], NOW, () => true).stuck).toEqual(["Antwort (über der Frist)"]);

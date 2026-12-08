@@ -37,6 +37,35 @@ async function body(res: Response) {
   return { text, data: JSON.parse(text) };
 }
 
+describe("Issue #813: Forum-Gruppe aus topics.json im Browser", () => {
+  test.each(["", "TELEGRAM_GROUP_ID=ungueltig\n"])("leeres Formular behält die Gruppe, Antworten ohne ID, .env-Zusatz %j", async extra => {
+    const env = `TELEGRAM_BOT_TOKEN=${FAKE.token}\nTELEGRAM_USER_ID=${FAKE.userId}\n${extra}`;
+    const ctx = await makeCtx({ env });
+    const topics = JSON.stringify({ [FAKE.groupId]: { "1": "general" } });
+    await writeFile(join(ctx.root, "config", "topics.json"), topics);
+    const { s, cookie } = await start({ ctx });
+    const path = "/api/setup/steps/gruppe";
+    const overview = await body(await get(s, "/api/setup/overview", cookie));
+    expect(overview.data.steps.find((step: { id: string }) => step.id === "gruppe")).toMatchObject({ state: "erledigt", detail: "Forum-Gruppe aus config/topics.json ist eingetragen." });
+    const shown = await body(await get(s, path, cookie));
+    expect(shown.data.fields[0]).toMatchObject({ name: "TELEGRAM_GROUP_ID", set: true });
+    expect(shown.data.fields[0]).not.toHaveProperty("value");
+    const tested = await body(await post(s, path + "/test", { values: { TELEGRAM_GROUP_ID: "" } }, cookie));
+    expect(tested.data.ok).toBe(true);
+    expect(ctx.providers.calls.filter(c => c.method === "telegramCheckGroup")).toEqual([{ method: "telegramCheckGroup", args: [FAKE.token, FAKE.groupId] }]);
+    const saved = await body(await post(s, path + "/apply", { values: {} }, cookie));
+    expect(saved.data).toMatchObject({ ok: true, changed: [] });
+    ctx.providers.results.telegramCheckGroup = { ok: false, message: `Fehler bei Gruppe ${FAKE.groupId}` };
+    const failed = await body(await post(s, path + "/test", { values: {} }, cookie));
+    expect(failed.data.ok).toBe(false);
+    for (const response of [overview, shown, tested, saved, failed]) expect(response.text).not.toContain(FAKE.groupId);
+    expect(s.logs.join("\n")).not.toContain(FAKE.groupId);
+    expect(await readFile(ctx.envPath, "utf8")).toBe(env);
+    expect(await readFile(join(ctx.root, "config", "topics.json"), "utf8")).toBe(topics);
+    expect(await backupsOf(ctx)).toEqual([]);
+  });
+});
+
 describe("Claude-Pfad im Browser übernehmen", () => {
   async function localSetup() {
     const ctx = await makeCtx({ env: "# bleibt\n" });

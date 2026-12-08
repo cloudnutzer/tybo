@@ -27,6 +27,7 @@ import { SECRET_MASK, secretRefusedText } from "../src/lib/memory/secrets";
 import type { SendAndRecordInput, SendAndRecordResult } from "../src/lib/outbox";
 import { buildPromptContext, buildResumePrompt, type PromptSources } from "../src/lib/prompt-builder";
 import { setPendingReviewsFileForTests, setReviewNotifier, takePendingReview } from "../src/lib/session-distill";
+import { offerIndividualMemoryReviews } from "./review-fixture";
 import { getStore, resetStore } from "../src/lib/store";
 import * as memoryBackend from "../src/lib/store/supabase/memory";
 import { resetSupabaseClient } from "../src/lib/supabase";
@@ -247,6 +248,8 @@ describe.skipIf(!available.ok)("Geheimnisse in Fakten gegen das echte Schema", (
       setReviewNotifier(async proposal => void previews.push(proposal.text));
       const { outcome } = await gateTurnIntents(`[REMEMBER: ${text}]`, { uses: [] }, { chatId: OWNER, origin: "Test", foreignInput: "Datei" });
       expect(outcome).toBe("staged");
+      expect(previews).toEqual([]);
+      await offerIndividualMemoryReviews();
       expect(previews).toHaveLength(1);
       expect(previews[0]).toContain(SECRET_MASK);
       const stored = JSON.parse(readFileSync(join(root, "data", "pending-reviews.json"), "utf8"));
@@ -299,6 +302,8 @@ describe.skipIf(!available.ok)("Geheimnisse in Fakten gegen das echte Schema", (
       setReviewNotifier(async proposal => void previews.push(proposal.text));
       const { outcome } = await gateTurnIntents(`[REMEMBER: ${PASSWORD_FACT}]`, { uses: [] }, { chatId: OWNER, origin: "Test", foreignInput: "Datei" });
       expect(outcome).toBe("staged");
+      expect(previews).toEqual([]);
+      await offerIndividualMemoryReviews();
       expect(previews).toHaveLength(1);
       expectClean(previews[0]);
       expect(previews[0]).toContain(SECRET_MASK);

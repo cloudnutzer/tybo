@@ -33,7 +33,7 @@ const SCHEDULE: SetupSchedule = {
 };
 
 const MANAGED = SERVICE_CATALOG.filter(s => s.kind !== "external").map(s => s.name);
-const WRAPPED: ServiceName[] = ["smart-checkin", "morning-briefing", "health-check", "software-update", "wartung", "datenbank-sicherung"];
+const WRAPPED: ServiceName[] = ["smart-checkin", "morning-briefing", "health-check", "software-update", "wartung", "datenbank-sicherung", "handarbeit"];
 
 const plistOf = (name: ServiceName, machine = MACHINE, schedule = SCHEDULE) => servicePlist(serviceDefinition(name), machine, schedule);
 
@@ -43,7 +43,7 @@ describe("Katalog", () => {
     for (const name of SERVICE_NAMES) expect(await selectServices(name, "/gibt/es/nicht/.env")).toEqual([name]);
   });
 
-  test("Arten: Bot dauernd, sechs Routinen über den Wrapper, Supabase einmal, zwei nur bekannt", () => {
+  test("Arten: Bot dauernd, sieben Routinen über den Wrapper, Supabase einmal, zwei nur bekannt", () => {
     const kinds = Object.fromEntries(SERVICE_CATALOG.map(s => [s.name, s.kind]));
     expect(kinds).toEqual({
       "telegram-relay": "daemon",
@@ -56,11 +56,12 @@ describe("Katalog", () => {
       supabase: "once",
       wartung: "routine",
       "datenbank-sicherung": "routine",
+      handarbeit: "routine",
     });
     expect(SERVICE_CATALOG.filter(s => s.wrapped).map(s => s.name).sort()).toEqual([...WRAPPED].sort());
     // Routine heißt immer Wrapper
     for (const s of SERVICE_CATALOG) expect([s.name, s.kind === "routine"]).toEqual([s.name, s.wrapped]);
-    expect(SERVICE_CATALOG.filter(s => s.onlyExplicit).map(s => s.name)).toEqual(["software-update", "wartung", "datenbank-sicherung"]);
+    expect(SERVICE_CATALOG.filter(s => s.onlyExplicit).map(s => s.name)).toEqual(["software-update", "wartung", "datenbank-sicherung", "handarbeit"]);
   });
 
   test("Watchdog kommt nicht zurück", () => {
@@ -91,6 +92,7 @@ describe("Wrapper aus A1", () => {
       "software-update": "src/software-update.ts",
       wartung: "src/maintenance.ts",
       "datenbank-sicherung": "src/database-backup.ts",
+      handarbeit: "src/handarbeit.ts",
     };
     for (const name of WRAPPED) {
       const expected = [MACHINE.bun, "--no-env-file", "src/routine-run.ts", "--id", launchdLabel(name), "--", MACHINE.bun, "run", scripts[name]];

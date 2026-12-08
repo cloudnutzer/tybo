@@ -26,7 +26,7 @@ test("Routine über Katalog, nur ausdrücklich, Samstag 04:15, macOS-Wrapper und
   expect(timerUnit(def, schedule, "Europe/Berlin")).toContain("OnCalendar=Sat *-*-* 04:15:00 Europe/Berlin");
   expect(serviceUnit(def, machine)).toContain("src/routine-run.ts --id ai.tybo.datenbank-sicherung");
   expect(cronLines(def, machine, schedule)[0]).toStartWith("15 4 * * 6 ");
-  expect(servicesUsage()).toContain("software-update, wartung und datenbank-sicherung weg");
+  expect(servicesUsage()).toContain("software-update, wartung, datenbank-sicherung und handarbeit weg");
 });
 
 test("Erfolg geht einmal über notify mit unverändertem Pfad, ohne Geheimnis, Datenbankfehler nur an stderr", async () => {

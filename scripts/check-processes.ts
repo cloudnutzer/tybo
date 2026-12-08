@@ -4,7 +4,7 @@ import { closeSync, createReadStream, mkdtempSync, openSync, rmSync } from "node
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const MAX_PROCESSES = 2;
+export const MAX_PROCESSES = 4;
 export const TEST_FLAGS = ["--no-env-file", "test", "--timeout", "30000", "--preload", "./tests/preload-env.ts"];
 export interface CheckProcess { name: string; command: string[] }
 export interface ProcessOptions {
@@ -42,7 +42,7 @@ function killOwned(pids: number[], signal: NodeJS.Signals): void {
 
 export async function runProcesses(jobs: CheckProcess[], options: ProcessOptions): Promise<number> {
   const concurrency = options.concurrency ?? Math.min(MAX_PROCESSES, availableParallelism());
-  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_PROCESSES) throw new Error("Erlaubt sind ein oder zwei Prüfprozesse.");
+  if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_PROCESSES) throw new Error(`Erlaubt sind ein bis ${MAX_PROCESSES} Prüfprozesse.`);
   if (!jobs.length) throw new Error("Keine Testdateien gefunden.");
   const logDir = mkdtempSync(join(tmpdir(), "tybo-check-"));
   const active = new Set<ChildProcess>();

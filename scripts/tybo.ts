@@ -343,11 +343,11 @@ async function chat(options: TyboOptions, root: string, env: Env, args: ChatArgs
   });
 }
 
-/** Widerruf aller Browser-Sitzungen; keine eigenen Browser-Sitzungen im Terminal. */
+/** Widerruf aller Browser-Sitzungen und Gerätetokens. */
 async function web(options: TyboOptions, root: string, env: Env, args: string[]): Promise<number> {
   const out = options.out ?? console.log;
   const err = options.err ?? console.error;
-  const help = `${BRAND.cli} web abmelden [--dev]\nAlle WebUI-Geräte sofort abmelden. Der Terminal-Zugang bleibt gültig.\nOhne laufenden Bot wird die Sitzungsdatei geleert. --dev spricht nur web:dev auf Port ${DEV_PORT} an.`;
+  const help = `${BRAND.cli} web abmelden [--dev]\nAlle WebUI-Geräte und gekoppelten Apps sofort abmelden. Der Terminal-Zugang bleibt gültig.\nOhne laufenden Bot werden Sitzungs- und Gerätedatei geleert. --dev spricht nur web:dev auf Port ${DEV_PORT} an.`;
   if (args.length === 0 || (args.length === 1 && ["help", "--help", "-h"].includes(args[0]))) {
     out(help);
     return 0;
@@ -357,10 +357,11 @@ async function web(options: TyboOptions, root: string, env: Env, args: string[])
     return 2;
   }
   const dev = args[1] === "--dev";
-  const success = (count: number) => out(`Alle WebUI-Geräte abgemeldet (${count} ${count === 1 ? "Sitzung" : "Sitzungen"}). Der Terminal-Zugang bleibt gültig.`);
+  const success = (count: number, devices: number) => out(`Alle WebUI-Geräte abgemeldet (${count} ${count === 1 ? "Sitzung" : "Sitzungen"}, ${devices} ${devices === 1 ? "gekoppelte App" : "gekoppelte Apps"}). Der Terminal-Zugang bleibt gültig.`);
   if (!dev && !(await botProcessRunning(root))) {
     const { createProcessLock } = await import("../src/app/lifecycle");
     const { SessionStore } = await import("../src/web/auth");
+    const { DeviceStore } = await import("../src/web/devices");
     // Dieselbe Sperre wie beim Bot-Start: kein Start zwischen Lesen und Schreiben.
     const lock = createProcessLock({ path: join(root, "bot.lock"), root, pid: process.pid });
     try {
@@ -369,15 +370,21 @@ async function web(options: TyboOptions, root: string, env: Env, args: string[])
         return 1;
       }
       let count: number;
+      let deviceCount: number;
       try {
         const sessions = new SessionStore({ file: join(root, "data", "web-sessions.json") });
         await sessions.load();
         count = (await sessions.revokeAll()).length;
+        const devices = new DeviceStore({ file: join(root, "data", "web-devices.json") });
+        await devices.load();
+        deviceCount = (await devices.revokeAll()).length;
+        const { ApnsStore } = await import("../src/web/apns-store");
+        await new ApnsStore({ file: ApnsStore.fileIn(join(root, "data", "web")), hasDevice: id => devices.has(id) }).load();
       } finally { await lock.release(); }
-      success(count);
+      success(count, deviceCount);
       return 0;
     } catch {
-      err("Die WebUI-Sitzungen konnten nicht dauerhaft abgemeldet werden. Schreibrechte im Projektordner prüfen.");
+      err("Die WebUI-Sitzungen oder gekoppelten Apps konnten nicht dauerhaft abgemeldet werden. Schreibrechte im Projektordner prüfen.");
       return 1;
     }
   }
@@ -403,7 +410,9 @@ async function web(options: TyboOptions, root: string, env: Env, args: string[])
     }
     const data = await res.json();
     if (data?.ok !== true || !Number.isSafeInteger(data.revoked) || data.revoked < 0) throw new Error("Ungültige Antwort");
-    success(data.revoked);
+    if (data.revokedDevices !== undefined && (!Number.isSafeInteger(data.revokedDevices) || data.revokedDevices < 0)) throw new Error("Ungültige Antwort");
+    // Ältere Server ohne Gerätetokens liefern nur revoked.
+    success(data.revoked, data.revokedDevices ?? 0);
     return 0;
   } catch {
     err("Abmeldung nicht bestätigt. Die WebUI antwortet nicht oder ihre Antwort ist ungültig. Bitte erneut versuchen; die Sitzungsdatei wird nicht direkt geändert.");

@@ -10,10 +10,13 @@ export type JobAction = "stop" | "resume";
 export interface JobItem {
   id: string;
   title: string;
-  phase: "starting" | "running" | "waiting" | "ended";
+  phase: "queued" | "starting" | "running" | "waiting" | "ended";
   status: string;
   duration: string;
   run: number;
+  queuePosition: number | null;
+  slot: "simulator" | null;
+  immediate: boolean;
   conversation: { id: string | null; name: string };
   question: { number: number; text: string; context: string; answers: string[]; conversationId: string | null; choice: ApiChoice | null } | null;
   actions: (typeof JOB_ACTIONS)[number][];
@@ -25,7 +28,7 @@ export interface JobsPort {
   content(id: string, kind: "log" | "report", run?: number): Promise<{ text: string; run: number } | "stale" | null>;
   act(id: string, action: JobAction, request: string, expectedRun: number): Promise<JobActionResult>;
 }
-export const JOB_API_FIELDS = ["id", "title", "phase", "status", "duration", "run", "conversation", "question", "actions"] as const;
+export const JOB_API_FIELDS = ["id", "title", "phase", "status", "duration", "run", "queuePosition", "slot", "immediate", "conversation", "question", "actions"] as const;
 export const JOBS_API_TEXT = {
   notConfigured: "Jobs sind hier nicht eingerichtet.",
   failed: "Jobs konnten nicht gelesen werden. Bitte erneut versuchen.",
@@ -46,6 +49,7 @@ function item(j: JobItem): JobItem {
   const c = q?.choice;
   return {
     id: j.id, title: j.title, phase: j.phase, status: j.status, duration: j.duration, run: j.run,
+    queuePosition: j.queuePosition, slot: j.slot, immediate: j.immediate,
     conversation: { id: j.conversation.id, name: j.conversation.name },
     question: q ? { number: q.number, text: q.text, context: q.context, answers: q.answers.map(String), conversationId: q.conversationId,
       choice: c ? { id: c.id, state: c.state, options: c.state === "open" ? c.options.map(o => ({ key: o.key, label: o.label })) : [] } : null } : null,
@@ -65,7 +69,7 @@ export function createJobsApi(port: JobsPort, title: (id: string) => Promise<str
         };
         const jobs = (await port.list(once)).map(item);
         return { status: 200, body: scrubHome({ jobs, waiting: jobs.filter(j => j.phase === "waiting").length,
-          running: jobs.filter(j => j.phase === "running" || j.phase === "starting").length }, port.home) };
+          queued: jobs.filter(j => j.phase === "queued").length, running: jobs.filter(j => j.phase === "running" || j.phase === "starting").length }, port.home) };
       } catch { return error(500, JOBS_API_TEXT.failed); }
     },
     async content(id: string, kind: "log" | "report", run?: string | null): Promise<ApiResult> {

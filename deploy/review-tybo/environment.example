@@ -1,0 +1,6 @@
+# Außerhalb von Arbeits- und Projektordner, als /etc/review-tybo/environment mit 0600 ablegen.
+# Eigenes Zufallspasswort mit mindestens 24 Zeichen einsetzen. Leer startet der Dienst nicht.
+WEB_PASSWORD=
+WEB_HOST=127.0.0.1
+WEB_PORT=3199
+WEB_PUBLIC_ORIGIN=https://review.example

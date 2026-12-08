@@ -1,5 +1,5 @@
 /** Verbrauchsbericht von Claude Code (M14-21), ohne Freitext oder Zusatzguthaben. */
-import type { UsageWindow, UsageWindowId } from "./usage";
+import type { UsageReading, UsageWindow, UsageWindowId } from "./usage";
 import { recordUsage } from "./usage";
 import { DEFAULT_CLAUDE_AUX } from "../aux-targets";
 import { callClaudeStreaming } from "../claude";
@@ -15,6 +15,7 @@ import { claudeUsesSubscription } from "./claude-auth";
 /** Fünf Sekunden Reserve für Prozessende und Ablage unter dem 30-s-Deckel. */
 export const CLAUDE_USAGE_TIMEOUT_MS = 25_000;
 export const CLAUDE_USAGE_CHAT_GAP_MS = 10 * 60_000;
+export const CLAUDE_USAGE_REPORT_GAP_MS = 60 * 60_000;
 export const CLAUDE_USAGE_WATCH_GAP_MS = 30 * 60_000;
 export const CLAUDE_USAGE_WATCH_TICK_MS = 5 * 60_000;
 export type ClaudeUsageResult =
@@ -53,6 +54,7 @@ export function createClaudeUsageService(deps: Partial<ClaudeUsageDeps> = {}) {
   let running: { promise: Promise<ClaudeUsageResult>; evaluate: boolean } | undefined;
   let lastAttemptAt: number | undefined;
   let lastReportAt = -Infinity;
+  const chatWindows = new Map<UsageWindowId, UsageWindow>();
   let stopped = false;
   let cancelDeferred: (() => void) | undefined;
 
@@ -81,7 +83,7 @@ export function createClaudeUsageService(deps: Partial<ClaudeUsageDeps> = {}) {
       if (running?.evaluate) {
         const usage = await d.readUsage(d.now());
         if (options.signal?.aborted || d.shutdown()) return failed("abgebrochen");
-        const measured = { claude: usage.claude.filter(window => saved.accepted.includes(window.id)), codex: [], opencode: [], api: [] };
+        const measured = { claude: usage.claude.filter(window => saved.accepted.includes(window.id)), codex: [], opencode: [], api: [], agy: [] };
         const auto = engineAuto(d.readSettings());
         // Reine Mutation: auch beim Nachholen nach Schreibfehlern derselbe Stand.
         await d.updateState(state => applyMeasurement(state, measured, now, auto));
@@ -110,7 +112,7 @@ export function createClaudeUsageService(deps: Partial<ClaudeUsageDeps> = {}) {
     return promise;
   }
 
-  async function measureIfDue(gapMs: number, watch: boolean): Promise<void> {
+  async function measureIfDue(watch: boolean): Promise<void> {
     try {
       if (stopped || !d.subscription() || d.missing() || d.shutdown()) return;
       const blocked = () => d.readState().blocks.some(block => block.engine === "claude"
@@ -122,28 +124,48 @@ export function createClaudeUsageService(deps: Partial<ClaudeUsageDeps> = {}) {
       // Versuche dürfen die Drossel im Arbeitsspeicher nicht löschen.
       lastReportAt = Math.max(lastReportAt, ...usage.claude.filter(w => w.source === "report").map(w => Date.parse(w.measuredAt)));
       const last = Math.max(lastAttemptAt ?? -Infinity, lastReportAt);
+      const gapMs = watch ? CLAUDE_USAGE_WATCH_GAP_MS
+        : chatMeasurementGap(usage.claude, chatWindows.values(), engineAuto(d.readSettings()).returnBelow, d.now());
       const age = d.now() - last;
       if (watch ? age < gapMs : age <= gapMs) return;
       await measure();
     } catch { failed("Programmfehler"); }
   }
 
-  function afterChat(): void {
-    if (stopped || cancelDeferred) return;
+  function afterChat(windows: readonly UsageWindow[] = []): void {
+    if (stopped) return;
+    // Direkt aus allen Läufen des Turns: Die Datei kann noch auf ihre Sperre warten.
+    for (const window of windows) {
+      const previous = chatWindows.get(window.id);
+      if (!previous || Date.parse(window.measuredAt) >= Date.parse(previous.measuredAt)) chatWindows.set(window.id, { ...window });
+    }
+    if (cancelDeferred) return;
     cancelDeferred = withoutExecution(() => d.defer(async () => {
       cancelDeferred = undefined;
-      await measureIfDue(CLAUDE_USAGE_CHAT_GAP_MS, false);
+      await measureIfDue(false);
     }));
   }
 
   function startWatch(): () => void {
     stopped = false;
     const stop = withoutExecution(() => d.every(CLAUDE_USAGE_WATCH_TICK_MS,
-      () => measureIfDue(CLAUDE_USAGE_WATCH_GAP_MS, true)));
+      () => measureIfDue(true)));
     return () => { stopped = true; stop(); cancelDeferred?.(); cancelDeferred = undefined; };
   }
 
   return { measure, afterChat, startWatch, lastAttemptAt: () => lastAttemptAt };
+}
+
+/** Je Fenster zählt die jüngste Quelle; ein frischer Strom ersetzt keinen Bericht. */
+function chatMeasurementGap(readings: readonly UsageReading[], windows: Iterable<UsageWindow>, returnBelow: number, now: number): number {
+  const latest = new Map(readings.map(reading => [reading.id, reading]));
+  for (const window of windows) {
+    const previous = latest.get(window.id);
+    if (!previous || Date.parse(window.measuredAt) >= Date.parse(previous.measuredAt)) latest.set(window.id, { ...window, state: "known" });
+  }
+  const high = [...latest.values()].some(window => window.state === "known"
+    && (!window.resetsAt || Date.parse(window.resetsAt) > now) && window.percent > returnBelow);
+  return high ? CLAUDE_USAGE_CHAT_GAP_MS : CLAUDE_USAGE_REPORT_GAP_MS;
 }
 
 /** Nur das Warten eines späteren Anforderers endet; der erste besitzt den Lauf. */
@@ -161,10 +183,11 @@ const claudeUsage = createClaudeUsageService();
 export const measureClaudeUsage = claudeUsage.measure;
 export const startClaudeUsageWatch = claudeUsage.startWatch;
 
-let afterChat: (() => void) | undefined;
+type AfterClaudeChat = (windows?: readonly UsageWindow[]) => void;
+let afterChat: AfterClaudeChat | undefined;
 /** Erst die Verdrahtung des Bots aktiviert Messungen; reine Imports starten nichts. */
-export function setClaudeUsageAfterChat(run: (() => void) | null): void { afterChat = run ?? undefined; }
-export function scheduleClaudeUsageAfterChat(): void { afterChat?.(); }
+export function setClaudeUsageAfterChat(run: AfterClaudeChat | null): void { afterChat = run ?? undefined; }
+export function scheduleClaudeUsageAfterChat(windows: readonly UsageWindow[] = []): void { afterChat?.(windows); }
 export const requestClaudeUsageAfterChat = claudeUsage.afterChat;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -1,17 +1,18 @@
 /**
  * Motor-Schnittstelle (Entscheidung 0018, Issue #121): ein Chat-Turn läuft
- * über einen Motor: Claude Code, Codex (Issue #123), OpenCode (Issue #127)
- * oder die Anthropic API (Issue #347), alle hinter derselben Schnittstelle.
+ * über einen Motor: Claude Code, Codex (Issue #123), OpenCode (Issue #127),
+ * die Anthropic API (Issue #347) oder agy (Issue #845), alle hinter derselben
+ * Schnittstelle.
  */
 
 import type { RunStep } from "../claude";
 import type { TurnTools } from "../turn-tools";
 import type { StallPhase } from "../stream-phase";
-import type { UsageWindow } from "./usage";
+import type { AgyUsageBinding, UsageWindow } from "./usage";
 
-export type EngineId = "claude" | "codex" | "opencode" | "api";
+export type EngineId = "claude" | "codex" | "opencode" | "api" | "agy";
 
-export const ENGINE_IDS: readonly EngineId[] = ["claude", "codex", "opencode", "api"];
+export const ENGINE_IDS: readonly EngineId[] = ["claude", "codex", "opencode", "api", "agy"];
 
 export interface EngineRequest {
   prompt: string;
@@ -19,12 +20,16 @@ export interface EngineRequest {
   system?: string;
   /** true: Fortschritt während des Laufs (Rückrufe, Leerlauf-Grenze); false: Ergebnis am Ende */
   streaming: boolean;
-  /** Modell des Motors; fehlt: Standard des Motors */
+  /** Modell des Motors; agy verlangt einen Basisnamen, sonst gilt ohne Wert der Motorstandard. */
   model?: string;
-  /** Effort-Stufe; fehlt: Standard des Motors */
+  /** Effort-Stufe; agy setzt ohne Wert ausdrücklich medium, sonst gilt der Motorstandard. */
   effort?: string;
   /** Session des Motors fortsetzen */
   resumeSessionId?: string;
+  /** agy: erwartete lokale Bindung der fortzusetzenden Session, am Motorstart erneut geprüft. */
+  resumeSessionBinding?: string;
+  /** agy: bei der Stufenwahl erfasste Laufbindung, keine wählbare Anmeldeart. */
+  agyBinding?: AgyUsageBinding;
   /**
    * Der Prompt ist die Antwort auf eine Rückfrage des Registers (Knopf,
    * task-resume.ts). Motor api: eine schon beantwortete Rückfrage wird dann
@@ -68,6 +73,7 @@ export interface EngineRequest {
 
 /** Token-Verbrauch eines Laufs, soweit der Motor ihn meldet */
 export interface EngineUsage {
+  /** Gesamteingabe einschließlich Cache; frisch = inputTokens - cachedInputTokens. */
   inputTokens?: number;
   outputTokens?: number;
   cachedInputTokens?: number;
@@ -102,10 +108,30 @@ export type EngineErrorKind =
   | "not_installed"
   | "other";
 
+/** Fester Zugangs-/Limitgrund, niemals eine rohe Anbieterfehlermeldung. */
+export type EngineErrorDetail = "account_blocked" | "login_expired" | "not_signed_in" | "key_invalid"
+  | "permission_denied" | "service_error" | "quota_exhausted" | "access_unreadable"
+  | "budget_exhausted" | "budget_unavailable";
+
+/** Beim Start festgelegte Zuordnung; eine spätere Einstellung ändert keine Buchung dieses Laufs. */
+export type EngineAccounting =
+  | { readonly auth: "apiKey"; readonly billing: "usage" }
+  | { readonly auth: "account"; readonly billing: "subscription" };
+
 export interface EngineResult {
   engine: EngineId;
+  /** agy: tatsächlich gestarteter Modellprozess; false zählt weder als Verbrauch noch als Messanlass. */
+  modelStarted?: boolean;
+  /** Optional, sobald der Motor die Zuordnung vor dem Start aufgelöst hat; nie aus der aktuellen Umgebung ableiten. */
+  accounting?: EngineAccounting;
+  /** agy: Hash der beim Start gebundenen Anmeldung, unabhängig von Session und cwd. */
+  accessBinding?: string;
   text: string;
   sessionId?: string;
+  /** agy: Bindung aus dem Startkontext dieses Laufs, niemals nachträglich auflösen. */
+  sessionBinding?: string;
+  /** Fortsetzung abgelehnt oder Kennung verloren; keine erfolgreiche Sessionfortschreibung. */
+  sessionLost?: boolean;
   /**
    * Nur Motor api: dieser Lauf hat die offene Rückfrage beantwortet, die
    * unter dieser sessionId gestellt wurde. Der Chat-Kern schließt damit die
@@ -115,24 +141,30 @@ export interface EngineResult {
   isError: boolean;
   /** Nur bei isError und nur, wenn der Motor sie meldet (auch Claude: Start- und Limit-Fehler) */
   errorKind?: EngineErrorKind;
+  errorDetail?: EngineErrorDetail;
   costUsd?: number;
   usage?: EngineUsage;
+  /** Einzelne Modellanfragen; usage.inputTokens ist dagegen die Summe des Turns. Bisher nur Claude. */
+  firstRequestContextTokens?: number;
+  lastRequestContextTokens?: number;
   rateLimit?: EngineRateLimit;
-  /** Per /stop oder Shutdown beendet: kein Retry, kein Fallback */
+  /** /stop, Shutdown oder agy-Kostenabbruch (M15-08): kein Retry, Fallback oder Speichern der Session. */
   aborted?: boolean;
+  /** Kostengrenze nach dem Start; immer zusammen mit aborted, mit sichtbarem Zwischenstand. */
+  budgetStopped?: boolean;
   /** Zeitlimit gegriffen: kein Retry, kein Fallback, Session bleibt fortsetzbar */
   timedOut?: boolean;
-  /** Nur streaming bei timedOut: Leerlauf oder Obergrenze */
+  /** Streaming bei timedOut; agy auch ohne Streaming: Leerlauf oder Obergrenze (einschließlich Print-Timeout). */
   timeoutKind?: "idle" | "total";
   /** Werkzeuge des Laufs; undefined heißt unbekannt, nicht leer */
   tools?: TurnTools;
-  /** Nur streaming bei timedOut: die letzten Werkzeugschritte, Eingabe ungekürzt */
+  /** Streaming bei timedOut: letzte Werkzeugschritte, Eingabe ungekürzt. agy auch ohne Streaming und bei Abbruch, aus den erfassten Werkzeugen. */
   steps?: RunStep[];
-  /** Nur streaming bei timedOut: letzter Textblock, ungekürzt */
+  /** Streaming bei timedOut; agy auch ohne Streaming und bei Abbruch: bisheriger Text, ungekürzt. */
   lastText?: string;
-  /** Nur streaming bei timedOut: Laufzeit bis zum Abbruch */
+  /** Streaming bei timedOut; agy auch ohne Streaming und bei Abbruch: Laufzeit bis zum Stop. */
   stoppedAfterMs?: number;
-  /** Nur streaming bei timedOut: Zeit seit dem letzten Lebenszeichen */
+  /** Streaming bei timedOut; agy auch ohne Streaming und bei Abbruch: Zeit seit dem letzten Lebenszeichen beim Stop. */
   idleForMs?: number;
   /** Nur Claude streaming bei timedOut: wo der Lauf hing (API, Modell, Werkzeug) */
   stallPhase?: StallPhase;

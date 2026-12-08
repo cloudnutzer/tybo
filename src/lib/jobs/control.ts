@@ -7,7 +7,8 @@ import { readFile } from "node:fs/promises";
 import { maskSecrets } from "./mask";
 import { jobDuration, logSafe, safeValues, settleAndDeliver, takeOverNotice, type NoticeDeps } from "./notice";
 import { ownProcessRef, processGone, type TerminateResult } from "./process";
-import { STARTING_GRACE_MS } from "./runner";
+import { queueOrder, queuePosition } from "./queue-order";
+import { STARTING_GRACE_MS } from "./queue-settings";
 import { claimOutcome, jobFile, jobModelLabel, readAllStatuses, readStatus, type JobOutcome, type JobStatus } from "./store";
 
 export type ControlDeps = NoticeDeps;
@@ -28,6 +29,7 @@ const OUTCOME_LABEL: Record<JobOutcome, string> = {
 };
 
 export function statusLabel(status: JobStatus): string {
+  if (status.phase === "queued") return "wartet auf Platz";
   if (status.phase === "starting") return "startet";
   if (status.phase === "running") return "läuft";
   if (status.phase === "waiting") return "wartet auf dich";
@@ -35,11 +37,11 @@ export function statusLabel(status: JobStatus): string {
   return status.notice?.state === "failed" ? `${label}, Meldung nicht zugestellt` : label;
 }
 
-/** Laufende Jobs (alle) und die letzten 20 beendeten, jeweils neueste zuerst */
+/** Rückfragen zuerst, dann die Warteschlange in Vergabereihenfolge, übrige neueste zuerst. */
 export function selectJobs(statuses: JobStatus[]): { active: JobStatus[]; ended: JobStatus[] } {
   const newest = (a: JobStatus, b: JobStatus) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id);
   const active = statuses.filter(s => s.phase !== "ended")
-    .sort((a, b) => Number(b.phase === "waiting") - Number(a.phase === "waiting") || newest(a, b));
+    .sort((a, b) => Number(b.phase === "waiting") - Number(a.phase === "waiting") || Number(b.phase === "queued") - Number(a.phase === "queued") || (a.phase === "queued" && b.phase === "queued" ? queueOrder(a, b) : newest(a, b)));
   const ended = statuses
     .filter(s => s.phase === "ended")
     .sort((a, b) => (b.endedAt ?? "").localeCompare(a.endedAt ?? "") || newest(a, b))
@@ -58,11 +60,13 @@ export async function formatJobList(deps: Pick<ControlDeps, "root" | "now" | "se
   const now = deps.now();
   const jobs = [...active, ...ended];
   const render = (values: readonly string[]) => {
-    const line = (s: JobStatus, i: number) => `- ${s.id} · ${values[i * 3]}${(s.run ?? 1) > 1 ? ` · Lauf ${s.run}` : ""} · ${statusLabel(s)} · ${jobDuration(s, now)} · ${values[i * 3 + 1]}` +
+    const line = (s: JobStatus, i: number) => `- ${s.id} · ${values[i * 3]}${(s.run ?? 1) > 1 ? ` · Lauf ${s.run}` : ""} · ${statusLabel(s)}${s.phase === "queued" ? `, Position ${queuePosition(s, active)}` : ""}${s.immediate ? " · Dringend (--sofort)" : ""}${s.slot === "simulator" ? " · Simulator-Platz" : ""} · ${jobDuration(s, now)} · ${values[i * 3 + 1]}` +
       (s.phase === "waiting" ? `\n  Frage ${s.waiting?.number}: ${values[i * 3 + 2]}` : "");
     const lines = jobs.map(line);
     const parts: string[] = [];
-    parts.push(active.length ? `Laufend (${active.length}):\n${lines.slice(0, active.length).join("\n")}` : "Laufend: keine");
+    const queued = active.filter(s => s.phase === "queued").length;
+    const waiting = active.filter(s => s.phase === "waiting").length;
+    parts.push(active.length ? `Aktiv (${active.length}):\n${active.length - queued - waiting} laufen, ${queued} warten auf Platz, ${waiting} warten auf dich\n${lines.slice(0, active.length).join("\n")}` : "Aktiv: keine");
     if (ended.length) parts.push(`Zuletzt beendet:\n${lines.slice(active.length).join("\n")}`);
     return parts.join("\n\n");
   };
@@ -113,7 +117,7 @@ export async function stopJob(id: string, deps: ControlDeps, options: { expected
   const tree: TerminateResult = (await settleAndDeliver(id, claim.token!, deps, options.backgroundDelivery ? "background" : "wait")).tree ?? "gone";
   const message =
     tree === "gone"
-      ? `Job ${id} gestoppt.`
+      ? `Job ${id} gestoppt.${before.phase === "queued" ? " Der Motor war noch nicht gestartet. Bitte bei Bedarf einen neuen Job starten." : ""}`
       : tree === "foreign"
         ? `Job ${id} als gestoppt vermerkt; der Job-Prozess lief schon nicht mehr.`
         : tree === "unverified"
@@ -148,13 +152,14 @@ export interface RecoverSummary {
 export const LOST_WATCHER_DETAIL =
   "Der Wächter lief nicht mehr (Absturz, Neustart des Rechners oder Neustart des Bots), der Job wurde abgebrochen.";
 
-export async function recoverJobs(deps: ControlDeps): Promise<RecoverSummary> {
+/** Die Platzvergabe lässt offene Rückfragen beim Bot; sie belegen keinen Platz. */
+export async function recoverJobs(deps: ControlDeps, mode: "all" | "slots" = "all"): Promise<RecoverSummary> {
   const summary: RecoverSummary = { aborted: [], resent: [], deferred: [] };
   const me = ownProcessRef(deps.proc);
   for (const status of await readAllStatuses(deps.root)) {
     try {
       if (status.phase === "waiting") {
-        await deps.recoverWaiting?.(status);
+        if (mode === "all") await deps.recoverWaiting?.(status);
         continue;
       }
       if (status.phase !== "ended") {
@@ -167,13 +172,17 @@ export async function recoverJobs(deps: ControlDeps): Promise<RecoverSummary> {
         const detail =
           status.phase === "starting"
             ? "Der Job kam nicht in Gang, sein Wächter lief nicht mehr."
-            : LOST_WATCHER_DETAIL;
-        const claim = await claimOutcome(deps.root, status.id, "aborted", me, { detail, terminate: true, expectedRun: status.run ?? 1, expectedPhase: status.phase }, deps.now);
+            : status.phase === "queued"
+              ? `${LOST_WATCHER_DETAIL} Der Motor war noch nicht gestartet. Bitte einen neuen Job starten.`
+              : LOST_WATCHER_DETAIL;
+        const claim = await claimOutcome(deps.root, status.id, "aborted", me, { detail, terminate: true, expectedRun: status.run ?? 1, expectedPhase: status.phase, expectedWatcher: status.watcher ?? null }, deps.now);
         if (!claim.claimed) continue;
         await settleAndDeliver(status.id, claim.token!, deps);
         summary.aborted.push(status.id);
         continue;
       }
+      // Erledigte Abschlüsse brauchen weder eine Statussperre noch einen zweiten Lesezugriff.
+      if (status.termination?.state !== "pending" && status.notice?.state !== "pending" && status.notice?.state !== "sending") continue;
       const token = await takeOverNotice(status.id, me, deps);
       if (token && (await settleAndDeliver(status.id, token, deps)).delivered === "sent") summary.resent.push(status.id);
     } catch (e) {

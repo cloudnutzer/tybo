@@ -35,6 +35,9 @@ const ENV_KEYS = [
   "FALLBACK_K3_MODEL",
   "FALLBACK_K3_PROVIDER",
   "TYBO_ENGINE",
+  "AGY_AUTH",
+  "AGY_ACCOUNT_EMAIL",
+  "GEMINI_API_KEY",
 ] as const;
 const savedEnv: Record<string, string | undefined> = {};
 for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
@@ -75,6 +78,24 @@ async function server(settings: SettingsPort | null = botSettings) {
 }
 
 describe("GET /api/settings", () => {
+  test("agy zeigt Anmeldeart und gesperrte Auswahl, nie Solladresse oder Schlüssel", async () => {
+    Object.assign(process.env, { AGY_AUTH: "account", AGY_ACCOUNT_EMAIL: "pilot@example.test", GEMINI_API_KEY: "synthetischer-agy-geheimmarker" });
+    const settings = { engine: { default: "agy", agy: { model: "gemini-4-neon", effort: "medium", sandbox: "full", budget: { runUsd: 0.2 } } } };
+    await writeFile(file, JSON.stringify(settings));
+    const ctx = await server();
+    const res = await ctx.api("/api/settings");
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.settings).toEqual(settings);
+    expect(body.fileInvalid).toBe(false);
+    expect(body.engineOptions.engines.map((engine: { id: string }) => engine.id)).toContain("agy");
+    expect(body.engineOptions.agy.released).toBe(true);
+    const text = JSON.stringify(body);
+    for (const value of ["AGY_AUTH", "AGY_ACCOUNT_EMAIL", "GEMINI_API_KEY", "pilot@example.test", "synthetischer-agy-geheimmarker", '"accountEmail"', '"apiKey"']) {
+      expect(text).not.toContain(value);
+    }
+  });
+
   test("Modell-PATCH erhält skills: false; skills selbst bleibt nur in der Datei änderbar", async () => {
     await writeFile(file, JSON.stringify({ engine: { codex: { skills: false } } }));
     const ctx = await server();
@@ -793,11 +814,13 @@ describe("Motor in /api/settings (Issue #126)", () => {
     expect(body.effective.engine).toEqual({ default: { value: "claude", source: "code" } });
     expect(body.inheritedModels.engine).toEqual({ default: { value: "claude", source: "code" } });
     expect(body.engineOptions).toEqual({
+      agy: { auth: "apiKey", released: true },
       engines: [
         { id: "claude", label: "Claude Code" },
         { id: "codex", label: "Codex" },
         { id: "opencode", label: "OpenCode" },
         { id: "api", label: "Anthropic API" },
+        { id: "agy", label: "Google Antigravity" },
       ],
       codexEffortLevels: ["low", "medium", "high", "xhigh", "max"],
       codexSandboxLevels: ["read-only", "workspace-write", "full"],
@@ -923,7 +946,7 @@ describe("Motor in /api/settings (Issue #126)", () => {
     await writeFile(file, before);
     const ctx = await server();
     const cases: [unknown, string][] = [
-      [{ engine: { default: "gemini" } }, "Ungültige Einstellungen: engine.default (erlaubt: claude, codex, opencode, api)"],
+      [{ engine: { default: "gemini" } }, "Ungültige Einstellungen: engine.default (erlaubt: claude, codex, opencode, api, agy)"],
       [{ engine: { opencode: { variant: "a".repeat(21) } } }, "Ungültige Einstellungen: engine.opencode.variant (1 bis 20 Zeichen aus a-z, 0-9 und -)"],
       [{ engine: { opencode: { variant: "High" } } }, "Ungültige Einstellungen: engine.opencode.variant (1 bis 20 Zeichen aus a-z, 0-9 und -)"],
       [{ engine: { opencode: { model: "openai/gpt 5" } } }, "Ungültige Einstellungen: engine.opencode.model (ungültiger Modellname)"],

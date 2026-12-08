@@ -13,6 +13,7 @@ import { TYBO_BRAND } from "./brand-fixture";
 
 const publicDir = resolve(import.meta.dir, "..", "src", "web", "public");
 const source = await readFile(resolve(publicDir, "app.js"), "utf8");
+const shellSource = await readFile(resolve(publicDir, "shell.js"), "utf8");
 const html = await readFile(resolve(publicDir, "index.html"), "utf8");
 const css = await readFile(resolve(publicDir, "style.css"), "utf8");
 
@@ -83,6 +84,7 @@ class FakeTrack { stopped = false; stop() { this.stopped = true; } }
 class FakeStream { tracks = [new FakeTrack()]; getTracks() { return this.tracks; } }
 
 interface Options {
+  shell?: boolean;
   /** Version im Meta-Tag der geladenen Seite; null: kein Meta-Tag */
   loaded?: string | null;
   /** Version, die der Server nennt */
@@ -190,7 +192,9 @@ function setup(options: Options = {}) {
   }
   const store: Record<string, string> = { "tybo-last-conversation": options.stored ?? "topic-8" };
   let reloads = 0;
+  let syncCalls = 0;
   const window: Record<string, any> = {
+    document: { documentElement: { getAttribute: () => options.shell ? "ios" : null } },
     TYBO_BRAND,
     isSecureContext: options.secure ?? true,
     navigator: {
@@ -294,8 +298,8 @@ function setup(options: Options = {}) {
   }
   new Function(
     "document", "window", "fetch", "EventSource", "setTimeout", "clearTimeout",
-    "createSettingsView", "settingsTabFromHash", "settingsHash", source
-  )(document, window, fetch, FakeEventSource, setTimeout, clearTimeout, createSettingsView, settingsTabFromHash, settingsHash);
+    "createSettingsView", "settingsTabFromHash", "settingsHash", "syncPushSubscription", shellSource + "\n" + source
+  )(document, window, fetch, FakeEventSource, setTimeout, clearTimeout, createSettingsView, settingsTabFromHash, settingsHash, () => { syncCalls++; });
 
   const input = elements["input"];
   const chatNote = elements["update-note"];
@@ -348,6 +352,7 @@ function setup(options: Options = {}) {
     conversationSource, activitySource, reconnectConversation, reconnectActivity, setVisibility, type, addPdf,
     advance, timers, microphone, recorders,
     reloads: () => reloads,
+    syncCalls: () => syncCalls,
     tapRecord: () => elements["record"].dispatch("click"),
     submit: () => elements["composer"].dispatch("submit", { preventDefault() {} }),
   };
@@ -791,6 +796,23 @@ describe("Service Worker und Neue Version (Issue #224)", () => {
     const insecure = new FakeContainer();
     await started({ serviceWorker: insecure, secure: false });
     expect(insecure.registered).toEqual([]);
+  });
+
+  test("native Hülle: keine Worker-Nutzung oder Push-Synchronisierung, Versionshinweis lädt direkt neu", async () => {
+    const container = new FakeContainer();
+    const waiting = new FakeWorker();
+    container.registration.waiting = waiting;
+    const app = await withUpdate({ serviceWorker: container, shell: true });
+    expect(container.registered).toEqual([]);
+    expect(container.listeners).toEqual({});
+    expect(container.registration.updates).toBe(0);
+    expect(app.syncCalls()).toBe(0);
+    app.press("Neu laden");
+    expect(app.reloads()).toBe(1);
+    expect(waiting.messages).toEqual([]);
+    expect(container.listeners).toEqual({});
+    const web = await started({ serviceWorker: new FakeContainer() });
+    expect(web.syncCalls()).toBe(1);
   });
 
   test("abgelehnte Registrierung bleibt still, Neu laden geht wie bisher", async () => {

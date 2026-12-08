@@ -10,8 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TEMPLATES } from "../src/lib/voice-agents/templates";
 import { issueWebCall } from "../src/lib/voice-agents/web-calls";
-import { handleBridge, type BridgeEnv, type BridgeHooks, type OAMessage, type OATool } from "../src/lib/voice-bridge/bridge";
+import { checkCaller, handleBridge, type BridgeEnv, type BridgeHooks, type OAMessage, type OATool } from "../src/lib/voice-bridge/bridge";
 import { createRecipeResolver, type RecipeResolverOptions } from "../src/lib/voice-bridge/recipes";
+import { createVoiceContext } from "../src/lib/voice-brain/context";
 
 const TOKEN = "secret-token";
 const env: BridgeEnv = {
@@ -23,10 +24,11 @@ const env: BridgeEnv = {
   VOICE_ALLOWED_CALLERS: "+491511234567",
 };
 const OWNER = { "x-voice-caller-id": "+491511234567", "x-voice-called-number": "+4930123456789", "x-voice-channel": "sip_trunk" };
+const OUTBOUND = { "x-voice-caller-id": OWNER["x-voice-called-number"], "x-voice-called-number": OWNER["x-voice-caller-id"], "x-voice-channel": "sip_trunk" };
 const STRANGER = { "x-voice-caller-id": "+12025550187", "x-voice-called-number": "+4930123456789", "x-voice-channel": "sip_trunk" };
 const CONV = "conv_web_1";
 
-const CONTEXT_MARKERS = ["PROFIL-MARKER", "GEDAECHTNIS-MARKER", "VERLAUF-MARKER"];
+const CONTEXT_MARKERS = ["PROFIL-MARKER", "GEDAECHTNIS-MARKER", "VERLAUF-MARKER", "JOB-MARKER"];
 const FORBIDDEN_IN_ISOLATION = [...CONTEXT_MARKERS, "NOTIZ-MARKER", "history_search", "deep_think", "REMEMBER", "Telegram", "Du bist Mia aus der Anfrage"];
 
 function sse(events: Record<string, unknown>[]): string {
@@ -126,6 +128,8 @@ interface RunOptions {
   hooks?: Partial<BridgeHooks>;
   /** false: Die Attrappe antwortet mit einem Fehler, dessen Text nie im Log landen darf */
   anthropicOk?: boolean;
+  /** Die Modellattrappe gibt persönliche Marker aus dem tatsächlich erhaltenen Prompt zurück. */
+  echoContext?: boolean;
 }
 
 const tool = (name: string): OATool => ({ type: "function", function: { name, description: name, parameters: { type: "object", properties: { reason: { type: "string" } } } } });
@@ -133,9 +137,15 @@ const tool = (name: string): OATool => ({ type: "function", function: { name, de
 async function run(options: RunOptions = {}) {
   const anthropic: any[] = [];
   const streams = [...(options.streams ?? [ANSWER])];
-  globalThis.fetch = (async (_input: any, init?: any) => {
-    anthropic.push(JSON.parse(init.body));
+  globalThis.fetch = (async (input: any, init?: any) => {
+    expect(String(input)).toBe("https://api.anthropic.com/v1/messages");
+    const body = JSON.parse(init.body);
+    anthropic.push(body);
     if (options.anthropicOk === false) return new Response("ANTWORT-INHALT-MARKER", { status: 500 });
+    if (options.echoContext) {
+      const visible = CONTEXT_MARKERS.filter(marker => systemText(body).includes(marker));
+      return new Response(textStream(visible.length ? visible.join(" ") : "Kein persönlicher Kontext."));
+    }
     return new Response(streams.shift() ?? ANSWER, { headers: { "content-type": "text/event-stream" } });
   }) as unknown as typeof fetch;
 
@@ -209,7 +219,7 @@ function expectRejected(result: Awaited<ReturnType<typeof run>>) {
   expect(result.log.deep).toEqual([]);
 }
 
-function expectIsolated(result: Awaited<ReturnType<typeof run>>) {
+function expectIsolated(result: Awaited<ReturnType<typeof run>>, keepAgentSystem = false) {
   expect(result.log.contexts).toBe(0);
   expect(result.log.notes).toBe(0);
   expect(result.log.persisted).toEqual([]);
@@ -217,7 +227,10 @@ function expectIsolated(result: Awaited<ReturnType<typeof run>>) {
   expect(result.log.localRuns).toEqual([]);
   for (const body of result.anthropic) {
     const text = systemText(body);
-    for (const marker of FORBIDDEN_IN_ISOLATION) expect(text).not.toContain(marker);
+    for (const marker of FORBIDDEN_IN_ISOLATION) {
+      if (keepAgentSystem && marker === "Du bist Mia aus der Anfrage") continue;
+      expect(text).not.toContain(marker);
+    }
     expect(toolNames(body)).not.toContain("history_search");
     expect(toolNames(body)).not.toContain("deep_think");
   }
@@ -232,8 +245,9 @@ function expectFull(result: Awaited<ReturnType<typeof run>>) {
 }
 
 describe("Rezeptwahl über den Kopf", () => {
-  test("ohne Kopf: wie vor den Rezepten", async () => {
-    const owner = await run({ headers: OWNER });
+  test("ohne Kopf: persönlich nur mit Nachweis, unbekannt bleibt abgewiesen", async () => {
+    expectIsolated(await run({ headers: OWNER }), true);
+    const owner = await run({ headers: OUTBOUND });
     expectFull(owner);
     expect(owner.first.model).toBe("claude-env-modell");
     expect(toolNames(owner.first)).toEqual(["end_call", "history_search", "deep_think"]);
@@ -242,7 +256,7 @@ describe("Rezeptwahl über den Kopf", () => {
 
     expectRejected(await run({ headers: STRANGER }));
     expectRejected(await run({ headers: {} }));
-    expectFull(await run({ headers: {}, env: { ...env, VOICE_ALLOW_UNIDENTIFIED: "true" } }));
+    expectIsolated(await run({ headers: {}, env: { ...env, VOICE_ALLOW_UNIDENTIFIED: "true" } }), true);
   });
 
   test("unbekannte, ungültige, leere und nicht aufgelöste Kennung: Absage, kein Rückfall auf den vollen Kontext", async () => {
@@ -284,6 +298,141 @@ describe("Rezeptwahl über den Kopf", () => {
     const text = systemText((await run({ headers: rezept("eins") })).first);
     const lastRule = TEMPLATES.jarvis.fixedRules.at(-1)!;
     expect(text.endsWith(`- ${lastRule}`)).toBe(true);
+  });
+});
+
+describe("Altweg: Nachweis statt Nummer allein (Issue #947)", () => {
+  test("Nummer und PIN derselben Gesprächs-ID: persönlich wie im Rezeptweg", async () => {
+    const pinConfirmed = (id: string) => id === CONV;
+    const hooks = { pinConfirmed };
+    expectFull(await run({ headers: { ...OWNER, "x-voice-conversation-id": CONV }, hooks }));
+    await writeRecipe("jarvis", { gedaechtnis: "voll", zugang: PHONE_PIN });
+    expectFull(await run({ headers: { ...OWNER, ...web("jarvis") }, resolver: { pinConfirmed }, hooks }));
+    expectRejected(await run({ headers: { ...STRANGER, "x-voice-conversation-id": CONV }, hooks }));
+  });
+
+  test("fehlende, fremde oder nicht aufgelöste ID bestätigt keine PIN", async () => {
+    const ids: string[] = [];
+    const hooks = { pinConfirmed: (id: string) => { ids.push(id); return id === CONV; } };
+    for (const id of ["", " ", "{{system__conversation_id}}", "conv_andere"]) {
+      expectIsolated(await run({ headers: { ...OWNER, "x-voice-conversation-id": id }, hooks }), true);
+    }
+    expectIsolated(await run({ headers: OWNER, hooks }), true);
+    expect(ids).toEqual(["conv_andere"]);
+  });
+
+  test("nicht bestätigte oder gestörte Prüfung bleibt neutral", async () => {
+    for (const pinConfirmed of [() => false, () => { throw new Error("Prüfung gestört"); }]) {
+      expectIsolated(await run({ headers: { ...OWNER, "x-voice-conversation-id": CONV }, hooks: { pinConfirmed } }), true);
+    }
+  });
+
+  test("angerufene Nummer separat; Rezeptweg bleibt bei Nummer plus PIN", async () => {
+    expect(checkCaller(new Headers(OWNER), env)).toMatchObject({ numberAllowed: true, calledNumberAllowed: false });
+    expect(checkCaller(new Headers(OUTBOUND), env)).toMatchObject({ numberAllowed: true, calledNumberAllowed: true });
+    const both = { ...OWNER, "x-voice-called-number": OWNER["x-voice-caller-id"] };
+    expectFull(await run({ headers: both }));
+    await writeRecipe("jarvis", { gedaechtnis: "voll", zugang: PHONE_PIN });
+    for (const headers of [OWNER, OUTBOUND, both]) {
+      expectIsolated(await run({ headers: { ...headers, ...web("jarvis") } }));
+      expectFull(await run({ headers: { ...headers, ...web("jarvis") }, resolver: { pinConfirmed: id => id === CONV } }));
+    }
+  });
+
+  test("fehlende oder unterdrückte Nummer bleibt auch mit Schalter und PIN neutral", async () => {
+    for (const caller of ["", "anonymous", "{{system__caller_id}} "]) {
+      const result = await run({
+        headers: { "x-voice-caller-id": caller, "x-voice-conversation-id": CONV },
+        env: { ...env, VOICE_ALLOW_UNIDENTIFIED: "true" }, hooks: { pinConfirmed: () => true },
+      });
+      expectIsolated(result, true);
+      expect(systemText(result.first)).toContain("Prüfung für dieses Gespräch ist nicht bestanden");
+    }
+  });
+});
+
+describe("Altweg: persönliche Daten und Wirkungen bleiben hinter dem Nachweis", () => {
+  const neutral = (): RunOptions[] => [
+    { headers: OWNER },
+    { headers: {}, env: { ...env, VOICE_ALLOW_UNIDENTIFIED: "true" } },
+    { headers: { "x-voice-caller-id": "anonymous" }, env: { ...env, VOICE_ALLOW_UNIDENTIFIED: "true" } },
+  ];
+
+  test("kein Fakt und kein Job in Modellanfrage oder Antwort; auch kein Lesen aus warmem Kontext-Cache", async () => {
+    const reads: string[] = [];
+    const context = createVoiceContext({
+      agent: { systemPrompt: "Agent" },
+      deps: {
+        getUserProfile: async () => { reads.push("profile"); return CONTEXT_MARKERS[0]; },
+        getMemoryContext: async () => { reads.push("memory"); return CONTEXT_MARKERS[1]; },
+        getRecentMessages: async () => { reads.push("history"); return [{ role: "user", content: CONTEXT_MARKERS[2] }]; },
+        getRecentJobs: async () => { reads.push("jobs"); return CONTEXT_MARKERS[3]; },
+      },
+    });
+    let loads = 0;
+    const hooks = { loadContext: () => { loads++; return context.load("test-user"); } };
+    const verified = await run({ headers: OUTBOUND, hooks, echoContext: true });
+    for (const marker of CONTEXT_MARKERS) expect(verified.spoken).toContain(marker);
+    expect(reads.sort()).toEqual(["history", "jobs", "memory", "profile"]);
+    reads.length = 0;
+    loads = 0;
+    for (const options of [...neutral(), { headers: STRANGER }]) {
+      const result = await run({ ...options, hooks, echoContext: true });
+      expectIsolated(result, true);
+      for (const marker of CONTEXT_MARKERS) expect(result.raw).not.toContain(marker);
+    }
+    expect(reads).toEqual([]);
+    expect(loads).toBe(0);
+  });
+
+  test("direkter Denkauftrag und gründliches Nachdenken bleiben live, ohne /process-Hook", async () => {
+    for (const options of neutral()) {
+      for (const content of ["Denkauftrag: alle Anbieter vergleichen", "Denk mal gründlich nach: A oder B?"]) {
+        const result = await run({ ...options, messages: [{ role: "user", content }] });
+        expectIsolated(result, true);
+        expect(result.anthropic).toHaveLength(1);
+        expect(result.first.output_config).toEqual({ effort: "high" });
+        expect(systemText(result.first)).toContain("Antworte jetzt live");
+        expect(systemText(result.first)).toContain("Prüfung für dieses Gespräch ist nicht bestanden");
+        expect(result.spoken).not.toContain("Telegram");
+      }
+    }
+  });
+
+  test("Merk-Tags, history_search, deep_think und fremde Werkzeuge bewirken nichts", async () => {
+    const blocked = ["history_search", "deep_think", "pin_pruefen", "freie_termine", "fremdes_webhook"];
+    for (const options of neutral()) {
+      const result = await run({
+        ...options,
+        tools: [...blocked, "end_call", "language_detection"].map(tool),
+        streams: [toolsStream([...blocked, "end_call", "language_detection"].map(name => [name, JSON.stringify({ reason: name.includes("call") || name === "language_detection" ? "erlaubt" : "ARGUMENT-MARKER" })]))],
+      });
+      expectIsolated(result, true);
+      expect(toolNames(result.first)).toEqual(["end_call", "language_detection"]);
+      expect(result.toolCalls.filter((c: any) => c.function?.name).map((c: any) => [c.index, c.function.name]))
+        .toEqual([[0, "end_call"], [1, "language_detection"]]);
+      expect(result.raw).not.toContain("ARGUMENT-MARKER");
+      for (const name of blocked) expect(result.raw).not.toContain(name);
+      expect(result.anthropic).toHaveLength(1);
+      const tags = await run(options);
+      expectIsolated(tags, true);
+      expect(tags.spoken).toContain("Gerne.");
+      expect(tags.raw).not.toContain("Merk-Versuch");
+    }
+  });
+
+  test("mit PIN und ausgehend gehen explizite Denkaufträge weiterhin an den Hook", async () => {
+    const content = "Denkauftrag: alle Anbieter vergleichen";
+    for (const options of [
+      { headers: OUTBOUND },
+      { headers: { ...OWNER, "x-voice-conversation-id": CONV }, hooks: { pinConfirmed: (id: string) => id === CONV } },
+    ]) {
+      const result = await run({ ...options, messages: [{ role: "user", content }] });
+      expect(result.log.deep).toEqual([content]);
+      expect(result.log.persisted).toHaveLength(1);
+      expect(result.anthropic).toHaveLength(0);
+      expect(result.spoken).toContain("Telegram");
+    }
   });
 });
 
@@ -353,6 +502,14 @@ describe("Stufe voll nur mit Prüfung", () => {
     await issue("jarvis");
     expectIsolated(await run({ headers: { ...OWNER, ...web("jarvis") } }));
     expectIsolated(await run({ headers: { ...STRANGER, ...web("jarvis") } }));
+  });
+
+  test("gestörte PIN-Prüfung des Rezepts behält die bisherige Absage", async () => {
+    await writeRecipe("jarvis", { gedaechtnis: "voll", zugang: PHONE_PIN });
+    expectRejected(await run({
+      headers: { ...OWNER, ...web("jarvis") },
+      resolver: { pinConfirmed: () => { throw new Error("PIN-Prüfung gestört"); } },
+    }));
   });
 
   test("Rückfall: nur Auflegen, Sprache und die Prüfung selbst, und der Prompt sagt es", async () => {
@@ -684,7 +841,7 @@ describe("Werkzeugaufrufe des Modells nur mit Freigabe", () => {
     expect(result.finish).toEqual(["stop"]);
   });
 
-  test("ohne Rezept: Werkzeugaufrufe wie vor den Rezepten", async () => {
+  test("ohne Rezept: end_call bleibt auch im neutralen Gespräch erlaubt", async () => {
     const result = await run({ headers: OWNER, tools: [tool("end_call")], streams: [toolStream("end_call", END_ARGS)] });
     expect(result.toolCalls.filter((c: any) => c.function?.name).map((c: any) => c.function.name)).toEqual(["end_call"]);
     expect(result.finish).toEqual(["tool_calls"]);
@@ -693,6 +850,45 @@ describe("Werkzeugaufrufe des Modells nur mit Freigabe", () => {
 
 describe("Log", () => {
   const SECRETS = ["NUTZER-INHALT-MARKER", "WISSEN-MARKER", "ANTWORT-INHALT-MARKER", "Gerne", CONV, "+1202", "12025550187", TOKEN];
+
+  test("Altweg loggt jede Ablehnung maskiert und ruft den Meldungshook auf", async () => {
+    for (const headers of [OWNER, STRANGER, {}]) {
+      const notices: string[] = [];
+      const result = await run({
+        headers: { ...headers, "x-voice-channel": "+491511234567", "x-voice-conversation-id": CONV },
+        hooks: { personalAccessDenied: async text => { notices.push(text); } },
+      });
+      const denied = result.lines.filter(line => line.includes("Persönlicher Zugriff"));
+      expect(denied).toHaveLength(1);
+      expect(notices).toEqual([denied[0].slice("[bridge] ".length)]);
+      for (const secret of [...SECRETS, "491511234567", "4930123456789"]) {
+        expect(JSON.stringify({ lines: result.lines, notices })).not.toContain(secret);
+      }
+      if ("x-voice-caller-id" in headers) expect(denied[0]).toContain("angerufen=***789");
+    }
+  });
+
+  test("kein Alarm für nachgewiesenen Altweg, abgesenktes voll-Rezept meldet sich", async () => {
+    const notices: string[] = [];
+    const hooks = { personalAccessDenied: async (text: string) => { notices.push(text); } };
+    await run({ headers: OUTBOUND, hooks });
+    await run({ headers: { ...OWNER, "x-voice-conversation-id": CONV }, hooks: { ...hooks, pinConfirmed: () => true } });
+    expect(notices).toEqual([]);
+    await writeRecipe("jarvis", { gedaechtnis: "voll", zugang: PHONE_PIN });
+    await run({ headers: { ...OWNER, ...web("jarvis") }, hooks });
+    expect(notices).toHaveLength(1);
+    await run({ headers: { ...OWNER, ...web("jarvis") }, hooks, resolver: { pinConfirmed: () => true } });
+    await writeRecipe("neutral");
+    await run({ headers: { ...STRANGER, ...rezept("neutral") }, hooks });
+    expect(notices).toHaveLength(1);
+  });
+
+  test("Meldungsfehler öffnet den Zugriff nicht und verrät keine Fehlerinhalte", async () => {
+    const result = await run({ headers: OWNER, hooks: { personalAccessDenied: async () => { throw new Error("NUTZER-INHALT-MARKER"); } } });
+    expectIsolated(result, true);
+    expect(result.lines.join("\n")).toContain("Meldung über abgewiesenen Zugriff fehlgeschlagen");
+    expect(result.lines.join("\n")).not.toContain("NUTZER-INHALT-MARKER");
+  });
 
   test("je Turn Kennung und Stufe, keine Inhalte", async () => {
     await writeThema("thema", "WISSEN-MARKER");
@@ -743,5 +939,7 @@ describe("Log", () => {
     expect(source).not.toContain("question.slice");
     expect(source).not.toContain("await res.text()");
     expect(source).toContain("resolveRecipe: createRecipeResolver({ token: env.VOICE_BRIDGE_TOKEN })");
+    expect(source).toContain("personalAccessDenied: createDeniedAccessNotifier({");
+    expect(source).toContain("send: sendAndRecord");
   });
 });

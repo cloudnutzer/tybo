@@ -22,9 +22,11 @@
  *   Runde wird verworfen, auch Merk-Tags darin), das Ergebnis geht als
  *   gekennzeichnete Nutzer-Nachricht in die nächste Runde. Höchstens
  *   MAX_TOOL_ROUNDS Werkzeug-Runden; ein Tag danach wird weder gesprochen
- *   noch ausgeführt. Suche länger als 8 s oder mit Fehler: der Abschnitt
- *   „Dazu finde ich gerade nichts.“, keine weitere Runde; ein spätes
- *   Ergebnis bewirkt nichts mehr.
+ *   noch ausgeführt. Dauert die Suche länger als 3 s, kommt einmal der
+ *   Abschnitt „Ich suche noch.“ (Issue #914). Länger als 15 s: der
+ *   Abschnitt „Die Suche dauert zu lange, ich finde es gerade nicht.“, mit
+ *   Fehler „Dazu finde ich gerade nichts.“; dann keine weitere Runde, ein
+ *   spätes Ergebnis bewirkt nichts mehr.
  * - [DENKAUFTRAG:]: { type: "tool", name: "denkauftrag", phase: "call", task };
  *   den Auftrag startet der Aufrufer. Danach endet der Turn.
  * - Sagt der Nutzer selbst „Denkauftrag“ (classifyTurn), gibt es keinen
@@ -38,7 +40,7 @@
 
 import { classifyTurn } from "./plan";
 import { SentenceStream } from "./sentences";
-import { calcResultMessage, MAX_TOOL_ROUNDS, SEARCH_TIMEOUT_MS, searchResultMessage, TOOL_TAG_NAMES, TOOL_TEXT, ToolTagScanner, type ToolScanEvent, type VoiceToolName } from "./tools";
+import { calcResultMessage, MAX_TOOL_ROUNDS, SEARCH_STILL_MS, SEARCH_TIMEOUT_MS, searchResultMessage, TOOL_TAG_NAMES, TOOL_TEXT, ToolTagScanner, type ToolScanEvent, type VoiceToolName } from "./tools";
 import { BrainError, type BrainBackend, type BrainErrorReason, type BrainMessage } from "./types";
 
 export type VoiceTurnEvent =
@@ -56,6 +58,8 @@ export interface VoiceTurnTools {
   deepTask?: boolean;
   /** Zeitlimit der Suche, Standard SEARCH_TIMEOUT_MS */
   searchTimeoutMs?: number;
+  /** Zwischensatz nach so vielen ms Suche, Standard SEARCH_STILL_MS */
+  searchStillMs?: number;
   /** Höchstens so viele Werkzeug-Runden, Standard MAX_TOOL_ROUNDS */
   maxRounds?: number;
 }
@@ -77,7 +81,7 @@ export interface VoiceTurnOptions {
   tools?: VoiceTurnTools;
 }
 
-type SearchOutcome = { ok: true; text: string } | { ok: false };
+type SearchOutcome = { ok: true; text: string } | { ok: false; timeout: boolean };
 
 export async function* runVoiceTurn({ backend, system, history, userText, context, signal, earlyFirst = true, tools }: VoiceTurnOptions): AsyncGenerator<VoiceTurnEvent> {
   const sentences = new SentenceStream({ earlyFirst, ...(tools ? { extraTags: TOOL_TAG_NAMES } : {}) });
@@ -174,21 +178,24 @@ export async function* runVoiceTurn({ backend, system, history, userText, contex
     return r;
   };
 
+  /** Laufende Suche; endet der Turn vorher (auch durch break des Verbrauchers), wird sie abgebrochen */
+  const activeSearch: { ctrl: AbortController | null } = { ctrl: null };
   /** Ergebnis der Suche mit Zeitlimit; ein spätes Ergebnis bewirkt nichts mehr */
   const search = async (query: string): Promise<SearchOutcome | "abort"> => {
     const ctrl = new AbortController();
+    activeSearch.ctrl = ctrl;
     const onTurnAbort = () => ctrl.abort();
     turn.signal.addEventListener("abort", onTurnAbort, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<SearchOutcome>((resolve) => {
       timer = setTimeout(() => {
         ctrl.abort();
-        resolve({ ok: false });
+        resolve({ ok: false, timeout: true });
       }, tools?.searchTimeoutMs ?? SEARCH_TIMEOUT_MS);
     });
     const running = tools!.search!(query, ctrl.signal).then(
       (text): SearchOutcome => ({ ok: true, text }),
-      (): SearchOutcome => ({ ok: false }),
+      (): SearchOutcome => ({ ok: false, timeout: false }),
     );
     try {
       const r = await Promise.race([running, timeout, abortWait]);
@@ -196,6 +203,7 @@ export async function* runVoiceTurn({ backend, system, history, userText, contex
     } finally {
       clearTimeout(timer);
       turn.signal.removeEventListener("abort", onTurnAbort);
+      if (activeSearch.ctrl === ctrl) activeSearch.ctrl = null;
     }
   };
 
@@ -273,10 +281,26 @@ export async function* runVoiceTurn({ backend, system, history, userText, contex
       let result: string;
       if (tag.name === "rechne") result = calcResultMessage(tag.arg);
       else {
-        const found = await search(tag.arg);
+        const running = search(tag.arg);
+        // Lange Suche: einmal ein kurzer Zwischensatz als Abschnitt, dann weiter warten
+        let stillTimer: ReturnType<typeof setTimeout> | undefined;
+        const still = new Promise<"still">((resolve) => {
+          stillTimer = setTimeout(() => resolve("still"), tools?.searchStillMs ?? SEARCH_STILL_MS);
+        });
+        let found = await Promise.race([running, still]);
+        clearTimeout(stillTimer);
+        if (found === "still") {
+          if (stopped()) break;
+          for (const text of [...sentences.flush(), TOOL_TEXT.searchStill]) {
+            if (stopped()) break rounds;
+            spoken.push(text);
+            yield { type: "segment", text };
+          }
+          found = await running;
+        }
         if (found === "abort" || stopped()) break;
         if (!found.ok) {
-          for (const text of [...sentences.flush(), TOOL_TEXT.searchNothing]) {
+          for (const text of [...sentences.flush(), found.timeout ? TOOL_TEXT.searchTimeout : TOOL_TEXT.searchNothing]) {
             if (stopped()) break rounds;
             spoken.push(text);
             yield { type: "segment", text };
@@ -315,7 +339,8 @@ export async function* runVoiceTurn({ backend, system, history, userText, contex
       outcome = { type: "error", reason, message, rawText, spokenText: spoken.join(" ") };
     }
   } finally {
-    // Verbraucher hört vorzeitig auf (break im for await): Abruf trotzdem beenden
+    // Verbraucher hört vorzeitig auf (break im for await): Abruf und Suche trotzdem beenden
+    activeSearch.ctrl?.abort();
     await closeRound(true);
     // Erst jetzt: ein Abbruch beim letzten Restabschnitt zählt noch
     signal?.removeEventListener("abort", onOuterAbort);

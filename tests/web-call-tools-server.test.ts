@@ -8,12 +8,12 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CALL_PATH, CALL_TEXT, CALL_TOOL_TEXT, type CallTurnEvent } from "../src/web/call";
+import { CALL_PATH, CALL_QUIET_MS, CALL_TEXT, CALL_TOOL_TEXT, type CallTurnEvent } from "../src/web/call";
 import type { RunTurnOptions, TurnResult, WebChat } from "../src/web/chat";
 import { createWebServer, type WebServer } from "../src/web/server";
 import { ConversationStore } from "../src/web/store";
 import type { VoicePort } from "../src/web/voice";
-import { fakeLine, fakePort } from "./call-fixture";
+import { fakeClock, fakeLine, fakePort } from "./call-fixture";
 
 const PASSWORD = "test-passwort-telefon";
 const dirs: string[] = [];
@@ -51,9 +51,11 @@ describe("Denkauftrag über den Web-Server", () => {
       stop() {},
     };
     const port = fakePort({ line: () => fakeLine({ speak: null, turn: () => deepTurn() }) });
+    const clock = fakeClock(Date.now());
+    const logs: string[] = [];
     const server = await createWebServer(
       { host: "127.0.0.1", port: 0, password: PASSWORD, allowedHosts: [] },
-      { sessionFile: join(dir, "sessions.json"), conversationStore: store, voice, call: port.port, chat, log: () => {} }
+      { sessionFile: join(dir, "sessions.json"), conversationStore: store, voice, call: port.port, callClock: clock, chat, log: line => logs.push(line) }
     );
     servers.push(server);
     const url = server.url;
@@ -86,6 +88,10 @@ describe("Denkauftrag über den Web-Server", () => {
     const ack = messages.filter(m => m.type === "sentence");
     expect(ack.map(m => m.text)).toEqual([CALL_TOOL_TEXT.deepAck]);
     for (const m of ack) ws.send(JSON.stringify({ type: "played", id: m.id }));
+    await waitFor(() => messages.filter(m => m.type === "state").at(-1)?.state === "hoert-zu" && logs.some(line => line.includes("Ergebnis von Denkauftrag 1 ist da")));
+    await clock.advance(CALL_QUIET_MS - 1);
+    expect(messages.filter(m => m.type === "sentence" && m.text === CALL_TEXT.deepResultReady)).toHaveLength(0);
+    await clock.advance(1);
     await waitFor(() => messages.some(m => m.type === "sentence" && m.text === CALL_TEXT.deepResultReady), 5000);
     // Auftrag und Antwort im Verlauf des Telefonats, nichts im anderen Gespräch; die Äußerung am
     // Telefon und die gesprochene Ansage folgen nach dem Denkauftrag (Issue #260: Ablage nach dessen Ende)
@@ -96,8 +102,13 @@ describe("Denkauftrag über den Web-Server", () => {
       ["assistant", CALL_TOOL_TEXT.deepAck, true],
     ]);
     expect(await store.getMessages(other.id)).toEqual([]);
-    await Bun.sleep(1500);
+    await clock.advance(1500);
     expect(messages.filter(m => m.type === "sentence" && m.text === CALL_TEXT.deepResultReady)).toHaveLength(1);
-    ws.close();
+    await new Promise<void>(resolve => {
+      ws.addEventListener("close", () => resolve(), { once: true });
+      ws.close();
+    });
+    await waitFor(() => port.lines[0]?.closed === 1, 5_000);
+    expect(clock.pending()).toBe(0);
   }, 15_000);
 });

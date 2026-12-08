@@ -90,6 +90,11 @@ export function parseAttachmentName(header: string | null): string | undefined |
   } catch {
     return null;
   }
+  return sanitizeAttachmentName(decoded);
+}
+
+/** Bereits dekodierter Multipart-Name: Prozentzeichen sind hier gewöhnlicher Inhalt. */
+export function sanitizeAttachmentName(decoded: string): string | undefined {
   const base = decoded.split(/[\\/]/).pop() ?? "";
   const clean = base
     .normalize("NFC")

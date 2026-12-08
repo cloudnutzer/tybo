@@ -165,6 +165,8 @@ const GLOBAL_SECTIONS = {
     { key: "autoThreshold", kind: "auto-threshold" },
     { key: "autoReturnBelow", kind: "auto-return" },
     { key: "default", kind: "choice" },
+    { key: "agyModel", kind: "choice" },
+    { key: "agyEffort", kind: "choice" },
     { key: "codexModel", kind: "text" },
     { key: "codexEffort", kind: "choice" },
     { key: "codexSandbox", kind: "sandbox" },
@@ -200,7 +202,7 @@ const PERMISSION_LABELS = { auto: "Automatisch freigeben", "ask-deny": "Fragen a
 /** Variante von OpenCode, wie OPENCODE_VARIANT_PATTERN in src/lib/settings.ts (ein Test gleicht ab) */
 const VARIANT_PATTERN = /^[a-z0-9-]{1,20}$/;
 /** Motoren, falls der Server keine nennt (ältere Antwort) */
-const ENGINE_FALLBACK = [{ id: "claude", label: "Claude Code" }, { id: "codex", label: "Codex" }, { id: "opencode", label: "OpenCode" }];
+const ENGINE_FALLBACK = [{ id: "claude", label: "Claude Code" }, { id: "codex", label: "Codex" }, { id: "opencode", label: "OpenCode" }, { id: "api", label: "Anthropic API" }, { id: "agy", label: "Google Antigravity" }];
 /** Wo man sich anmeldet, je Motor */
 const ENGINE_LOGIN = { claude: "im Terminal claude starten, dann /login", codex: "codex login im Terminal", opencode: "opencode auth login im Terminal", api: "ANTHROPIC_API_KEY in der .env setzen" };
 const ENGINE_TEXT = {
@@ -432,7 +434,35 @@ const SETTINGS_TEXT = {
     missingSkills: "Fehlende Skills",
     hints: "Hinweise",
     fixed: "Weitere Lücken",
-    origin: { tybo: "von tybo", engine: "im Motor" },
+    agyRights: "Voller Zugriff (full): Dateien und Befehle auch außerhalb des Projekts, mit Netz. Sandbox ungeprüft; eingeschränkte Rechte sind nicht freigegeben.",
+    origin: { tybo: "von tybo", engine: "im Motor", native: "nativ in agy", account: "Kontoquelle, nicht freigegeben" },
+    skillStatus: { found: "gefunden", bound: "eingebunden", verified: "Lademechanismus geprüft", not_transferable: "nicht übertragbar" },
+    skillReason: {
+      native: "nativer Lademechanismus für diese Version belegt, keine Ausführungszusage",
+      temporary: "für den privaten Laufordner vorgesehen; noch nicht eingebunden",
+      version_unproven: "Version für Skills nicht geprüft",
+      mechanism_unproven: "Lademechanismus nicht belegt",
+      head: "Skill hat keinen lesbaren Kopf mit Beschreibung",
+      name: "Ordnername ist unzulässig oder der Name im Kopf ist bereits durch einen anderen Skill belegt",
+      conflict: "gleichnamige Skill-Quellen widersprechen sich",
+      excluded: "Skill ist durch seine Quelle ausgeschlossen",
+      plugin: "Plugin-Skill braucht eine eigene Freigabe und wird nicht übernommen",
+      plugin_disabled: "Plugin ist in seiner Quelle abgeschaltet",
+      config_unreadable: "Skill-Quellen sind nicht vollständig lesbar",
+      link_missing: "Skill-Verweis fehlt oder sein Ziel ist nicht lesbar",
+    },
+    contextStatus: { passed: "von tybo", off: "nicht mitgegeben", none: "keine vorhanden", missing: "fehlt", empty: "leer", unreadable: "unlesbar" },
+    source: {
+      agy_mcp_global: "agy-MCP, globale Konfiguration", agy_mcp_project: "agy-MCP, Projekt oder Elternordner",
+      tybo_mcp: "MCP-Konfiguration von tybo", extra_mcp: "zusätzliche MCP-Konfiguration",
+      claude_mcp: "MCP-Konfiguration von Claude Code", claude_project_mcp: "MCP-Konfiguration im Projekt",
+      claude_settings: "Einstellungen von Claude Code", agy_rules_global: "globale Regeln von agy",
+      agy_rules_project: "native Projektregeln von agy", claude_rules: "Projektregeln aus CLAUDE.md", claude_notes: "Claude-Notizen",
+      agy_skills_global: "globale Skills von agy", agy_skills_project: "native Projekt-Skills von agy",
+      agy_skill_manifest: "Skill-Manifest von agy", agy_personal_config: "persönliche Skill-Konfiguration von agy",
+      claude_skills: "Skills von Claude Code", claude_plugins: "Plugin-Quellen von Claude Code", project_root: "Projektordner oder Repository-Grenze",
+    },
+    sourceReason: { unreadable: "Quelle unlesbar oder Format ungültig", permission_denied: "Leseberechtigung fehlt" },
     notesState: { self: "im Motor", passed: "von tybo", none: "keine vorhanden", off: "nicht mitgegeben" },
     notesMissing: "Notizen von Claude Code fehlen",
     pluginsUnknown: "Plugins von Claude Code: Zahl unbekannt",
@@ -795,6 +825,7 @@ function sameFieldValue(a, b) {
 
 /** Flache Formularfelder je Motor-Unterabschnitt und Feld in der Datei */
 const ENGINE_SUBFIELDS = {
+  agy: { agyModel: "model", agyEffort: "effort" },
   auto: { autoEnabled: "enabled", autoThreshold: "threshold", autoReturnBelow: "returnBelow" },
   codex: { codexModel: "model", codexEffort: "effort", codexSandbox: "sandbox" },
   opencode: { opencodeModel: "model", opencodeVariant: "variant", opencodePermission: "permission" },
@@ -834,7 +865,7 @@ function engineStageId(stage) {
   return stage.engine === "claude" && stage.model ? "claude:" + stage.model : stage.engine;
 }
 
-/** Fensternamen wie switchWindowLabel; die Wortgleichheit ist durch Tests gesichert. */
+/** Gemeinsame Fenster wie switchWindowLabel; agy zeigt zusätzlich Gruppe und Dauer. */
 function engineWindowLabel(window) {
   if (window === "weekly_all") return "Woche, alle Modelle";
   if (window === "session") return "5 Stunden";
@@ -842,7 +873,10 @@ function engineWindowLabel(window) {
     const family = window.slice("weekly_scoped:".length);
     return "Woche, " + family.charAt(0).toUpperCase() + family.slice(1);
   }
+  const scoped = /^scoped:([^:]+):([0-9]+)$/.exec(window);
+  if (scoped) return (scoped[2] === "10080" ? "Woche" : scoped[2] === "300" ? "5 Stunden" : engineWindowLabel("window_" + scoped[2])) + ", " + scoped[1];
   const minutes = Number(window.slice("window_".length));
+  if (!Number.isFinite(minutes)) return "Unbekanntes Fenster";
   const value = minutes < 120 ? minutes : minutes < 2880 ? minutes / 60 : minutes / 1440;
   const unit = minutes < 120 ? (value === 1 ? "Minute" : "Minuten") : minutes < 2880 ? "Stunden" : "Tage";
   return "Fenster, " + String(Math.round(value * 100) / 100).replace(".", ",") + " " + unit;
@@ -897,6 +931,7 @@ function engineAutoErrors(fields) {
 
 const ENGINE_MEASUREMENT_SOURCES = { stream: "aus dem letzten Lauf", report: "Verbrauchsbericht", "session-file": "Sitzungsdatei von Codex", extern: "eingeliefert" };
 function engineMeasurementAge(measuredAt, now) {
+  if (!Number.isFinite(Date.parse(measuredAt))) return "Messalter unbekannt";
   const minutes = Math.max(0, Math.floor((now - Date.parse(measuredAt)) / 60000));
   if (!minutes) return "gerade eben";
   if (minutes < 60) return "vor " + minutes + (minutes === 1 ? " Minute" : " Minuten");
@@ -905,10 +940,33 @@ function engineMeasurementAge(measuredAt, now) {
 }
 
 function engineUsageText(reading, timeZone, now) {
-  if (!reading) return "noch nicht gemessen";
-  const state = reading.state === "known" ? Math.round(reading.percent) + " %" : "Reset vorbei, noch nicht neu gemessen";
+  if (!reading) return "unbekannt, noch nicht gemessen";
+  const state = reading.state === "known" ? Math.round(reading.percent) + " %" : reading.state === "expired" ? "Reset vorbei, noch nicht neu gemessen" : "unbekannt";
   return engineWindowLabel(reading.id) + ": " + state + " · Reset " + (reading.resetsAt ? engineTime(reading.resetsAt, timeZone) : "unbekannt")
     + " · " + engineMeasurementAge(reading.measuredAt, now) + " · " + (ENGINE_MEASUREMENT_SOURCES[reading.source] || "Quelle unbekannt");
+}
+
+/** Anmeldeart und Verbrauch sind getrennte Angaben; Credits sind kein Abo-Limit. */
+function agyAuthText(auth) {
+  return auth === "apiKey" ? "Schlüssel, bezahlt je Verbrauch" : auth === "account" ? "Google-Konto, Abo-Kontingent" : "Anmeldeart unbekannt";
+}
+function agyStatusLines(status) {
+  const lines = [agyAuthText(status?.auth)];
+  if (!status?.released) lines.push("Für diese Anmeldeart nicht zur Auswahl freigegeben.");
+  if (status?.auth === "account") {
+    const identities = { unverified: "Konto und Anmeldung zeigt tybo pruefen", mismatch: "Kontoidentität weicht ab; Kontostart gesperrt",
+      manual: "Kontoidentität manuell gebunden, nicht automatisch geprüft", automatic: "Kontoidentität automatisch geprüft" };
+    lines.push(identities[status.identity] || identities.unverified);
+    lines.push("Zusatzcredits ausgeschaltet · Guthaben: " + (Number.isFinite(status.creditsRemaining) ? status.creditsRemaining + " Credits" : "unbekannt") + ". Kein Abo-Limit.");
+    lines.push("Quelle: gespeicherte Kontingentmessungen. Ohne belegte Messung bleibt das Kontingent unbekannt.");
+  } else if (status?.auth === "apiKey") {
+    const b = status.budget;
+    const dollars = value => value.toLocaleString("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " $";
+    lines.push(b ? "Tagesrest: agy " + dollars(b.agyUsd) + ", gemeinsam " + dollars(b.globalUsd) + ". Je Lauf bis " + dollars(b.runUsd) + "."
+      : "Restbudget unbekannt; Budget nicht prüfbar.");
+    lines.push("Quelle: lokale Budgetablage einschließlich Reservierungen. Tageswechsel 00:00 UTC; Abbruch nach abgeschlossenen Schritten, Überschreitung möglich.");
+  }
+  return lines;
 }
 
 /** Nur Anzeige des Ersatzmodell-Schlüssels (Issue #674), unabhängig von Motorzustand und Wechselregel. */
@@ -944,7 +1002,8 @@ function engineBackupError(stages) {
   if (!Array.isArray(stages) || stages.length > 4) return "Höchstens vier Ersatzstufen sind möglich.";
   const ids = new Set();
   for (const stage of stages) {
-    if (!ENGINE_BACKUP_ENGINES.includes(stage.engine)) return "Als Ersatzstufe sind Claude Code, Codex und OpenCode möglich.";
+    // Gespeichertes agy bleibt darstellbar; die Auswahlfreigabe prüft der Server.
+    if (stage.engine !== "agy" && !ENGINE_BACKUP_ENGINES.includes(stage.engine)) return "Als Ersatzstufe sind Claude Code, Codex, OpenCode und freigegebenes Google Antigravity möglich.";
     if (stage.model !== undefined && (stage.engine !== "claude" || !ENGINE_BACKUP_MODEL_PATTERN.test(stage.model) || stage.model.length > 100)) return "Claude-Modell: 1 bis 100 Zeichen, nur Buchstaben, Ziffern, Punkt, Bindestrich, Unterstrich und eckige Klammern.";
     const id = engineStageId(stage);
     if (ids.has(id)) return "Diese Stufe ist schon vorhanden.";
@@ -960,6 +1019,7 @@ function engineBackupError(stages) {
  */
 function engineAvailabilityText(a) {
   if (!a || typeof a !== "object") return "unbekannt";
+  if (a.engine === "agy") return (a.ready === true ? "bereit" : "nicht bereit") + "; " + agyAuthText(a.agy?.auth) + (a.installationUnknown ? "; Installation nicht geprüft" : "") + (a.message ? ": " + a.message : "");
   const version = typeof a.version === "string" && a.version ? "Version " + a.version : "";
   if (a.installed !== true) return "nicht installiert";
   if (a.loggedIn === true) return "angemeldet" + (version ? ", " + version : "");
@@ -973,7 +1033,9 @@ function engineAvailabilityText(a) {
 function engineToolInventory(items) {
   return (Array.isArray(items) ? items : [])
     .filter(item => item && typeof item.name === "string" && item.name && Object.hasOwn(SETTINGS_TEXT.tools.origin, item.origin))
-    .map(item => ({ name: item.name, text: SETTINGS_TEXT.tools.origin[item.origin] }));
+    .map(item => ({ name: item.name, text: SETTINGS_TEXT.tools.origin[item.origin]
+      + (Object.hasOwn(SETTINGS_TEXT.tools.skillStatus, item.status) ? ", " + SETTINGS_TEXT.tools.skillStatus[item.status] : "")
+      + (Object.hasOwn(SETTINGS_TEXT.tools.skillReason, item.reason) ? ": " + SETTINGS_TEXT.tools.skillReason[item.reason] : "") }));
 }
 
 function engineToolGaps(items, key = "name") {
@@ -1001,7 +1063,7 @@ function engineToolsSummary(engine, tools) {
   const missingMcp = engineToolGaps(gaps.mcp).length;
   const missingSkills = engineToolGaps(gaps.skills).length;
   if (missingMcp) missing.push(t.mcpCount(missingMcp));
-  if (missingSkills) missing.push(t.skillCount(missingSkills));
+  if (missingSkills && engine !== "agy") missing.push(t.skillCount(missingSkills));
   if (gaps.notes === true) missing.push(t.notes);
   let unknown = 0;
   for (const gap of engineToolGaps(gaps.fixed, "id")) {
@@ -1010,7 +1072,7 @@ function engineToolsSummary(engine, tools) {
   }
   if (unknown) missing.push(t.otherCount(unknown));
   if (missing.length) parts.push(t.missing + missing.join(", "));
-  const hints = engineToolGaps(gaps.hints).length;
+  const hints = engineToolGaps(gaps.hints).length + (engine === "agy" ? missingSkills : 0);
   if (hints) parts.push(t.hintCount(hints));
   return parts.join(" · ");
 }
@@ -1024,12 +1086,43 @@ function engineToolsDetails(engine, tools) {
   const add = (label, items) => { if (items.length) groups.push({ label, items }); };
   add(t.mcp, engineToolInventory(inventory.mcp));
   add(t.skills, engineToolInventory(inventory.skills));
+  if (engine === "agy") {
+    add("Rechte", [{ text: t.agyRights }]);
+    const context = [];
+    const sourceIssues = [];
+    for (const issue of Array.isArray(inventory.sourceIssues) ? inventory.sourceIssues : []) {
+      if (issue && Object.hasOwn(t.source, issue.source) && Object.hasOwn(t.sourceReason, issue.reason)) {
+        sourceIssues.push({ text: t.source[issue.source] + ": " + t.sourceReason[issue.reason] });
+      }
+    }
+    add("Nicht lesbare Quellen", sourceIssues);
+    const rules = inventory.rules;
+    if (inventory.skillVersion === "unproven") context.push({ text: "Version für Skills nicht geprüft" });
+    if (rules && typeof rules === "object") {
+      for (const s of Array.isArray(rules.sources) ? rules.sources : []) {
+        if (!s || !["AGENTS.md", "GEMINI.md", "CLAUDE.md"].includes(s.file) || !["project", "global"].includes(s.scope) || !["engine", "tybo"].includes(s.origin)) continue;
+        context.push({ text: "Regeln: " + s.file + " (" + (s.scope === "global" ? "global" : "Projekt, Ebene " + (Number.isSafeInteger(s.depth) && s.depth >= 0 ? s.depth : 0)) + ", " + t.origin[s.origin] + ")" });
+      }
+      if (Object.hasOwn(t.contextStatus, rules.claude)) context.push({ text: "CLAUDE.md: " + t.contextStatus[rules.claude] + (rules.truncated === true ? ", gekürzt" : "") });
+      if (rules.conflict === true) context.push({ text: "Regelkonflikt: native Regeln haben Vorrang vor CLAUDE.md" });
+    }
+    const note = inventory.claudeNotes;
+    if (note && Object.hasOwn(t.contextStatus, note.status)) context.push({ text: "Claude-Notizen: " + t.contextStatus[note.status] + (note.truncated === true ? ", gekürzt" : "") });
+    add("Regeln und Notizen", context);
+    const limits = [];
+    for (const limit of Array.isArray(inventory.skillLimits) ? inventory.skillLimits : []) {
+      if (!limit || !["connectors", "plugins", "hooks"].includes(limit.id) || !["separate_approval", "not_transferred"].includes(limit.reason)) continue;
+      limits.push({ text: (limit.id === "connectors" ? "Konto-Konnektoren" : limit.id === "plugins" ? "Plugins (Kontoquelle)" : "Hooks") + ": "
+        + (limit.reason === "separate_approval" ? "nicht freigegeben, eigene Freigabe nötig" : "werden nicht übernommen") });
+    }
+    add("Weitere Quellen", limits);
+  }
   const fixed = engine === "claude" ? [] : engineToolGaps(gaps.fixed, "id");
   const hasNotes = inventory.notes === "self" || inventory.notes === "passed";
   const plugins = Number.isInteger(gaps.plugins) && gaps.plugins >= 0 ? gaps.plugins : null;
   if (engine !== "claude") {
     add(t.missingMcp, engineToolGaps(gaps.mcp));
-    add(t.missingSkills, engineToolGaps(gaps.skills));
+    add(engine === "agy" ? "Skill-Hinweise" : t.missingSkills, engineToolGaps(gaps.skills));
     add(t.hints, engineToolGaps(gaps.hints));
   }
   // Ein leerer Bestand allein braucht keinen Aufklapper für „keine vorhanden“.
@@ -1041,7 +1134,7 @@ function engineToolsDetails(engine, tools) {
   }
   if (engine !== "claude") {
     if (gaps.notes === true) add("", [{ text: t.notesMissing }]);
-    add("", [{ text: plugins === null ? t.pluginsUnknown : t.pluginsCount(plugins) }]);
+    if (engine !== "agy") add("", [{ text: plugins === null ? t.pluginsUnknown : t.pluginsCount(plugins) }]);
     add(t.fixed, fixed.map(gap => ({ text: gap.text })));
   }
   return groups;
@@ -1140,6 +1233,311 @@ function devicePanel({ h, sectionNode, quietButton, focusKey, render, logout }) 
       ]),
     ]),
   ];
+}
+
+function createQuietButton(h) {
+  return function quietButton(key, text, handler, options) {
+    const o = options || {};
+    const button = h("button", {
+      type: "button",
+      className: o.strong ? "quiet-button action-confirm" : "quiet-button",
+      "data-focus-key": key,
+      disabled: !!o.disabled,
+      "aria-describedby": o.describedBy || null,
+      text,
+    });
+    button.addEventListener("click", handler);
+    return button;
+  };
+}
+
+/** Browser-Sitzungen im bestehenden Statusbereich; Kennungen sind keine Prüfwerte. */
+function createBrowserSessionSettings({ deps, h, errorText, render, focusKey, quietButton }) {
+  const st = { phase: "idle", list: [], error: null, seq: 0, confirm: null, busy: false, message: null };
+  const origins = { loopback: "Loopback", tunnel: "Tunnel", heimnetz: "Heimnetz", werkzeug: "Werkzeug", unbekannt: "Unbekannt" };
+  const date = value => new Date(value).toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" });
+
+  async function load() {
+    if (st.busy) return;
+    const seq = ++st.seq;
+    st.phase = "loading";
+    st.error = null;
+    render();
+    try {
+      const res = await deps.api("GET", "/api/sessions");
+      if (seq !== st.seq) return;
+      if (res.ok && Array.isArray(res.data?.sessions)) {
+        st.list = res.data.sessions;
+        st.phase = "ok";
+        if (!st.list.some(s => s.id === st.confirm)) st.confirm = null;
+      } else {
+        st.phase = "failed";
+        st.error = errorText(res.data, "Sitzungen konnten nicht geladen werden.");
+      }
+    } catch {
+      if (seq !== st.seq) return;
+      st.phase = "failed";
+      st.error = "Server nicht erreichbar. Sitzungen bitte erneut laden.";
+    }
+    render();
+  }
+
+  async function revoke(id) {
+    if (st.busy || st.phase !== "ok" || st.confirm !== id) return;
+    st.busy = true;
+    st.error = null;
+    ++st.seq;
+    render();
+    try {
+      const res = await deps.api("DELETE", "/api/sessions/" + encodeURIComponent(id));
+      if (res.ok) {
+        if (res.data?.loggedOut) { deps.goToLogin(); return; }
+        st.list = st.list.filter(s => s.id !== id);
+        st.confirm = null;
+        st.message = "Die Sitzung ist abgemeldet. Ihre offenen Verbindungen sind beendet.";
+      } else st.error = errorText(res.data, "Die Sitzung konnte nicht abgemeldet werden.");
+    } catch { st.error = "Server nicht erreichbar. Bitte die Abmeldung erneut versuchen."; }
+    st.busy = false;
+    render();
+    focusKey(st.confirm ? "session-cancel-" + id : "sessions-refresh");
+  }
+
+  function actions(session) {
+    const disabled = st.busy || st.phase !== "ok";
+    const id = session.id;
+    if (st.confirm === id) return h("span", { className: "settings-device-actions" }, [
+      h("span", { className: "actions-question", text: session.current ? "Diesen Browser abmelden?" : "Sitzung abmelden?" }),
+      quietButton("session-confirm-" + id, st.busy ? "Wird abgemeldet …" : "Abmelden bestätigen", () => void revoke(id), { strong: true, disabled }),
+      quietButton("session-cancel-" + id, "Abbrechen", () => {
+        if (st.busy) return;
+        st.confirm = null;
+        render();
+        focusKey("session-revoke-" + id);
+      }, { disabled: st.busy }),
+    ]);
+    return quietButton("session-revoke-" + id, "Abmelden", () => {
+      if (disabled) return;
+      st.confirm = id;
+      st.error = null;
+      st.message = null;
+      render();
+      focusKey("session-cancel-" + id);
+    }, { disabled });
+  }
+
+  function nodes() {
+    const result = [h("h4", { className: "settings-label", text: "Browser-Sitzungen" }),
+      h("p", { className: "actions-hint", text: "Höchstens 20 Sitzungen. Nach 7 Tagen ohne Nutzung oder spätestens nach 30 Tagen ist eine neue Anmeldung nötig. Werkzeuge gelten 24 Stunden." })];
+    if (st.error) result.push(h("p", { className: "actions-error", role: "alert", text: st.error }));
+    if (st.message) result.push(h("p", { className: "settings-status", role: "status", text: st.message }));
+    if (st.phase === "loading" || st.phase === "idle") result.push(h("p", { className: "actions-hint", text: "Sitzungen werden geladen …" }));
+    else if (st.phase === "ok" && !st.list.length) result.push(h("p", { className: "actions-hint", text: "Keine Browser-Sitzungen." }));
+    const list = h("ul", { className: "settings-devices", "aria-label": "Browser-Sitzungen" });
+    for (const session of st.list) list.appendChild(h("li", {}, [
+      h("span", { className: "settings-device-name" }, [
+        h("span", { text: (origins[session.origin] || "Unbekannt") + (session.current ? " · Dieser Browser" : "") }),
+        h("span", { className: "settings-device-meta", text: "Kennung " + session.id }),
+        h("span", { className: "settings-device-meta", text: "Angelegt " + date(session.createdAt) }),
+        h("span", { className: "settings-device-meta", text: "Zuletzt benutzt " + date(session.lastUsedAt) }),
+      ]), actions(session),
+    ]));
+    result.push(list, quietButton("sessions-refresh", "Sitzungen aktualisieren", () => void load(), { disabled: st.busy || st.phase === "loading" }));
+    return result;
+  }
+
+  function revokedAll() {
+    ++st.seq;
+    st.list = st.list.filter(s => s.current);
+    st.confirm = null;
+    st.phase = "ok";
+    st.error = null;
+  }
+  return { load, nodes, revokedAll };
+}
+
+/** Gekoppelte Apps mit eigenem Lade-, Widerrufs- und Darstellungszustand. */
+function createAppDeviceSettings({ deps, h, errorText, render, focusKey, quietButton }) {
+  const sessions = createBrowserSessionSettings({ deps, h, errorText, render, focusKey, quietButton });
+  const st = { phase: "idle", list: [], error: null, seq: 0, confirm: null, busy: false, message: null };
+
+  /** Gekoppelte Apps unabhängig vom übrigen Status laden, auch wenn dessen Abruf scheitert. */
+  async function loadAppDevices() {
+    if (st.busy) return;
+    const seq = ++st.seq;
+    st.phase = "loading";
+    st.error = null;
+    render();
+    try {
+      const res = await deps.api("GET", "/api/devices");
+      if (seq !== st.seq) return;
+      if (res.ok && res.data && Array.isArray(res.data.devices)) {
+        st.list = res.data.devices;
+        st.phase = "ok";
+        if (!st.list.some(d => d.id === st.confirm)) st.confirm = null;
+      } else {
+        st.phase = "failed";
+        st.error = errorText(res.data, "Gekoppelte Apps konnten nicht geladen werden.");
+      }
+    } catch {
+      if (seq !== st.seq) return;
+      st.phase = "failed";
+      st.error = "Server nicht erreichbar. Gekoppelte Apps bitte erneut laden.";
+    }
+    render();
+  }
+
+  async function revokeAppDevice(id) {
+    if (st.busy || st.confirm !== id || st.phase !== "ok") return;
+    st.busy = true;
+    st.error = null;
+    st.message = null;
+    ++st.seq;
+    render();
+    try {
+      const res = await deps.api("DELETE", "/api/devices/" + encodeURIComponent(id));
+      if (res.ok || res.status === 404) {
+        st.list = st.list.filter(d => d.id !== id);
+        st.confirm = null;
+        st.message = "Die App ist widerrufen und hat keinen Zugang mehr.";
+      } else st.error = errorText(res.data, "Die App konnte nicht widerrufen werden.");
+    } catch {
+      st.error = "Server nicht erreichbar. Bitte den Widerruf erneut versuchen.";
+    }
+    st.busy = false;
+    render();
+    focusKey(st.confirm ? "app-device-cancel-" + id : "app-devices-refresh");
+  }
+
+  function appDeviceNodes() {
+    const disabled = st.busy || st.phase !== "ok";
+    const date = value => {
+      const d = new Date(value);
+      return Number.isFinite(d.getTime()) ? d.toLocaleString("de-DE", { dateStyle: "medium", timeStyle: "short" }) : "unbekannt";
+    };
+    const nodes = [h("h4", { className: "settings-label", text: "Gekoppelte Apps" }),
+      h("p", { className: "actions-hint", text: "Eine widerrufene App verliert sofort den Zugang und muss neu gekoppelt werden." })];
+    if (st.error) nodes.push(h("p", { className: "actions-error", role: "alert", text: st.error }));
+    if (st.message) nodes.push(h("p", { className: "settings-status", role: "status", text: st.message }));
+    if (st.phase === "loading" || st.phase === "idle") nodes.push(h("p", { className: "actions-hint", text: "Gekoppelte Apps werden geladen …" }));
+    else if (st.phase === "ok" && !st.list.length) nodes.push(h("p", { className: "actions-hint", text: "Keine gekoppelten Apps." }));
+    const list = h("ul", { className: "settings-devices", "aria-label": "Gekoppelte Apps" });
+    for (const d of st.list) {
+      const actions = h("span", { className: "settings-device-actions" });
+      if (st.confirm === d.id) {
+        actions.appendChild(h("span", { className: "actions-question", text: "App widerrufen?" }));
+        actions.appendChild(quietButton("app-device-confirm-" + d.id, st.busy ? "Wird widerrufen …" : "Widerrufen bestätigen", () => void revokeAppDevice(d.id), { strong: true, disabled }));
+        actions.appendChild(quietButton("app-device-cancel-" + d.id, "Abbrechen", () => {
+          if (st.busy) return;
+          st.confirm = null;
+          render();
+          focusKey("app-device-revoke-" + d.id);
+        }, { disabled: st.busy }));
+      } else actions.appendChild(quietButton("app-device-revoke-" + d.id, "Widerrufen", () => {
+        if (disabled) return;
+        st.confirm = d.id;
+        st.message = null;
+        st.error = null;
+        render();
+        focusKey("app-device-cancel-" + d.id);
+      }, { disabled }));
+      list.appendChild(h("li", {}, [h("span", { className: "settings-device-name" }, [
+        h("span", { text: d.name }),
+        h("span", { className: "settings-device-meta", text: "Gekoppelt am " + date(d.createdAt) }),
+        h("span", { className: "settings-device-meta", text: d.lastUsedAt ? "Zuletzt genutzt " + date(d.lastUsedAt) : "Noch nie genutzt" }),
+      ]), actions]));
+    }
+    nodes.push(list, quietButton("app-devices-refresh", "Apps aktualisieren", () => void loadAppDevices(), { disabled: st.busy || st.phase === "loading" }));
+    return nodes;
+  }
+
+  function revokedAll() {
+    ++st.seq;
+    st.list = [];
+    st.confirm = null;
+    st.phase = "ok";
+    st.error = null;
+  }
+
+  return {
+    load: () => Promise.all([sessions.load(), loadAppDevices()]),
+    nodes: () => [...sessions.nodes(), ...appDeviceNodes()],
+    revokedAll: () => { sessions.revokedAll(); revokedAll(); },
+  };
+}
+
+function agyGroup(h, engineSelect, fields, catalog, options) {
+  const model = fields.agyModel.choice === CHOICE_DEFAULT ? "gemini-4-neon" : fields.agyModel.choice;
+  const efforts = catalog.find(m => m.id === model)?.efforts || [];
+  const group = h("fieldset", { className: "settings-field settings-aux", disabled: !options.agy?.released }, [
+    h("legend", { className: "settings-label", text: "Google Antigravity" }),
+    h("p", { className: "actions-hint", text: agyAuthText(options.agy?.auth) }),
+    engineSelect("agyModel", "Modell", [{ value: CHOICE_DEFAULT, text: catalog.length ? "Standard (gemini-4-neon)" : "Unbekannt, kein belegter Modellkatalog" }]
+      .concat(catalog.map(m => ({ value: m.id, text: m.id })))),
+    engineSelect("agyEffort", "Effort", [{ value: CHOICE_DEFAULT, text: catalog.length ? "Standard (medium)" : "Unbekannt" }]
+      .concat(efforts.map(value => ({ value, text: value })))),
+    h("p", { className: "actions-hint", text: "Nur Voller Zugriff (full) ist belegt. Budget und Werkzeuge werden hier nicht geändert." }),
+  ]);
+  if (!options.agy?.released) group.appendChild(h("p", { className: "actions-hint", text: "Auswahl bis zur Abnahme je Anmeldeart gesperrt (M15-20)." }));
+  return group;
+}
+
+function engineUsageRows(h, engine, data, result, measuredNow) {
+  const readings = data.usage?.[engine.id] || [];
+  const rows = [h("h5", { className: "settings-label", text: engine.label })];
+  const agy = (data.availability || []).find(a => a.engine === "agy")?.agy;
+  if (engine.id === "agy") for (const text of agyStatusLines(agy)) rows.push(h("p", { className: "actions-hint", text }));
+  if (engine.id === "agy" && agy?.auth !== "account") rows.push(h("p", { className: "actions-hint", text: "keine Messung in Prozent" }));
+  else if (engine.id === "api" || engine.id === "opencode") rows.push(h("p", { className: "actions-hint", text: "keine Messung in Prozent" }));
+  else if (!readings.length) rows.push(h("p", { className: "actions-hint", text: engineUsageText(null) }));
+  else for (const reading of readings) rows.push(h("p", { className: "settings-motor-reading", text: engineUsageText(reading, data.timeZone || "UTC", measuredNow) }));
+  if (result) rows.push(h("p", { className: "actions-hint settings-motor-measure-result", role: "status",
+    text: result === "measured" ? "Neu gemessen." : result === "failed" ? "Keine neue Messung erhalten. Der bisherige Stand bleibt sichtbar." : "Ohne Nachricht nicht messbar." }));
+  return rows;
+}
+
+function engineUsageNode(h, engines, e, now, quietButton, checkEngines) {
+  const data = e.data || {};
+  const list = h("ul", { className: "settings-motor-usage" });
+  for (const engine of engines) {
+    const rows = engineUsageRows(h, engine, data, e.measureResults?.[engine.id], now());
+    list.appendChild(h("li", { "data-engine": engine.id }, rows));
+  }
+  return h("div", { className: "settings-field", role: "group", "aria-labelledby": "settings-engine-usage-title" }, [
+    h("h4", { className: "settings-label", id: "settings-engine-usage-title", text: "Stand je Motor" }), list,
+    quietButton("engine-check", e.measuring ? "Misst …" : "Jetzt messen", () => void checkEngines(), { disabled: e.measuring || !!e.resetting }),
+    h("p", { className: "actions-hint", text: "Misst neu, soweit ein Motor das ohne Nachricht kann, und bewertet alle Sperren neu. Eine zeitliche Sperre ohne neue Messung wird freigegeben; Konto-Zugangssperren bleiben bestehen. Ob ein Limit wirklich frei ist, zeigt der nächste Lauf." }),
+    e.measureError ? h("p", { className: "actions-error", role: "alert", text: e.measureError }) : null,
+  ]);
+}
+
+
+function formatStarted(iso) {
+  const date = new Date(String(iso || ""));
+  if (isNaN(date.getTime())) return null;
+  const two = n => String(n).padStart(2, "0");
+  return two(date.getDate()) + "." + two(date.getMonth() + 1) + "., " + two(date.getHours()) + ":" + two(date.getMinutes()) + " Uhr";
+}
+
+/** Die Regeln bleiben auf dem Server; hier nur begrenzte Texte als Textknoten anzeigen. */
+function claudePermissionsSection(value, h, sectionNode) {
+  const hints = ["Prüft die Einstellungsdateien von Claude Code. Änderungen erfolgen von Hand."];
+  const children = [];
+  if (!value || !Array.isArray(value.warnings)) {
+    children.push(h("p", { className: "actions-hint", text: "Claude-Dateirechte sind gerade nicht prüfbar." }));
+  } else {
+    if (typeof value.catalogDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.catalogDate)) {
+      hints.push("Werkzeugliste vom " + value.catalogDate + ". Unbekannte Server werden nicht bewertet.");
+    }
+    for (const warning of value.warnings.slice(0, 100)) {
+      if (!warning || typeof warning.text !== "string") continue;
+      children.push(h("p", { className: "actions-question settings-permission-warning", text: "Warnung: " + warning.text.slice(0, 300) }));
+    }
+    if (value.truncated) children.push(h("p", { className: "actions-hint", text: "Nicht alle Befunde sind darstellbar. Den vollständigen Prüfbericht mit tybo pruefen ansehen." }));
+    else if (!value.warnings.length) children.push(h("p", { className: "actions-hint", text: value.filesRead
+      ? "Keine Auffälligkeiten in den bekannten Regeln."
+      : "Keine Claude-Einstellungsdatei gefunden. Keine Dateirechte zu bewerten." }));
+  }
+  return sectionNode("claude-permissions", "Claude-Dateirechte", hints, children);
 }
 
 /**
@@ -1276,6 +1674,9 @@ function createSettingsView(deps) {
      */
     keys: { phase: "idle", data: null, error: null, seq: 0, loadSeq: 0, loading: false, editors: new Map(), confirm: null, removing: null, rows: new Map(), restart: null, writes: new Map(), applied: new Map(), pending: new Map(), overlapped: new Set(), reconcile: new Set() },
   };
+
+  const quietButton = createQuietButton(h);
+  const appDevices = createAppDeviceSettings({ deps, h, errorText, render, focusKey, quietButton });
 
   // Bleibt beim Neuzeichnen stehen, damit die neue Position angesagt wird.
   const engineLive = h("p", { className: "visually-hidden settings-engine-live", "aria-live": "polite", "aria-atomic": "true" });
@@ -1551,6 +1952,7 @@ function createSettingsView(deps) {
       ollama: listEntries(data.ollama && data.ollama.models),
       opencode: openCodeEntries(data.opencode && data.opencode.models),
     };
+    state.agyModels = data.agy?.models || [];
     state.listErrors = { openrouter: errorOf(data.openrouter), ollama: errorOf(data.ollama), opencode: errorOf(data.opencode) };
     state.listsFailed = false;
   }
@@ -3195,6 +3597,11 @@ function createSettingsView(deps) {
     if (!eff) return "";
     const parts = [];
     const engine = ownEntry(name).engine;
+    if ((engine || agentStandardEngine()) === "agy") {
+      const auth = state.data.engineOptions?.agy?.auth;
+      const agy = state.data.settings?.engine?.agy;
+      return [engineName("agy"), agyAuthText(auth), auth === "apiKey" ? (agy?.model || "gemini-4-neon") + " · Effort " + (agy?.effort || "medium") : "Modell unbekannt"].join(" · ");
+    }
     if (engine && engine !== agentStandardEngine()) parts.push(engineName(engine));
     if (eff.model && eff.model.value) parts.push(String(eff.model.value));
     parts.push("Effort " + (eff.effort && eff.effort.value ? String(eff.effort.value) : "automatisch"));
@@ -3210,7 +3617,7 @@ function createSettingsView(deps) {
   }
 
   function agentUsesMotorSettings(f) {
-    return ["codex", "opencode"].includes(agentFormEngine(f));
+    return ["codex", "opencode", "agy"].includes(agentFormEngine(f));
   }
 
   function motorSettingsLink(text) {
@@ -3231,9 +3638,9 @@ function createSettingsView(deps) {
     select.appendChild(h("option", { value: CHOICE_DEFAULT, text: "Standard (" + engineName(agentStandardEngine()) + ")" }));
     for (const engine of state.data.engineOptions?.engines || []) {
       const availability = state.engines.data?.availability?.find(a => a.engine === engine.id);
-      const suffix = !availability ? "" : !availability.installed ? " (nicht installiert)"
+      const suffix = engine.id === "agy" ? "; " + agyAuthText(state.data.engineOptions?.agy?.auth) + (state.data.engineOptions?.agy?.released ? "" : " (nicht freigegeben)") : !availability ? "" : !availability.installed ? " (nicht installiert)"
         : availability.loggedIn === false ? " (nicht angemeldet)" : availability.loggedIn === null ? " (Anmeldung unbekannt)" : "";
-      select.appendChild(h("option", { value: engine.id, text: engine.label + suffix }));
+      select.appendChild(h("option", { value: engine.id, text: engine.label + suffix, disabled: engine.id === "agy" && !state.data.engineOptions?.agy?.released }));
     }
     select.value = f.engine;
     select.addEventListener("change", () => {
@@ -3245,6 +3652,7 @@ function createSettingsView(deps) {
     return h("div", { className: "settings-field" }, [
       h("label", { className: "settings-label", for: "settings-engine-" + name, text: "Motor" }),
       h("span", { className: "settings-select" }, [select]),
+      agentFormEngine(f) === "agy" ? h("p", { className: "actions-hint", text: agyAuthText(state.data.engineOptions?.agy?.auth) }) : null,
     ]);
   }
 
@@ -3469,20 +3877,6 @@ function createSettingsView(deps) {
   }
 
   // --- Anzeige: Agenten verwalten (Issue #51) ------------------------------------
-
-  function quietButton(key, text, handler, options) {
-    const o = options || {};
-    const button = h("button", {
-      type: "button",
-      className: o.strong ? "quiet-button action-confirm" : "quiet-button",
-      "data-focus-key": key,
-      disabled: !!o.disabled,
-      "aria-describedby": o.describedBy || null,
-      text,
-    });
-    button.addEventListener("click", handler);
-    return button;
-  }
 
   /** Kennzeichnung neben „System-Prompt": Standard, Angepasst oder Eigener Agent */
   function promptBadge(name, p) {
@@ -4527,7 +4921,7 @@ function createSettingsView(deps) {
     const f = g.fields[key];
     const id = "settings-g-engine-" + key;
     const select = h("select", { id, className: "settings-input", "data-focus-key": "g-engine:" + key, disabled: g.saving });
-    for (const o of options) select.appendChild(h("option", { value: o.value, text: o.text }));
+    for (const o of options) select.appendChild(h("option", { value: o.value, text: o.text, disabled: o.disabled || o.value === "agy" && !state.data.engineOptions?.agy?.released }));
     select.value = f.choice;
     select.addEventListener("change", () => {
       f.choice = select.value;
@@ -4561,7 +4955,7 @@ function createSettingsView(deps) {
     const ul = h("ul", { className: "settings-keys settings-engines", "aria-label": "Verfügbarkeit der Motoren" });
     for (const a of list) {
       if (!a || typeof a.engine !== "string") continue;
-      const ready = a.installed === true && a.loggedIn === true;
+      const ready = a.engine === "agy" ? a.ready === true : a.installed === true && a.loggedIn === true;
       const item = h("li", { "data-set": ready ? "true" : "false", "data-engine": a.engine }, [
         h("span", { className: "settings-key-name", text: typeof a.label === "string" ? a.label : engineName(a.engine) }),
         h("span", { className: "settings-key-state", text: engineAvailabilityText(a) }),
@@ -4702,6 +5096,7 @@ function createSettingsView(deps) {
 
   function engineFormModel(engine) {
     const fields = globalForm("engine").fields;
+    if (engine === "agy") return fields.agyModel.choice === CHOICE_DEFAULT ? (state.data.engineOptions?.agy?.auth === "apiKey" ? "gemini-4-neon" : null) : fields.agyModel.choice;
     if (engine === "codex") return fields.codexModel.text.trim() || null;
     if (engine === "opencode") {
       const f = fields.opencodeModel;
@@ -4718,6 +5113,7 @@ function createSettingsView(deps) {
   }
 
   function enginePaidLabel(stage) {
+    if (stage.engine === "agy") return agyAuthText(state.data.engineOptions?.agy?.auth);
     return stage.engine === "api" || (stage.engine === "opencode" && (engineFormModel("opencode") || "").startsWith("openrouter/")) ? "zahlt je Verbrauch" : "";
   }
 
@@ -4756,7 +5152,7 @@ function createSettingsView(deps) {
       seen.add(id);
       const name = engineName(stage.engine);
       const details = h("div", { className: "settings-motor-details" }, [
-        index === 0 ? engineSelect("default", "Standard-Motor", [{ value: CHOICE_DEFAULT, text: engineDefaultLabel() }].concat(engineList().map(e => ({ value: e.id, text: e.label }))))
+        index === 0 ? engineSelect("default", "Standard-Motor", [{ value: CHOICE_DEFAULT, text: engineDefaultLabel() }].concat(engineList().map(e => ({ value: e.id, text: e.label + (e.id === "agy" ? "; " + agyAuthText(state.data.engineOptions?.agy?.auth) : "") }))))
           : h("span", { className: "settings-motor-name", text: name }),
         h("span", { className: "settings-motor-model", "data-focus-key": "engine-model:" + index, text: engineModelLabel(stage) }),
         h("span", { className: "actions-hint settings-motor-paid", "data-focus-key": "engine-paid:" + index, text: enginePaidLabel(stage) }),
@@ -4817,7 +5213,8 @@ function createSettingsView(deps) {
     if (g.fields.backups.stages.length >= 4) nodes.push(h("p", { className: "actions-hint", text: "Höchstens vier Ersatzstufen sind möglich." }));
     if (!add.open) return h("div", { className: "settings-field" }, nodes);
     const select = h("select", { id: "settings-engine-add-engine", className: "settings-input", "data-focus-key": "engine-add-engine", disabled: g.saving });
-    for (const engine of ENGINE_BACKUP_ENGINES) select.appendChild(h("option", { value: engine, text: engineName(engine) }));
+    const engines = state.data.engineOptions?.agy?.released ? [...ENGINE_BACKUP_ENGINES, "agy"] : ENGINE_BACKUP_ENGINES;
+    for (const engine of engines) select.appendChild(h("option", { value: engine, text: engineName(engine) + (engine === "agy" ? "; " + agyAuthText(state.data.engineOptions.agy.auth) : "") }));
     select.value = add.engine;
     select.addEventListener("change", () => { add.engine = select.value; add.error = null; render(); });
     nodes.push(h("label", { className: "settings-label", for: "settings-engine-add-engine", text: "Motor der Ersatzstufe" }), h("span", { className: "settings-select" }, [select]));
@@ -4849,29 +5246,6 @@ function createSettingsView(deps) {
     if (add.error) nodes.push(h("p", { className: "actions-error", role: "alert", text: add.error }));
     nodes.push(h("p", { className: "actions-hint", text: "Die Anthropic API bleibt eine Wahl von Hand und springt nie von selbst ein." }));
     return h("div", { className: "settings-field settings-motor-add" }, nodes);
-  }
-
-  function engineUsageNode() {
-    const e = state.engines;
-    const data = e.data || {};
-    const list = h("ul", { className: "settings-motor-usage" });
-    for (const engine of engineList()) {
-      const readings = data.usage?.[engine.id] || [];
-      const rows = [h("h5", { className: "settings-label", text: engine.label })];
-      if (engine.id === "api" || engine.id === "opencode") rows.push(h("p", { className: "actions-hint", text: "keine Messung in Prozent" }));
-      else if (!readings.length) rows.push(h("p", { className: "actions-hint", text: engineUsageText(null) }));
-      else for (const reading of readings) rows.push(h("p", { className: "settings-motor-reading", text: engineUsageText(reading, data.timeZone || "UTC", now()) }));
-      const result = e.measureResults?.[engine.id];
-      if (result) rows.push(h("p", { className: "actions-hint settings-motor-measure-result", role: "status",
-        text: result === "measured" ? "Neu gemessen." : result === "failed" ? "Keine neue Messung erhalten. Der bisherige Stand bleibt sichtbar." : "Ohne Nachricht nicht messbar." }));
-      list.appendChild(h("li", { "data-engine": engine.id }, rows));
-    }
-    return h("div", { className: "settings-field", role: "group", "aria-labelledby": "settings-engine-usage-title" }, [
-      h("h4", { className: "settings-label", id: "settings-engine-usage-title", text: "Stand je Motor" }), list,
-      quietButton("engine-check", e.measuring ? "Misst …" : "Jetzt messen", () => void checkEngines(), { disabled: e.measuring || !!e.resetting }),
-      h("p", { className: "actions-hint", text: "Misst neu, soweit ein Motor das ohne Nachricht kann, und bewertet alle Sperren neu. Eine Sperre ohne neue Messung wird freigegeben; ob das Limit wirklich frei ist, zeigt der nächste Lauf." }),
-      e.measureError ? h("p", { className: "actions-error", role: "alert", text: e.measureError }) : null,
-    ]);
   }
 
   function openRouterKeyNode() {
@@ -4982,10 +5356,11 @@ function createSettingsView(deps) {
       availabilityNode(),
       engineOrderNode(),
       engineAddNode(),
-      engineUsageNode(),
+      engineUsageNode(h, engineList(), state.engines, now, quietButton, checkEngines),
       openRouterKeyNode(),
       engineAutoNode(),
       codex,
+      engineList().some(e => e.id === "agy") ? agyGroup(h, engineSelect, globalForm("engine").fields, state.agyModels || [], options) : null,
       // Nur, wenn der Server OpenCode als wählbar nennt (ältere Antworten kennen engine.opencode nicht)
       engineList().some(e => e.id === "opencode") ? openCodeGroup(options) : null,
       ...globalSaveNodes("engine"),
@@ -5788,13 +6163,6 @@ function createSettingsView(deps) {
     return [h("dt", { text: term }), h("dd", { text: value })];
   }
 
-  function formatStarted(iso) {
-    const date = new Date(String(iso || ""));
-    if (isNaN(date.getTime())) return null;
-    const two = n => String(n).padStart(2, "0");
-    return two(date.getDate()) + "." + two(date.getMonth() + 1) + "., " + two(date.getHours()) + ":" + two(date.getMinutes()) + " Uhr";
-  }
-
   function intakeFact(v) {
     if (!v || typeof v !== "object" || typeof v.state !== "string") return [];
     if (v.state === "ok") return [fact("Telegram-Eingang", "läuft")];
@@ -5863,7 +6231,7 @@ function createSettingsView(deps) {
     let hasTools = false;
     for (const a of engines) {
       if (!a || typeof a.engine !== "string") continue;
-      const ready = a.installed === true && a.loggedIn === true;
+      const ready = a.engine === "agy" ? a.ready === true : a.installed === true && a.loggedIn === true;
       const summary = engineToolsSummary(a.engine, a.tools);
       const heading = [
         h("span", { className: "settings-key-name", text: typeof a.label === "string" ? a.label : a.engine }),
@@ -5957,8 +6325,9 @@ function createSettingsView(deps) {
       const { status, data } = await deps.api("POST", "/api/logout-all", { keepCurrent: flow.keepCurrent });
       if (status === 200 && data && data.ok) {
         if (data.loggedOut) { deps.goToLogin(); return; }
+        appDevices.revokedAll();
         flow.step = "done";
-        flow.message = "Die anderen Geräte sind abgemeldet. Dieses Gerät bleibt angemeldet.";
+        flow.message = "Die anderen Browser sind abgemeldet und alle gekoppelten Apps widerrufen. Dieser Browser bleibt angemeldet.";
       } else {
         flow.step = "failed";
         flow.message = errorText(data, "Die Geräte konnten nicht abgemeldet werden.");
@@ -5974,7 +6343,7 @@ function createSettingsView(deps) {
   function logoutSection() {
     const flow = state.logoutFlow;
     const busy = flow.step === "busy";
-    const nodes = [];
+    const nodes = appDevices.nodes();
     if (flow.step === "confirm" || busy) {
       const select = h("select", { id: "logout-current", className: "settings-input", "data-focus-key": "status-logout-current", disabled: busy }, [
         h("option", { value: "keep", text: "Angemeldet bleiben" }),
@@ -5984,7 +6353,7 @@ function createSettingsView(deps) {
       select.addEventListener("change", () => { flow.keepCurrent = select.value === "keep"; });
       nodes.push(
         h("p", { className: "actions-question", text: "Alle Geräte abmelden?" }),
-        h("p", { className: "actions-hint", text: "Die anderen Geräte verlieren sofort den Zugang. Ihre offenen Telefonhörer-Gespräche enden." }),
+        h("p", { className: "actions-hint", text: "Die anderen Browser und alle gekoppelten Apps verlieren sofort den Zugang. Offene Telefonhörer-Gespräche der abgemeldeten Browser enden." }),
         h("div", { className: "settings-field" }, [
           h("label", { className: "settings-label", for: "logout-current", text: "Dieses Gerät" }),
           h("span", { className: "settings-select" }, [select]),
@@ -6014,7 +6383,7 @@ function createSettingsView(deps) {
         }),
       ]));
     }
-    nodes.push(h("p", { className: "actions-hint", text: "Ein verlorenes Gerät zusätzlich unter Benachrichtigungen → Andere Geräte entfernen, damit es keine Benachrichtigungen mehr erhält." }));
+    nodes.push(h("p", { className: "actions-hint", text: "Beim Widerruf einer App enden auch ihre Mitteilungen. Ein verlorenes Browser-Gerät zusätzlich unter Benachrichtigungen → Andere Geräte entfernen." }));
     nodes.push(h("p", { className: "actions-hint" }, [
       h("span", { text: "Nur diesen Browser abmelden: " }),
       h("a", { href: settingsHash("geraet"), text: "Gerät → Abmelden" }),
@@ -6337,7 +6706,7 @@ function createSettingsView(deps) {
       disabled: !!st.loading,
       text: st.loading ? "Lädt …" : "Aktualisieren",
     });
-    refresh.addEventListener("click", () => void loadStatus());
+    refresh.addEventListener("click", () => { void loadStatus(); void appDevices.load(); });
     if (!st.data) {
       if (st.phase === "failed") return [h("p", { className: "actions-error", role: "alert", text: st.error || SETTINGS_TEXT.statusFailed }), refresh, logoutSection()];
       return [h("p", { className: "settings-empty", text: "Lädt …" }), logoutSection()];
@@ -6355,6 +6724,7 @@ function createSettingsView(deps) {
         refresh,
       ]),
       statusFacts(st.data),
+      claudePermissionsSection(st.data.claudePermissions, h, sectionNode),
       engineStatusSection(st.data.engines),
       keysSection(st.data.keys),
       restartSection(),
@@ -6477,6 +6847,7 @@ function createSettingsView(deps) {
     }
     // Status bei jedem Öffnen des Reiters frisch; wartet ein Neustart, geht das Nachfragen weiter
     if (state.tab === "status" && (!wasOpen || previousTab !== "status")) {
+      void appDevices.load();
       void loadStatus().then(() => scheduleStatusPoll());
     }
     if (wasOpen && state.tab === "agenten" && previousTab !== "agenten") void loadEngines();

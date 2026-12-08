@@ -16,6 +16,9 @@
  *   Safari ohne Range nichts abspielt, nach denselben Prüfungen. HTML inline nur
  *   mit SANDBOXED_HTML_CSP: Die Seite läuft ohne eigenen Ursprung, kommt also
  *   weder an Sitzung noch an die API. Einbetten darf sie nur die eigene Seite.
+ *   PDF (Issue #1013) inline nur, wenn Endung, festgehaltener Typ und die
+ *   ersten Bytes (%PDF-) passen, mit SANDBOXED_PDF_CSP für den eingebauten
+ *   Betrachter des Browsers in einem eigenen Tab; einbetten darf sie niemand.
  *
  * Reine Web-Seite: nichts aus src/lib. Die echte FileSource baut
  * src/web/bot-files.ts für src/bot.ts.
@@ -87,6 +90,19 @@ export const SANDBOXED_HTML_CSP =
   "img-src data: blob: https:; media-src data: blob:; font-src data: https:; " +
   "base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
+/**
+ * PDF aus Meldungen im eingebauten Betrachter (Issue #1013): sandbox ohne
+ * jede Freigabe, also kein Ursprung, keine Skripte der Datei, keine Formulare,
+ * keine Navigation der Seite; default-src 'none' lädt nichts nach. Am
+ * 4.12.2026 geprüft: Chrome, Firefox (pdf.js), Safari auf iOS 27.1 und
+ * WKWebView zeigen damit alle Seiten. Eingebettet wird die Datei nirgends,
+ * auch nicht von der eigenen Seite: iOS zeigt im iframe nur die erste Seite.
+ */
+export const SANDBOXED_PDF_CSP =
+  "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+const PDF_TYPE = "application/pdf";
+
 /** Bildtyp mit Vorschau für einen Dateinamen, sonst null */
 export function inlineImageType(name: string): string | null {
   return INLINE_TYPES[extname(name).toLowerCase()] ?? null;
@@ -119,6 +135,8 @@ function magicMatches(type: string, head: Uint8Array): boolean {
       return ascii(0, 4) === "fLaC";
     case "video/webm":
       return head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3;
+    case PDF_TYPE:
+      return ascii(0, 5) === "%PDF-";
     default:
       return false;
   }
@@ -222,7 +240,7 @@ function mediaResponse(path: string, type: string, disposition: string, range: s
  * Antwort für eine gefundene Datei; null, wenn sie in der Ablage fehlt oder
  * nicht ausgeliefert werden darf (dann 404). displayName: Name für den
  * Download, wenn er vom Namen in der Ablage abweicht (Anhänge, Issue #72).
- * rich: Datei aus einer Meldung, Audio, Video und HTML dürfen inline.
+ * rich: Datei aus einer Meldung, Audio, Video, HTML und PDF dürfen inline.
  */
 export async function serveOutboxFile(
   dir: string,
@@ -247,6 +265,22 @@ export async function serveOutboxFile(
           "X-Frame-Options": "SAMEORIGIN",
         },
       });
+    }
+    if (extension === ".pdf" && file.mime === PDF_TYPE) {
+      try {
+        if (magicMatches(PDF_TYPE, await readHead(resolved.path))) {
+          return new Response(Bun.file(resolved.path), {
+            headers: {
+              "Content-Type": PDF_TYPE,
+              "Content-Disposition": contentDisposition("inline", shownName),
+              "X-Content-Type-Options": "nosniff",
+              "Content-Security-Policy": SANDBOXED_PDF_CSP,
+            },
+          });
+        }
+      } catch {
+        return null;
+      }
     }
     const mediaType = MEDIA_TYPES[extension];
     if (mediaType && file.mime.split("/")[0] === mediaType.split("/")[0]) {

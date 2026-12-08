@@ -75,6 +75,8 @@ export interface SetupField {
   help: string;
   /** Wo man den Wert bekommt */
   link?: string;
+  /** Mehrere benannte Quellen, etwa FAQ und Bedingungen einer Bestätigung. */
+  links?: { label: string; url: string }[];
   /** Pflicht, wenn noch kein Wert vorhanden ist */
   required?: boolean;
   choices?: FieldChoice[];
@@ -91,6 +93,8 @@ export interface SetupField {
   choicesFrom?(values: SetupValues, ctx: SetupContext): Promise<ChoicesResult>;
   /** Gilt nur für diesen Lauf: nie in .env, nie „gesetzt“, geschwärzt wie secret */
   transient?: true;
+  /** Nicht geheimes Textfeld bestimmt Sichtbarkeit auch ohne Ablauf; Eingabe nur zur lokalen view-Prüfung senden. */
+  viewValue?: true;
   /** Nur zeigen und prüfen, wenn das zutrifft (Werte: vorhandene plus eingegebene) */
   visible?(values: SetupValues): boolean;
   /** Prüfregel für einen nicht leeren Wert; Fehlertext ohne den Wert */
@@ -226,17 +230,7 @@ export function runsAsFlow(step: Pick<SetupStep, "run" | "runWhen">, merged: Set
 // Werte
 // ---------------------------------------------------------------------------
 
-/** Platzhalter aus .env.example zählen nicht als gesetzt */
-export function isPlaceholder(value: string): boolean {
-  const v = value.trim().toLowerCase();
-  return v.startsWith("your_") || v.includes("_here") || v === "your name";
-}
-
-/** Gesetzter Wert oder undefined (leer und Platzhalter zählen nicht) */
-export function presentValue(env: Record<string, string | undefined>, name: string): string | undefined {
-  const v = env[name]?.trim();
-  return v && !isPlaceholder(v) ? v : undefined;
-}
+export { isPlaceholder, presentValue } from "../lib/env-values";
 
 /** Eingaben ohne leere Felder, getrimmt */
 export function enteredValues(values: SetupValues): SetupValues {

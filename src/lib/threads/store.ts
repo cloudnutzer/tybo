@@ -113,7 +113,10 @@ export function threadsEnabled(env: Record<string, string | undefined> = process
 export const THREADS_OPEN_MAX = 200;
 export const THREADS_CLOSED_KEEP_MS = 30 * 24 * 3_600_000;
 
-/** Abschlussgründe (Issue #291, #292); "limit" kommt aus der Obergrenze */
+/**
+ * Abschlussgründe (Issue #291, #292); "limit" kommt aus der Obergrenze,
+ * "anderswo erledigt" aus der Prüfung vor einer Erinnerung (recheck.ts)
+ */
 export const CLOSED_REASON = {
   answered: "beantwortet",
   manual: "von Hand",
@@ -122,6 +125,7 @@ export const CLOSED_REASON = {
   dropped: "nicht mehr wichtig",
   noAnswer: "keine Antwort",
   gone: "Gespräch weg",
+  doneElsewhere: "anderswo erledigt",
 } as const;
 
 const ID_LENGTH = 10;

@@ -112,7 +112,7 @@ describe("Wechsel merken", () => {
   test("resolveEngine reicht nur Bereitschaft weiter: Gesprächswunsch, Agenten-Modell und tried ändern announced nicht", async () => {
     settings.agents = { research: { model: "opus" } };
     settings.engine!.topics = { "topic:codex": "codex" };
-    const choiceDeps = { ...deps, readUsage: async () => ({ claude: [], codex: [], opencode: [], api: [] }), checkSwitch: checkSwitchNotices };
+    const choiceDeps = { ...deps, readUsage: async () => ({ claude: [], codex: [], opencode: [], api: [], agy: [] }), checkSwitch: checkSwitchNotices };
     await resolveEngine("topic:codex", choiceDeps, { agentName: "research" });
     await settleSwitchNoticesForTests();
     expect(pending()).toHaveLength(0);

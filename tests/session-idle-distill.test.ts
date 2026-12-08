@@ -8,8 +8,48 @@ import { IDLE_DISTILL_MAX_AGE_MS, isIdleDistillCandidate, listStoredSessions, re
 import { distillBlock, distillSession, setPendingReviewsFileForTests, setReviewNotifier, shouldDistill } from "../src/lib/session-distill";
 import { getSettingsPath, setSettingsPath } from "../src/lib/settings";
 import { setMemoryFailureNotice } from "../src/lib/memory";
+import { agySidepath } from "./agy-sidepath-fixture";
 
 const HOUR = 3_600_000;
+
+test.each(["budget_exhausted", "budget_unavailable", "account_blocked", "access_unreadable"] as const)(
+  "agy-Idle: %s ohne Ersatzstufen lässt Kandidaten liegen, 0 Spawns und fester Loggrund", async reason => {
+    const s = agySidepath(reason.startsWith("budget") ? "apiKey" : "account");
+    try {
+      if (reason === "budget_exhausted") process.env.DAILY_API_BUDGET = "0";
+      if (reason === "budget_unavailable") process.env.BUDGET_DB_PATH = s.dir;
+      if (reason === "account_blocked") s.block();
+      if (reason === "access_unreadable") {
+        await mkdir(join(s.dir, "data"), { recursive: true });
+        await writeFile(join(s.dir, "data", "agy-access"), "synthetischer-privatmarker");
+      }
+      await seed([{ ...s.session, startedAt: NOW - 24 * HOUR, lastActivity: NOW - 19 * HOUR }]);
+      const before = await readFile(file, "utf8");
+      const logs: string[] = [];
+      const { runner } = rig({ distill: session => distillSession(session, s.distill), log: line => { logs.push(line); } });
+      expect(await runner.tick()).toBe(0);
+      expect(await readFile(file, "utf8")).toBe(before);
+      expect(await listStoredSessions()).toHaveLength(1);
+      expect(s.fake.modelSpawns).toHaveLength(0);
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).toContain(reason);
+      expect(logs[0]).not.toContain("synthetischer-privatmarker");
+      expect(logs[0]).not.toContain(process.env.GEMINI_API_KEY!);
+      expect(logs[0]).not.toContain(process.env.AGY_ACCOUNT_EMAIL!);
+    } finally { s.restore(); }
+  });
+
+test("agy-Idle: account mit leerem Dollarbudget entnimmt genau einen Kandidaten und startet einmal", async () => {
+  const s = agySidepath("account");
+  try {
+    process.env.DAILY_API_BUDGET = "0"; s.reply();
+    await seed([{ ...s.session, startedAt: NOW - 24 * HOUR, lastActivity: NOW - 19 * HOUR }]);
+    const { runner } = rig({ distill: session => distillSession(session, s.distill) });
+    expect(await runner.tick()).toBe(1);
+    expect(await listStoredSessions()).toHaveLength(0);
+    expect(s.fake.modelSpawns).toHaveLength(1);
+  } finally { s.restore(); }
+});
 const NOW = Date.parse("2026-11-25T12:00:00Z");
 let dir: string;
 let file: string;

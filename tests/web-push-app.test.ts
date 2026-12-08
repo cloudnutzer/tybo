@@ -15,6 +15,7 @@ import { resolve } from "node:path";
 import { TYBO_BRAND } from "./brand-fixture";
 
 const source = await readFile(resolve(import.meta.dir, "..", "src", "web", "public", "push.js"), "utf8");
+const shellSource = await readFile(resolve(import.meta.dir, "../src/web/public/shell.js"), "utf8");
 const PUBLIC_KEY = "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8";
 const ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 const OTHER = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
@@ -63,7 +64,7 @@ function button(nodes: El[], label: string): El | undefined {
 
 function load() {
   const window: any = { TYBO_BRAND };
-  const api = new Function("window", "document", "atob", source + "\nreturn { pushEnvironment, pushViewState, createPushSettings, syncPushSubscription, PUSH_DEVICE_KEY, PUSH_OFF_PENDING_KEY, PUSH_TEXT };")(
+  const api = new Function("window", "document", "atob", shellSource + "\n" + source + "\nreturn { pushEnvironment, pushViewState, createPushSettings, syncPushSubscription, PUSH_DEVICE_KEY, PUSH_OFF_PENDING_KEY, PUSH_TEXT };")(
     window, undefined, atob,
   );
   return { window, api };
@@ -173,6 +174,66 @@ function getHandler(devices: unknown[], extra: Record<string, unknown> = {}) {
 }
 
 describe("Zustände", () => {
+  for (const secure of [false, true]) for (const available of [false, true]) {
+    test(`Apple-Hinweis vor Browser- und Serverzustand: sicher=${secure}, Web Push=${available}`, async () => {
+      const b = browser({ secure, ua: IPHONE_UA + " tyboiOS/1.0", standalone: true, permission: "denied" });
+      b.win.document = { documentElement: { getAttribute: () => "ios" } };
+      const s = await settings(b, fakeApi({ "GET /api/push": getHandler([], { available, publicKey: available ? PUBLIC_KEY : null, reason: "Web Push fehlt" }) }));
+      const text = texts(s.nodes());
+      expect(text).toContain("über Apple, sobald die App gekoppelt ist");
+      expect(text).toContain("Bis dahin erhältst du sie über Telegram");
+      expect(text).toContain("Andere Geräte");
+      expect(text).not.toMatch(/Home-Bildschirm|https:|blockiert|Web Push fehlt/);
+      expect(all(s.nodes()).some(n => n.props.role === "radiogroup")).toBe(false);
+    });
+  }
+
+  test("Apple-Hinweis bleibt beim Laden und bei API-Fehlern sichtbar", async () => {
+    const { api } = load();
+    const win = { document: { documentElement: { getAttribute: () => "ios" } } };
+    const view = api.createPushSettings({ api: async () => { throw new Error("offline"); }, win, storage: null, h, sectionNode });
+    expect(texts(view.nodes())).toContain("über Apple");
+    await view.load();
+    expect(texts(view.nodes())).toContain("über Apple");
+    expect(texts(view.nodes())).toContain("konnten nicht geladen werden");
+    expect(button(view.nodes(), "Erneut laden")).toBeDefined();
+  });
+
+  test("native Hülle lässt vorhandenes Web-Push-Abo samt ausstehendem Ausschalten unberührt", async () => {
+    const b = browser({ subscription: fakeSubscription(), storage: { "tybo-push-device": ID, "tybo-push-off-pending": ID } });
+    b.win.document = { documentElement: { getAttribute: () => "ios" } };
+    let workerReads = 0;
+    Object.defineProperty(b.win.navigator, "serviceWorker", { get() { workerReads++; throw new Error("kein Zugriff"); } });
+    const server = fakeApi({ "GET /api/push": getHandler([DEVICE]) });
+    const { api } = load();
+    expect(await api.syncPushSubscription({ api: server.api, win: b.win, storage: b.storage })).toBe("skipped");
+    const s = await settings(b, server);
+    await s.view.enable();
+    expect(server.calls.map(c => c.method)).toEqual(["GET"]);
+    expect(b.current()!.unsubscribed).toBe(0);
+    expect(b.store.get("tybo-push-device")).toBe(ID);
+    expect(b.store.get("tybo-push-off-pending")).toBe(ID);
+    expect(b.asked).toEqual([]);
+    expect(s.view.state.deviceId).toBeNull();
+    // Die Umgebungsabfrage braucht in der Hülle ebenfalls keinen Worker.
+    expect(workerReads).toBe(0);
+  });
+
+  test.each([false, true])("native Hülle unterdrückt Web-Push-Hinweise auch mit standalone=%s", async standalone => {
+    const b = browser({ ua: IPHONE_UA + " tyboiOS/1.0", standalone });
+    b.win.document = { documentElement: { getAttribute: () => "ios" } };
+    const s = await settings(b, fakeApi({ "GET /api/push": getHandler([OTHER_DEVICE]) }));
+    const nodes = s.nodes();
+    expect(texts(nodes)).not.toContain("Home-Bildschirm");
+    expect(all(nodes).some(n => n.props.role === "radiogroup")).toBe(false);
+    expect(button(nodes, "Test senden")).toBeUndefined();
+    expect(b.asked).toEqual([]);
+    expect(b.subscribeCalls).toEqual([]);
+    // Der User-Agent allein ändert den bisherigen Browserweg nicht.
+    delete b.win.document;
+    expect(all(s.nodes()).some(n => n.props["data-push-state"] === (standalone ? "off" : "ios-install"))).toBe(true);
+  });
+
   test("pushViewState in der Reihenfolge des Browsers", () => {
     const { api } = load();
     const env = { secure: true, supported: true, ios: false, standalone: false, permission: "default" };
@@ -624,4 +685,41 @@ describe("Was sich meldet (Issue #226)", () => {
     const s = await settings(b, server);
     expect(all(s.nodes()).some(n => n.props["data-push-setting"])).toBe(false);
   });
+});
+
+test.each([false, true])("iPhone-Apps ohne Web Push (Hülle=%s): vier eigene Schalter, kein Test, Entfernen nur der Mitteilungen", async shell => {
+  const app = { ...OTHER_DEVICE, kind: "apns", settings: { replies: true, choices: true, notices: false, preview: false } };
+  const second = { ...app, id: THIRD, name: "Zweite App" };
+  const server = fakeApi({
+    "GET /api/push": getHandler([app, second], { available: false }),
+    [`PATCH /api/push/subscriptions/${OTHER}`]: body => {
+      Object.assign(app.settings, body.settings);
+      return { status: 200, data: { device: app } };
+    },
+    [`DELETE /api/push/subscriptions/${OTHER}`]: () => ({ status: 200, data: { removed: true } }),
+  });
+  const b = browser({ supported: false, secure: false, ua: IPHONE_UA + " tyboiOS/1.0", standalone: true });
+  if (shell) b.win.document = { documentElement: { getAttribute: () => "ios" } };
+  const s = await settings(b, server);
+  const row = () => all(s.nodes()).find(n => n.props["data-device"] === OTHER)!;
+  expect(texts(s.nodes())).toContain("Andere Geräte");
+  expect(texts([row()])).toContain("iPhone-App");
+  expect(texts([row()])).toContain("Die App bleibt gekoppelt.");
+  expect(button(s.nodes(), "Test senden")).toBeUndefined();
+  const labels = all(s.nodes()).filter(n => n.props.id?.startsWith("push-setting-")).map(n => n.props.id);
+  expect(new Set(labels).size).toBe(8);
+  for (const key of ["replies", "choices", "notices", "preview"] as const) {
+    const previous = app.settings[key];
+    const group = all([row()]).find(n => n.props["data-push-setting"] === key)!;
+    button([group], previous ? "Aus" : "An")!.listeners.click();
+    await new Promise(r => setTimeout(r, 0));
+    expect(server.calls.at(-1)).toEqual({ method: "PATCH", path: `/api/push/subscriptions/${OTHER}`, body: { settings: { [key]: !previous } } });
+    expect(app.settings[key]).toBe(!previous);
+  }
+  button([row()], "Entfernen")!.listeners.click();
+  expect(texts([row()])).toContain("Mitteilungen entfernen?");
+  button([row()], "Entfernen")!.listeners.click();
+  await new Promise(r => setTimeout(r, 0));
+  expect(row()).toBeUndefined();
+  expect(all(s.nodes()).some(n => n.props["data-device"] === THIRD)).toBe(true);
 });

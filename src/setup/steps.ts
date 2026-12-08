@@ -140,6 +140,8 @@ export async function existingFieldValues(step: SetupStep, ctx: SetupContext): P
   // Ja/Nein braucht aufgelöste Wahrheitswerte: Session-Modus statt resume/off,
   // K3 mit Dateivorrang und der exakten .env-Regel (nur false schaltet ab).
   if (step.id === "modelle") {
+    // AGY_AUTH darf weder abgeleitet noch als ungültiger Rohwert zurückkommen.
+    if (out.AGY_AUTH !== "apiKey" && out.AGY_AUTH !== "account") delete out.AGY_AUTH;
     for (const name of ["SESSION_MODE", "FALLBACK_K3"]) {
       if (elsewhere[name] !== undefined) out[name] = elsewhere[name];
     }

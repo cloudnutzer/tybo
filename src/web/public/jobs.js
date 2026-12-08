@@ -40,12 +40,14 @@
       if (target) target.focus();
     }
     function entry() {
-      const count = state.data ? state.data.waiting || state.data.running || 0 : 0;
+      const count = state.data ? state.data.waiting || (state.data.running + (state.data.queued || 0)) : 0;
       el.count.hidden = !count;
       el.count.textContent = count ? String(count) : "";
       const waiting = !!state.data && state.data.waiting > 0;
       el.count.setAttribute("data-waiting", String(waiting));
-      el.count.setAttribute("aria-label", count + (waiting ? " Jobs warten auf dich" : " Jobs laufen"));
+      const label = waiting ? count + " Jobs warten auf dich" : state.data && state.data.queued
+        ? state.data.running + " Jobs laufen, " + state.data.queued + " warten auf Platz" : count + " Jobs laufen";
+      el.count.setAttribute("aria-label", label);
     }
     function schedule() {
       clearTimeout(state.timer);
@@ -87,6 +89,9 @@
       heading.appendChild(status);
       li.appendChild(heading);
       li.appendChild(node("p", "thread-meta", "Arbeitszeit " + j.duration + " · Lauf " + j.run + " · " + j.conversation.name));
+      const placement = [j.phase === "queued" && j.queuePosition ? "Position " + j.queuePosition : "",
+        j.slot === "simulator" ? "Simulator-Platz" : "", j.immediate ? "Dringend (--sofort)" : ""].filter(Boolean);
+      if (placement.length) li.appendChild(node("p", "thread-meta", placement.join(" · ")));
       const busy = state.pending.has(j.id) || !!state.error;
       if (j.question) {
         const q = j.question;
@@ -136,7 +141,7 @@
         const confirm = node("div", "settings-routine-confirm");
         confirm.setAttribute("role", "group");
         confirm.setAttribute("aria-label", "Job stoppen");
-        confirm.appendChild(node("p", "", "„" + j.title + "“ stoppen? Dieser Job kann danach nicht fortgesetzt werden."));
+        confirm.appendChild(node("p", "", "„" + j.title + "“ stoppen? Dieser Job kann danach nicht fortgesetzt werden." + (j.phase === "queued" ? " Bei Bedarf einen neuen Job starten." : "")));
         const buttons = node("div", "settings-actions job-actions");
         buttons.appendChild(button("Abbrechen", j.id + ":cancel", () => { state.confirm = null; render(); focus(j.id + ":stop"); }, busy));
         buttons.appendChild(button(busy ? "Wird gestoppt…" : "Job stoppen", j.id + ":confirm", () => background(act(j, "stop")), busy));
@@ -175,7 +180,7 @@
       else if (!state.data.jobs.length) el.body.appendChild(node("p", "settings-empty", "Keine Hintergrund-Jobs. Lange Aufträge kannst du im Gespräch beauftragen."));
       else {
         /** @type {[string, (job: BrowserJob) => boolean][]} */
-        const groups = [ ["Warten auf dich", j => j.phase === "waiting"], ["In Arbeit", j => j.phase === "starting" || j.phase === "running"], ["Zuletzt beendet", j => j.phase === "ended"] ];
+        const groups = [ ["Warten auf dich", j => j.phase === "waiting"], ["Warten auf Platz", j => j.phase === "queued"], ["In Arbeit", j => j.phase === "starting" || j.phase === "running"], ["Zuletzt beendet", j => j.phase === "ended"] ];
         for (const [label, matches] of groups) {
           const jobs = state.data.jobs.filter(matches);
           if (!jobs.length) continue;

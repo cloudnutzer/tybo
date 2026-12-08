@@ -84,6 +84,10 @@ export function selectTests(root: string, changed: string[], limit = MAX_FAST_FI
         const database = graph.dependents(["tests/pg-harness.ts"]);
         hits.push(...tests.filter(test => database.has(test)));
       }
+      // Neue, auch rückdatierte Migrationen haben noch keinen Pfadleser im Importgraphen.
+      if (file.startsWith("db/migrations/") && file.endsWith(".sql")) {
+        hits.push(...tests.filter(test => test === "tests/schema-rollback-guard.test.ts"));
+      }
     }
     if (!hits.length) uncovered.push(file);
     for (const test of hits) selected.add(test);

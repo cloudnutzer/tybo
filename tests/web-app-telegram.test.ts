@@ -54,7 +54,7 @@ class FakeEventSource {
 }
 
 type Message = { id: string; role: string; text: string; html?: string; createdAt: string; agent?: string };
-type Entry = { id: string; title?: string; agent: string; lastActivity?: string | null; updatedAt?: string };
+type Entry = { id: string; title?: string; agent: string; lastActivity?: string | null; updatedAt?: string | null; closed?: boolean };
 
 const DAY = 24 * 60 * 60 * 1000;
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
@@ -111,7 +111,7 @@ function setup(options: Options = {}) {
   const clearTimeout = (id: number) => { timers.delete(id); };
 
   const server = {
-    conversations: options.conversations ?? [{ id: "c1", agent: "general", title: "Betrieb", updatedAt: ago(5 * 60 * 1000) }],
+    conversations: options.conversations ?? [{ id: "c1", agent: "general", title: "Betrieb", updatedAt: ago(2 * 60 * 1000) }],
     telegram: "telegram" in options ? options.telegram : { dm: null, topics: [] },
     history: options.history ?? {},
     web: options.web ?? { c1: [{ id: "w1", role: "user", text: "Hallo", createdAt: "2026-09-23T10:00:00.000Z" }] },
@@ -158,7 +158,8 @@ function setup(options: Options = {}) {
         }
         const before = m[2] === undefined ? null : decodeURIComponent(m[2]);
         const all = server.history[id];
-        const older = before === null ? all : all.filter(x => x.createdAt < before);
+        const [beforeAt, beforeId] = before?.split("|") ?? [];
+        const older = before === null ? all : all.filter(x => x.createdAt < beforeAt || (x.createdAt === beforeAt && x.id < (beforeId ?? "")));
         const page = older.slice(-50);
         const body = { messages: page, hasMore: older.length > page.length, running: !!server.running[id] };
         if (before !== null && server.holdOlder) {
@@ -223,11 +224,12 @@ const DM: Entry = { id: "dm", title: "Direktchat", agent: "general", lastActivit
 // Reine Hilfsfunktionen
 // ---------------------------------------------------------------------------
 
-const helpers = new Function("document", "window", `${source}\nreturn { relativeTime, splitTopics, matchesFilter, isTelegramId, timeKey, parseTime };`)(
+const helpers = new Function("document", "window", `${source}\nreturn { relativeTime, splitTopics, pickStartConversation, matchesFilter, isTelegramId, timeKey, parseTime };`)(
   { getElementById: () => null }, {}
 ) as {
   relativeTime(v: unknown, now?: number): string;
   splitTopics(t: unknown, now?: number): { recent: Entry[]; older: Entry[] };
+  pickStartConversation(conversations: readonly Entry[], dm: Entry | null, topics: readonly Entry[], options?: { pinned?: Set<string>; now?: number; telegramConfigured?: boolean }): Entry | null;
   matchesFilter(title: string, filter: string): boolean;
   isTelegramId(id: string): boolean;
   timeKey(v: string): string;
@@ -278,6 +280,139 @@ describe("Hilfsfunktionen", () => {
   });
 });
 
+describe("Startauswahl nach Aktivität (Issue #867)", () => {
+  const now = Date.parse("2026-09-23T12:00:00.000Z");
+  const at = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+  const web: Entry = { id: "c1", agent: "general", updatedAt: at(30) };
+  const dm: Entry = { id: "dm", agent: "general", lastActivity: at(20) };
+  const topic: Entry = { id: "topic-1", agent: "research", lastActivity: at(10) };
+  const pick = (conversations: readonly Entry[], direct: Entry | null, topics: readonly Entry[], pinned?: Set<string>) =>
+    helpers.pickStartConversation(conversations, direct, topics, { pinned, now });
+
+  test("jüngste Aktivität gewinnt über alle drei Gruppen", () => {
+    expect(pick([web], dm, [topic])).toBe(topic);
+    const newerDm = { ...dm, lastActivity: at(5) };
+    expect(pick([web], newerDm, [topic])).toBe(newerDm);
+    const newerWeb = { ...web, updatedAt: at(1) };
+    expect(pick([newerWeb], newerDm, [topic])).toBe(newerWeb);
+  });
+
+  test("Web zählt updatedAt, Telegram ausschließlich lastActivity", () => {
+    const webWithAnswer = { ...web, lastActivity: at(0) };
+    const topicWithUpdate = { ...topic, updatedAt: at(0) };
+    const dmWithUpdate = { ...dm, updatedAt: at(0) };
+    expect(pick([webWithAnswer], dmWithUpdate, [topicWithUpdate])).toBe(topicWithUpdate);
+    const webWithNewMessage = { ...web, updatedAt: at(5), lastActivity: at(60) };
+    expect(pick([webWithNewMessage], dmWithUpdate, [topicWithUpdate])).toBe(webWithNewMessage);
+  });
+
+  test("vergleicht jeden Eintrag, auch hinter dem ersten Web-Gespräch oder Topic", () => {
+    const newerWeb = { ...web, id: "c2", updatedAt: at(5) };
+    const newerTopic = { ...topic, id: "topic-2", lastActivity: at(1) };
+    expect(pick([web, newerWeb], dm, [topic])).toBe(newerWeb);
+    expect(pick([web, newerWeb], dm, [topic, newerTopic])).toBe(newerTopic);
+  });
+
+  test.each([
+    ["2026-09-23T12:00:00.123Z", "2026-09-23T12:00:00.124001+00:00"],
+    ["2026-09-23T13:00:00.500+01:00", "2026-09-23T12:00:00.501Z"],
+  ])("ISO-Zeiten werden numerisch verglichen: %s, %s", (webTime, topicTime) => {
+    const newerTopic = { ...topic, lastActivity: topicTime };
+    expect(pick([{ ...web, updatedAt: webTime }], dm, [newerTopic])).toBe(newerTopic);
+  });
+
+  test("Gleichstand nach Millisekunden: Direktchat vor Topics vor Web, unabhängig vom ISO-Format", () => {
+    const sameWeb = { ...web, updatedAt: "2026-09-23T12:00:00.123999Z" };
+    const sameDm = { ...dm, lastActivity: "2026-09-23T12:00:00.123Z" };
+    const sameTopic = { ...topic, lastActivity: "2026-09-23T12:00:00.123456+00:00" };
+    expect(pick([sameWeb], sameDm, [sameTopic])).toBe(sameDm);
+    expect(pick([sameWeb], null, [sameTopic])).toBe(sameTopic);
+  });
+
+  test.each([null, undefined, "", "ungültig"])("ohne Zeit (%s): Direktchat vor Topics vor Web; bekannte Aktivität geht vor", value => {
+    const unknownWeb = { ...web, updatedAt: value };
+    const unknownDm = { ...dm, lastActivity: value };
+    const unknownTopic = { ...topic, lastActivity: value };
+    expect(pick([unknownWeb], unknownDm, [unknownTopic])).toBe(unknownDm);
+    expect(pick([unknownWeb], null, [unknownTopic])).toBe(unknownTopic);
+    expect(pick([web], unknownDm, [unknownTopic])).toBe(web);
+    expect(pick([unknownWeb], dm, [unknownTopic])).toBe(dm);
+    expect(pick([unknownWeb], unknownDm, [topic])).toBe(topic);
+  });
+
+  test("auch Unix-Epoche und frühere gültige Zeiten schlagen fehlende Zeiten", () => {
+    for (const updatedAt of ["1970-01-01T00:00:00.000Z", "1969-12-31T23:59:59.000Z"]) {
+      const datedWeb = { ...web, updatedAt };
+      expect(pick([datedWeb], { ...dm, lastActivity: null }, [])).toBe(datedWeb);
+    }
+  });
+
+  test("offene Topics älter als 30 Tage nehmen am Vergleich teil", () => {
+    const oldTopic = { ...topic, lastActivity: new Date(now - 40 * DAY).toISOString() };
+    const oldWeb = { ...web, updatedAt: new Date(now - 60 * DAY).toISOString() };
+    expect(pick([oldWeb], { ...dm, lastActivity: null }, [oldTopic])).toBe(oldTopic);
+  });
+
+  test("geschlossene Topics verlieren selbst mit jüngster Aktivität gegen jeden offenen Kandidaten", () => {
+    const closed = { ...topic, id: "topic-2", closed: true, lastActivity: at(0) };
+    expect(pick([web], dm, [closed, topic], new Set([closed.id]))).toBe(topic);
+    const unknownWeb = { ...web, updatedAt: null };
+    const unknownDm = { ...dm, lastActivity: null };
+    const unknownTopic = { ...topic, lastActivity: null };
+    expect(pick([unknownWeb], null, [closed])).toBe(unknownWeb);
+    expect(pick([], unknownDm, [closed])).toBe(unknownDm);
+    expect(pick([], null, [closed, unknownTopic])).toBe(unknownTopic);
+  });
+
+  test("nur geschlossene Topics: erster Eintrag bleibt letzter Ausweg", () => {
+    const closed = { ...topic, closed: true, lastActivity: null };
+    const newerClosed = { ...topic, id: "topic-2", closed: true, lastActivity: at(0) };
+    expect(pick([], null, [closed, newerClosed])).toBe(closed);
+  });
+
+  test("Gleichstand innerhalb einer Gruppe behält die Server-Reihenfolge", () => {
+    const secondTopic = { ...topic, id: "topic-2" };
+    expect(pick([web], null, [topic, secondTopic])).toBe(topic);
+    expect(pick([web], null, [secondTopic, topic])).toBe(secondTopic);
+    const secondWeb = { ...web, id: "c2" };
+    const quietDm = { ...dm, lastActivity: null };
+    expect(pick([web, secondWeb], quietDm, [])).toBe(web);
+    expect(pick([secondWeb, web], quietDm, [])).toBe(secondWeb);
+  });
+
+  test("ohne Zeiten gilt die Reihenfolge von splitTopics mit zuletzt angeheftetem Topic zuerst; Eingaben bleiben unverändert", () => {
+    const firstPinned = Object.freeze({ ...topic, lastActivity: null });
+    const lastPinned = Object.freeze({ ...topic, id: "topic-2", lastActivity: null });
+    const unpinned = Object.freeze({ ...topic, id: "topic-3", lastActivity: null });
+    const topics = Object.freeze([unpinned, firstPinned, lastPinned]);
+    const conversations = Object.freeze([Object.freeze({ ...web, updatedAt: null })]);
+    const pinned = new Set([firstPinned.id, lastPinned.id]);
+    expect(pick(conversations, null, topics, pinned)).toBe(lastPinned);
+    expect(pick(conversations, null, topics, new Set([lastPinned.id, firstPinned.id]))).toBe(firstPinned);
+    expect(pick([web], null, topics, pinned)).toBe(web);
+    const quietDm = { ...dm, lastActivity: null };
+    expect(pick(conversations, quietDm, topics, pinned)).toBe(quietDm);
+    expect(topics).toEqual([unpinned, firstPinned, lastPinned]);
+    expect([...pinned]).toEqual([firstPinned.id, lastPinned.id]);
+  });
+
+  test("ohne Telegram exakt der erste Server-Eintrag, ohne Gespräche null", () => {
+    const first = { ...web, updatedAt: null };
+    const newer = { ...web, id: "c2", updatedAt: at(0) };
+    expect(pick([first, newer], null, [])).toBe(first);
+    expect(pick([], null, [])).toBeNull();
+  });
+
+  test("ohne Telegram bleibt der Web-Direktchat Rückfall hinter den Web-Gesprächen", () => {
+    const newerDm = { ...dm, lastActivity: at(0) };
+    const options = { now, telegramConfigured: false };
+    expect(helpers.pickStartConversation([web], newerDm, [], options)).toBe(web);
+    expect(helpers.pickStartConversation([], newerDm, [], options)).toBe(newerDm);
+    expect(helpers.pickStartConversation([web], null, [], options)).toBe(web);
+    expect(helpers.pickStartConversation([], null, [], options)).toBeNull();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // 1. Seitenleiste
 // ---------------------------------------------------------------------------
@@ -306,7 +441,7 @@ describe("Seitenleiste", () => {
     expect(app.entry("dm").children[1].children[2].textContent).toBe("vor 30 Min.");
     // Web-Gespräche zeigen die Aktivität aus updatedAt.
     expect(app.entry("c1").children[1].children).toHaveLength(3);
-    expect(app.entry("c1").children[1].children[2].textContent).toBe("vor 5 Min.");
+    expect(app.entry("c1").children[1].children[2].textContent).toBe("vor 2 Min.");
 
     // Aufklappen per Knopf (ein echter <button>: Enter und Leertaste lösen click aus)
     elements["older-toggle"].dispatch("click");
@@ -450,7 +585,7 @@ describe("Telegram-Gespräch", () => {
     expect(elements["empty"].hidden).toBe(true);
   });
 
-  test("Nachladen hängt ältere vorne an, ohne Doppelungen, Cursor unverändert mit Mikrosekunden", async () => {
+  test("Nachladen hängt ältere vorne an, ohne Doppelungen, Cursor mit unverändertem Mikrosekunden-Zeitpunkt und ID", async () => {
     const app = setup({ telegram: { dm: DM, topics: TOPICS }, history: history(), stored: "topic-443" });
     await settle();
     const { elements } = app;
@@ -471,7 +606,8 @@ describe("Telegram-Gespräch", () => {
     release();
     await settle();
     const older = app.server.calls.filter(c => c.includes("?before="));
-    expect(older).toEqual([`GET /api/conversations/topic-443/messages?before=${encodeURIComponent("2026-09-20T10:01:10.123456Z")}`]);
+    // Die ID trennt zeitgleiche Nachrichten an Seitengrenzen; der Zeitpunkt behält alle Mikrosekunden (#637).
+    expect(older).toEqual([`GET /api/conversations/topic-443/messages?before=${encodeURIComponent("2026-09-20T10:01:10.123456Z|m70")}`]);
     expect(app.shown()).toEqual(Array.from({ length: 100 }, (_, i) => `m${20 + i}`));
     // Abstand zum unteren Ende gleich: m70 bleibt an derselben Stelle
     expect(log.scrollHeight - log.scrollTop).toBe(fromBottom);
@@ -483,6 +619,20 @@ describe("Telegram-Gespräch", () => {
     expect(app.shown()).toEqual(Array.from({ length: 120 }, (_, i) => `m${i}`));
     expect(new Set(app.shown()).size).toBe(120);
     expect(elements["load-older"].hidden).toBe(true);
+  });
+
+  test("Nachladen verliert auch bei 120 zeitgleichen Nachrichten keine Zeile", async () => {
+    const messages = Array.from({ length: 120 }, (_, i) => ({ ...tg(i), id: `m${String(i).padStart(3, "0")}`, createdAt: "2026-09-20T10:01:10.123456Z" }));
+    const app = setup({ telegram: { dm: DM, topics: TOPICS }, history: { "topic-443": messages }, stored: "topic-443" });
+    await settle();
+    expect(app.shown()).toEqual(messages.slice(70).map(m => m.id));
+    app.elements["load-older"].dispatch("click");
+    await settle();
+    expect(app.shown()).toEqual(messages.slice(20).map(m => m.id));
+    app.elements["load-older"].dispatch("click");
+    await settle();
+    expect(app.shown()).toEqual(messages.map(m => m.id));
+    expect(app.elements["load-older"].hidden).toBe(true);
   });
 
   test("Antwort auf Nachladen nach Gesprächswechsel wird verworfen", async () => {

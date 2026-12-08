@@ -541,6 +541,59 @@ Die Installation selbst und ein manueller Sicherungslauf benötigen keine
 Verbindung zu Telegram; ohne Telegram erscheint die Erfolgsmeldung in der
 WebUI.
 
+## Handarbeit
+
+Die freiwillige Routine `handarbeit` prüft täglich um **08:15** offene
+GitHub-Issues mit dem Label aus `config/handarbeit.json`. Dieselbe Prüfung
+liefert `bun run offen` jederzeit nur lesend. Bevor Agenten dem Nutzer sagen,
+was bei ihm liegt, verwenden sie diesen Befehl statt alter Listen.
+[Prüfzeilenformat, Kategorien und Grenzen](handarbeit.md).
+
+Der Maintainer trägt die eigenen Repos lokal nach
+`config/handarbeit.example.json` ein und richtet die Routine nach der
+Übernahme mit `tybo dienste handarbeit` ein. Sie ist bei `tybo dienste all`
+ausgenommen. macOS: `ai.tybo.handarbeit`, unter Linux ein systemd-Timer,
+ohne systemd cron. Kein Start beim Einrichten. Der Katalog erzeugt den
+Aufruf über `src/routine-run.ts`; der lange PATH enthält Homebrew und `gh`.
+Zeitplan: unter macOS/cron Systemzeitzone, beim systemd-Timer `USER_TIMEZONE`.
+
+Vorher ausschließlich lesend ausprobieren:
+
+```bash
+bun run src/handarbeit.ts --probelauf
+```
+
+Der Probelauf schließt nichts, hakt nichts ab, kommentiert und benachrichtigt
+nicht; er schreibt auch keine Sperr- oder Zustandsdatei. Eine andere
+Konfiguration ist mit `--config <datei>` wählbar. Der Worker richtet keinen
+Dienst auf dem laufenden Rechner ein und erzeugt keine private Konfiguration.
+
+Ein echter Lauf schließt nur Issues mit mindestens einer Prüfzeile, wenn alle
+Prüfungen bestehen und keine unbewiesene offene Checklistenposition bleibt.
+Bei Teilerfolg hakt er nur die eindeutig zugeordneten Punkte ab, für die alle
+zugehörigen Prüfungen bestanden sind. Eine gescheiterte Prüfung verhindert
+jede Änderung an diesem Issue. Vor dem Schreiben liest er den Text frisch;
+bei zwischenzeitlicher Änderung bleibt er unverändert. Prüfblöcke und alle
+anderen Zeilen bleiben beim Abhaken bytegleich. Eine Sperre verhindert zwei
+gleichzeitige schreibende Läufe derselben Installation.
+
+Nur echte Änderungen bekommen einen Kommentar mit URL, Status, Zeitpunkt in
+`USER_TIMEZONE` und Textbeleg sowie gemeinsam eine Meldung über
+`bun run notify --source handarbeit`. Wiederholtes Prüfen bereits abgehakter
+Punkte erzeugt nichts. Geschlossene Issues werden nicht erneut abgefragt.
+Zwischen dem letzten Lesen und GitHubs Schreiben bleibt ein kleines
+Zeitfenster für fremde Änderungen; GitHub bietet hierfür keinen atomaren
+Vergleich des Issue-Textes an.
+
+Die Regel „keine alten Daten“ gilt: fehlende/ungültige Konfiguration oder ein
+GitHub-Fehler ergeben Exit 1 und eine Zeile auf stderr. Einzelne URL-Fehler
+stehen im Prüfergebnis und ergeben allein keinen Routine-Fehler. Scheitern
+Kommentar oder notify nach einer bestätigten Änderung, bleibt die Änderung
+erhalten und der Lauf endet mit 1; ein neuer Lauf dupliziert sie nicht.
+Der Wrapper meldet solche Lauf-Fehler je Fehlerserie einmal. Der Verlauf
+steht unter Einstellungen → Routinen bzw. `/routinen handarbeit`, die Logs
+in `logs/handarbeit.log` und `logs/handarbeit.error.log`.
+
 ## Wartung
 
 `tybo wartung` räumt Test-Simulatoren, Caches, Logs und alte Ablagen auf;

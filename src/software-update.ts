@@ -180,6 +180,13 @@ const BREW_UPDATE_ENV: Env = { HOMEBREW_NO_ENV_HINTS: "1", NONINTERACTIVE: "1" }
 /** Nach dem ausdrücklichen `brew update` nicht bei jedem Befehl erneut; alte Versionen behalten */
 const BREW_ENV: Env = { ...BREW_UPDATE_ENV, HOMEBREW_NO_AUTO_UPDATE: "1", HOMEBREW_NO_INSTALL_CLEANUP: "1" };
 
+/**
+ * Nie über Homebrew aktualisiert (M16-01): agy (Cask antigravity-cli) läuft nur in Fassungen,
+ * die tybo geprüft hat (src/lib/engines/agy-version.ts); der Cask hinkt der CLI zudem hinterher
+ * und hätte agy am 4.12.2026 von 1.5.24 auf 1.5.23 zurückgesetzt.
+ */
+export const BREW_HELD: readonly string[] = ["antigravity-cli"];
+
 function outdatedList(stdout: string): string[] {
   return stdout.split("\n").map(l => l.trim()).filter(Boolean);
 }
@@ -203,17 +210,21 @@ export async function updateBrew(runner: Runner, bin = "brew"): Promise<StepResu
   if (v.code !== 0) return { name, status: "skip", detail: "nicht installiert" };
   const upd = await runner([bin, "update", "--quiet"], { timeoutMs: 10 * MIN, env: BREW_UPDATE_ENV });
   if (upd.code !== 0) return { name, status: "fail", detail: `brew update: ${failReason(upd)}` };
-  const pending = outdatedList((await runner([bin, "outdated", "--quiet"], { timeoutMs: 2 * MIN, env: BREW_ENV })).stdout);
-  if (pending.length === 0) return { name, status: "current", detail: "alle Pakete aktuell" };
-  const up = await runner([bin, "upgrade"], { timeoutMs: 60 * MIN, env: BREW_ENV });
-  const left = outdatedList((await runner([bin, "outdated", "--quiet"], { timeoutMs: 2 * MIN, env: BREW_ENV })).stdout);
+  const outdated = outdatedList((await runner([bin, "outdated", "--quiet"], { timeoutMs: 2 * MIN, env: BREW_ENV })).stdout);
+  const held = outdated.filter(p => BREW_HELD.includes(p));
+  const heldText = held.length ? `${held.join(", ")} ausgenommen (Fassung gibt tybo frei)` : "";
+  const pending = outdated.filter(p => !held.includes(p));
+  if (pending.length === 0) return { name, status: "current", detail: ["alle Pakete aktuell", heldText].filter(Boolean).join(", ") };
+  // Nur die genannten Pakete: ein blankes `brew upgrade` nähme auch die ausgenommenen mit
+  const up = await runner([bin, "upgrade", ...pending], { timeoutMs: 60 * MIN, env: BREW_ENV });
+  const left = outdatedList((await runner([bin, "outdated", "--quiet"], { timeoutMs: 2 * MIN, env: BREW_ENV })).stdout).filter(p => !held.includes(p));
   const done = pending.filter(p => !left.includes(p));
   const doneText = done.length ? `${done.length} aktualisiert (${shortList(done)})` : "";
   if (up.code !== 0 || left.length) {
     const rest = left.length ? `${left.length} offen (${shortList(left)})` : failReason(up);
-    return { name, status: "fail", detail: [doneText, rest].filter(Boolean).join(", ") };
+    return { name, status: "fail", detail: [doneText, rest, heldText].filter(Boolean).join(", ") };
   }
-  return { name, status: "updated", detail: doneText };
+  return { name, status: "updated", detail: [doneText, heldText].filter(Boolean).join(", ") };
 }
 
 function shortList(items: string[], max = 4): string {

@@ -27,7 +27,7 @@ export interface BackupConfig {
 }
 
 /** Auch ein noch nicht angelegtes Ziel kann über einen bestehenden Link in config/ liegen. */
-async function physicalPath(path: string): Promise<string> {
+export async function physicalPath(path: string): Promise<string> {
   try { return await realpath(path); }
   catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT" || dirname(path) === path) throw e;
@@ -57,7 +57,7 @@ export const markBackup = (dir: string, config: BackupConfig, now: Date, kind: "
   atomicBackupFile(join(dir, BACKUP_META), JSON.stringify({ format: "tybo-backup-v1", owner: config.owner, createdAt: now.toISOString(), kind }, null, 2) + "\n");
 
 /** Nur eigene, reguläre Ordner mit eigener Herkunft. Ältere Dumps ohne Herkunft bleiben stehen. */
-async function ownedBackup(dir: string, owner: string) {
+export async function ownedBackup(dir: string, owner: string) {
   if (!(await lstat(dir)).isDirectory()) return null;
   const path = join(dir, BACKUP_META);
   const info = await lstat(path);

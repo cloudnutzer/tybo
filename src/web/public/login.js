@@ -9,7 +9,8 @@
 /** Wie keptHash in app.js: Direktlinks auf Gespräche, Einstellungen, Teilen (Issue #229) und Offene Fäden (Issue #293) */
 /** @param {unknown} hash */
 function keptHash(hash) {
-  const value = String(hash || "");
+  // Nach einer Anmeldung nie automatisch aufnehmen, nur das Gespräch behalten.
+  const value = String(hash || "").replace(/^(#\/gespraech\/[^/?#]{1,80})\/aufnahme$/, "$1");
   return /^#\/gespraech\/[^/?#]{1,80}$/.test(value) || /^#\/teilen(\/fehler)?$/.test(value) || /^#\/einstellungen(\/[a-z-]{1,40})?$/.test(value) || value === "#/faeden"
     ? value
     : "";
@@ -19,6 +20,7 @@ function keptHash(hash) {
 // eine normale Webseite. Einen Hinweis „Neue Version" gibt es hier nicht: ein
 // neuer Worker übernimmt, sobald keine Seite mehr den alten nutzt.
 (function registerServiceWorker() {
+  if (typeof isIosShell === "function" && isIosShell(window)) return;
   try {
     const container = window.isSecureContext && window.navigator ? window.navigator.serviceWorker : null;
     if (!container || typeof container.register !== "function") return;

@@ -38,6 +38,26 @@ Entscheidung:
   iframe unverändert, das iframe selbst erlaubt dazu weder Downloads noch den
   Wechsel der äußeren Seite. In allen anderen Browsern und installierten Apps
   bleiben die Links. Die Vorschau eines Bildes öffnet überall den Betrachter.
+- Seit 4.12.2026 (Issue #1013): PDFs aus Meldungen haben „Öffnen“, ein Link
+  mit `target="_blank"` auf `?inline=1`. Inline kommt eine PDF nur, wenn
+  Endung, festgehaltener Typ und die ersten Bytes (`%PDF-`) passen, dann mit
+  `Content-Security-Policy: sandbox; default-src 'none'; …; frame-ancestors
+  'none'` und `DENY`. Chrome, Firefox, Safari auf iOS 27.1 und WKWebView zeigen
+  damit alle Seiten. Die native iPhone-App öffnet den Link als Blatt mit
+  „Fertig“. Kein iframe-Betrachter: iOS zeigt eine PDF im iframe nur mit der
+  ersten Seite. In der installierten Web-App auf iPhone oder iPad fehlt
+  „Öffnen“, weil der Tab dort die App ohne Rückweg ersetzt (Simulator, iOS
+  27.1); „Herunterladen“ gibt die PDF an den Teilen-Dialog. Anhänge des
+  Nutzers bleiben Anhang.
+- Seit 5.12.2026 (Issue #1016): Bilder aus Meldungen (PNG, JPEG, WebP, GIF
+  mit passendem Typ) haben „Öffnen“. In Browsern und in der installierten
+  Web-App öffnet es denselben Betrachter wie die Vorschau, kein Tab: So
+  verhält es sich überall gleich, und in der Web-App würde ein Tab die App
+  ohne Rückweg ersetzen. Der Betrachter vergrößert selbst (zwei Finger, Tipp,
+  Knopf, Strg/Cmd + Mausrad), die Seite zoomt nicht mit (`touch-action:
+  pan-x pan-y`), damit „Schließen“ an seinem Platz bleibt. Die native
+  iPhone-App bekommt einen Link mit `target="_blank"` auf `?inline=1` und
+  zeigt das Bild als Blatt mit „Fertig“, in dem iOS selbst vergrößert.
 - Der Bot-Prozess holt neue Einträge anderer Prozesse selbst ab (kurzes
   Abfrageintervall) und meldet sie live an offene Browser; die Absender
   brauchen keinen Zugang zur WebUI.

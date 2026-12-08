@@ -159,6 +159,8 @@ describe("tybo setup im Terminal: frischer Server, Motor erst im Schritt Modelle
     "", // OpenRouter-Modell leer
     "", // Ollama-Modell leer
     "", // Nur lokal: leer
+    "", // agy-Anmeldeart: keine neue Wahl
+    "", // agy-Pfad: unverändert
     "", // Fortlaufende Gespräche: Vorschlag Ja
     "", // Speichern? Ja
     // Telegram

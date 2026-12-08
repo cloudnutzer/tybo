@@ -63,6 +63,8 @@ const PRESENCE_INTERVAL_MS = 30_000;
 
 /** Direktlink auf ein Gespräch (Issue #226): #/gespraech/<id>, etwa aus einer Benachrichtigung */
 const CONVERSATION_LINK_PATTERN = /^#\/gespraech\/([^/?#]{1,80})$/;
+/** Aufnahme im vorhandenen Zielgespräch (Issue #886); einfache Direktlinks bleiben unverändert */
+const RECORDING_LINK_PATTERN = /^#\/gespraech\/([^/?#]{1,80})\/aufnahme$/;
 /** Web-Gespräch (UUID), Direktchat oder Topic, wie isConversationId und parseTelegramConversationId im Server */
 const LINK_ID_PATTERN = /^(dm|topic-[1-9][0-9]{0,9}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const UNKNOWN_LINK_TEXT = "Dieses Gespräch gibt es nicht mehr. Hier ist der Direktchat.";
@@ -73,10 +75,14 @@ const OPEN_CONVERSATION_ACK = "open-conversation-ack";
 
 /**
  * Gespräch aus der Adresse: { id } bei einem gültigen Direktlink, { id: null }
- * bei einem kaputten (dann Hinweis), null ohne Direktlink
+ * bei einem kaputten (dann Hinweis), null ohne Direktlink. record startet die
+ * Aufnahme, direct wählt das Startgespräch für #/aufnahme (Issue #886).
  */
 function conversationLink(hash) {
-  const match = CONVERSATION_LINK_PATTERN.exec(String(hash || ""));
+  const value = String(hash || "");
+  if (value === "#/aufnahme") return { id: null, record: true, direct: true };
+  const recording = RECORDING_LINK_PATTERN.exec(value);
+  const match = recording || CONVERSATION_LINK_PATTERN.exec(value);
   if (!match) return null;
   let id = "";
   try {
@@ -84,7 +90,7 @@ function conversationLink(hash) {
   } catch {
     id = "";
   }
-  return { id: LINK_ID_PATTERN.test(id) ? id : null };
+  return { id: LINK_ID_PATTERN.test(id) ? id : null, ...(recording ? { record: true } : {}) };
 }
 
 /** Direktlink-Adresse zu einem Gespräch */
@@ -94,7 +100,8 @@ function conversationLinkHash(id) {
 
 /** Adresse, die die Anmeldung behalten soll: Direktlinks, Einstellungen und Teilen (Issue #229) */
 function keptHash(hash) {
-  const value = String(hash || "");
+  // Nach einer Anmeldung nie automatisch aufnehmen, nur das Gespräch behalten.
+  const value = String(hash || "").replace(/^(#\/gespraech\/[^/?#]{1,80})\/aufnahme$/, "$1");
   return CONVERSATION_LINK_PATTERN.test(value) || SHARE_HASH_PATTERN.test(value) || /^#\/einstellungen(\/[a-z-]{1,40})?$/.test(value) || value === THREADS_VIEW_HASH
     ? value
     : "";
@@ -490,6 +497,7 @@ const WORKER_TAKEOVER_MAX_MS = 3000;
  * http://<LAN-IP> bleibt die WebUI eine normale Webseite. null ohne.
  */
 function serviceWorkerContainer(win) {
+  if (typeof isIosShell === "function" && isIosShell(win)) return null;
   try {
     const nav = win ? win.navigator : null;
     return win.isSecureContext && nav && nav.serviceWorker && typeof nav.serviceWorker.register === "function"
@@ -740,6 +748,36 @@ function splitTopics(topics, now, pinned) {
     top.sort((a, b) => order.indexOf(b.id) - order.indexOf(a.id));
   }
   return { recent: top.concat(recent), older };
+}
+
+/**
+ * Jüngste Aktivität: Web-Gespräche nach updatedAt, Telegram nach lastActivity.
+ * Gleiche oder fehlende Zeiten: Direktchat vor offenen Topics vor Web;
+ * innerhalb der Gruppen bleibt die Reihenfolge erhalten. Geschlossene Topics
+ * sind nur der letzte Ausweg. Ohne Telegram bleiben die Web-Gespräche in
+ * Server-Reihenfolge vor dem Web-Direktchat.
+ */
+function pickStartConversation(conversations, dm, topics, { pinned, now, telegramConfigured = true } = {}) {
+  if (!dm && !topics.length) return conversations[0] || null;
+  const { recent, older } = splitTopics(topics, now, pinned);
+  const openTopics = recent.concat(older.filter(t => t.closed !== true));
+  if (!telegramConfigured) return conversations[0] || dm || openTopics[0] || older[0] || null;
+  const candidates = [
+    ...(dm ? [dm] : []),
+    ...openTopics,
+    ...conversations,
+  ];
+  let selected = null;
+  let latest = -Infinity;
+  for (const candidate of candidates) {
+    const parsed = parseTime(isTelegramId(candidate.id) ? candidate.lastActivity : candidate.updatedAt);
+    const time = Number.isFinite(parsed) ? parsed : -Infinity;
+    if (!selected || time > latest) {
+      selected = candidate;
+      latest = time;
+    }
+  }
+  return selected || older[0] || null;
 }
 
 /**
@@ -1015,6 +1053,11 @@ function isHtmlFile(file) {
   return /\.html?$/i.test(String(file.name || "")) && file.mime === "text/html";
 }
 
+/** PDF, wenn Endung und festgehaltener Typ passen; die ersten Bytes prüft der Server (Issue #1013) */
+function isPdfFile(file) {
+  return /\.pdf$/i.test(String(file.name || "")) && file.mime === "application/pdf";
+}
+
 /** Blatt mit Eselsohr, gezeichnet wie die übrigen Icons */
 function fileIcon() {
   if (typeof document.createElementNS !== "function") return null;
@@ -1056,30 +1099,44 @@ function createFileViewer() {
   bar.className = "viewer-bar";
   const title = document.createElement("span");
   title.className = "viewer-title";
-  // Schließen steht vor dem Inhalt: showModal gibt ihm den Fokus
+  // Vergrößern (Issue #1016): nur bei Bildern, auch ohne Gesten bedienbar
+  const zoom = document.createElement("button");
+  zoom.setAttribute("type", "button");
+  zoom.className = "viewer-zoom";
+  zoom.hidden = true;
+  // Schließen steht vor dem Inhalt und hat autofocus: showModal gibt ihm den Fokus
   const close = document.createElement("button");
   close.setAttribute("type", "button");
   close.className = "viewer-close";
   close.setAttribute("aria-label", "Schließen");
+  close.setAttribute("autofocus", "");
   const icon = pathIcon(["M6 6l12 12M18 6L6 18"]);
   if (icon) close.appendChild(icon);
   bar.appendChild(title);
+  bar.appendChild(zoom);
   bar.appendChild(close);
   const stage = document.createElement("div");
   stage.className = "viewer-stage";
   dialog.appendChild(bar);
   dialog.appendChild(stage);
-  const viewer = { dialog, title, stage, opener: null };
+  const viewer = { dialog, title, stage, zoom, opener: null, scale: null, pinch: null, gesture: null, drag: null };
   close.addEventListener("click", () => dialog.close());
+  zoom.addEventListener("click", () => {
+    const box = stage.getBoundingClientRect();
+    toggleViewerZoom(viewer, box.left + box.width / 2, box.top + box.height / 2);
+  });
   // Tipp neben das Bild; Escape schließt ein <dialog> von selbst
   dialog.addEventListener("click", event => {
+    if (viewer.drag && viewer.drag.moved) return;
     if (event.target === dialog || event.target === stage) dialog.close();
   });
+  bindViewerGestures(viewer);
   dialog.addEventListener("close", () => {
     // Das Ereignis kommt nach Escape verspätet: Ist schon wieder geöffnet, gehört der Inhalt dem neuen Bild
     if (dialog.open) return;
     // Inhalt weg: eine HTML-Datei läuft im Hintergrund nicht weiter
     stage.replaceChildren();
+    resetViewerZoom(viewer);
     const opener = viewer.opener;
     viewer.opener = null;
     // iOS gibt einem angetippten Knopf keinen Fokus, also ausdrücklich zurück
@@ -1098,7 +1155,7 @@ function createFileViewer() {
  */
 function openViewer(kind, src, name, opener) {
   if (!fileViewer) fileViewer = createFileViewer();
-  const { dialog, title, stage } = fileViewer;
+  const { dialog, title, stage, zoom } = fileViewer;
   if (typeof dialog.showModal !== "function" || dialog.open) return;
   const content = document.createElement(kind === "page" ? "iframe" : "img");
   if (kind === "page") {
@@ -1109,13 +1166,185 @@ function openViewer(kind, src, name, opener) {
   } else {
     content.className = "viewer-image";
     content.setAttribute("alt", name);
+    content.setAttribute("draggable", "false");
+    content.addEventListener("click", event => {
+      // Ende eines Ziehens mit der Maus ist kein Tipp
+      if (fileViewer.drag && fileViewer.drag.moved) return;
+      toggleViewerZoom(fileViewer, event.clientX, event.clientY);
+    });
   }
   content.setAttribute("src", src);
   stage.replaceChildren(content);
+  resetViewerZoom(fileViewer);
+  zoom.hidden = kind === "page";
   title.textContent = name;
   dialog.setAttribute("aria-label", name);
   fileViewer.opener = opener;
   dialog.showModal();
+}
+
+// ---------------------------------------------------------------------------
+// Vergrößern im Betrachter (Issue #1016). Der Browser zoomt hier nicht selbst
+// (touch-action: pan-x pan-y an der Bühne): In der installierten App auf dem
+// iPhone würde er die ganze Seite samt „Schließen“ vergrößern. Stattdessen
+// wächst das Bild in einer scrollbaren Bühne, verschoben wird mit einem
+// Finger (Scrollen), vergrößert mit zwei Fingern, Tipp aufs Bild, dem Knopf
+// in der Kopfzeile, Strg/Cmd + Mausrad bzw. Trackpad. scale zählt in
+// Bildpunkten pro CSS-Pixel; null heißt eingepasst wie bisher.
+// ---------------------------------------------------------------------------
+
+/** Das geladene Bild im Betrachter, sonst null */
+function viewerImage(viewer) {
+  const img = viewer.stage.children ? viewer.stage.children[0] : null;
+  return img && img.className === "viewer-image" && img.naturalWidth > 0 && img.naturalHeight > 0 ? img : null;
+}
+
+/** Maßstab, mit dem das Bild eingepasst in die Bühne passt (höchstens 1) */
+function viewerFitScale(viewer, img) {
+  const stage = viewer.stage;
+  const style = typeof getComputedStyle === "function" ? getComputedStyle(stage) : null;
+  const padX = style ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) : 0;
+  const padY = style ? (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0) : 0;
+  const width = Math.max(1, stage.clientWidth - padX);
+  const height = Math.max(1, stage.clientHeight - padY);
+  return Math.min(1, width / img.naturalWidth, height / img.naturalHeight);
+}
+
+/** Grenzen: eingepasst bis zum Vierfachen davon, mindestens doppelte Bildgröße */
+function viewerZoomLimits(viewer, img) {
+  const fit = viewerFitScale(viewer, img);
+  return { fit, max: Math.max(2, fit * 4) };
+}
+
+function resetViewerZoom(viewer) {
+  viewer.scale = null;
+  viewer.pinch = null;
+  viewer.gesture = null;
+  viewer.drag = null;
+  viewer.stage.removeAttribute("data-zoomed");
+  const img = viewer.stage.children ? viewer.stage.children[0] : null;
+  if (img && img.style) img.style.width = "";
+  setViewerZoomButton(viewer, false);
+}
+
+function setViewerZoomButton(viewer, zoomed) {
+  const button = viewer.zoom;
+  button.setAttribute("aria-label", zoomed ? "Einpassen" : "Vergrößern");
+  button.setAttribute("aria-pressed", zoomed ? "true" : "false");
+  const icon = pathIcon(zoomed ? VIEWER_ZOOM_OUT_ICON : VIEWER_ZOOM_IN_ICON);
+  button.replaceChildren(...(icon ? [icon] : []));
+}
+
+const VIEWER_ZOOM_IN_ICON = ["M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13z", "M20 20l-4.9-4.9", "M10.5 7.5v6M7.5 10.5h6"];
+const VIEWER_ZOOM_OUT_ICON = ["M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13z", "M20 20l-4.9-4.9", "M7.5 10.5h6"];
+
+/**
+ * Setzt den Maßstab und hält dabei den Bildpunkt unter (x, y) an seiner
+ * Stelle. Bis knapp über eingepasst zählt als eingepasst.
+ */
+function zoomViewer(viewer, scale, x, y) {
+  const img = viewerImage(viewer);
+  if (!img) return;
+  const { fit, max } = viewerZoomLimits(viewer, img);
+  const next = Math.min(max, Math.max(fit, scale));
+  if (next <= fit * 1.02) {
+    resetViewerZoom(viewer);
+    return;
+  }
+  const before = img.getBoundingClientRect();
+  const fx = before.width > 0 ? (x - before.left) / before.width : 0.5;
+  const fy = before.height > 0 ? (y - before.top) / before.height : 0.5;
+  viewer.stage.setAttribute("data-zoomed", "");
+  img.style.width = Math.round(img.naturalWidth * next) + "px";
+  viewer.scale = next;
+  setViewerZoomButton(viewer, true);
+  const after = img.getBoundingClientRect();
+  viewer.stage.scrollLeft += after.left + Math.min(1, Math.max(0, fx)) * after.width - x;
+  viewer.stage.scrollTop += after.top + Math.min(1, Math.max(0, fy)) * after.height - y;
+}
+
+/** Tipp oder Knopf: eingepasst ↔ Originalgröße (mindestens doppelt so groß) */
+function toggleViewerZoom(viewer, x, y) {
+  const img = viewerImage(viewer);
+  if (!img) return;
+  if (viewer.scale !== null) {
+    resetViewerZoom(viewer);
+    return;
+  }
+  const { fit } = viewerZoomLimits(viewer, img);
+  zoomViewer(viewer, Math.max(1, fit * 2), x, y);
+}
+
+function touchDistance(touches) {
+  return Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
+}
+
+/** Zwei Finger, Mausrad mit Strg/Cmd, Trackpad in Safari und Ziehen mit der Maus */
+function bindViewerGestures(viewer) {
+  const { stage, dialog } = viewer;
+  const current = img => viewer.scale ?? viewerZoomLimits(viewer, img).fit;
+  stage.addEventListener("touchstart", event => {
+    const img = viewerImage(viewer);
+    if (!img || event.touches.length !== 2) return;
+    event.preventDefault();
+    viewer.pinch = { distance: Math.max(1, touchDistance(event.touches)), scale: current(img) };
+  }, { passive: false });
+  stage.addEventListener("touchmove", event => {
+    if (!viewer.pinch || event.touches.length !== 2) return;
+    event.preventDefault();
+    const [a, b] = [event.touches[0], event.touches[1]];
+    zoomViewer(viewer, viewer.pinch.scale * touchDistance(event.touches) / viewer.pinch.distance, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+  }, { passive: false });
+  const endPinch = event => {
+    if (event.touches.length < 2) viewer.pinch = null;
+  };
+  stage.addEventListener("touchend", endPinch);
+  stage.addEventListener("touchcancel", endPinch);
+  stage.addEventListener("wheel", event => {
+    const img = viewerImage(viewer);
+    if (!img || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    zoomViewer(viewer, current(img) * Math.exp(-event.deltaY / 100), event.clientX, event.clientY);
+  }, { passive: false });
+  // Safari: Trackpad am Mac meldet gesture*; auf iPhone und iPad zählen die Touch-Ereignisse oben
+  const touch = typeof window !== "undefined" && "ontouchstart" in window;
+  dialog.addEventListener("gesturestart", event => {
+    event.preventDefault();
+    const img = viewerImage(viewer);
+    viewer.gesture = !touch && img ? current(img) : null;
+  });
+  dialog.addEventListener("gesturechange", event => {
+    event.preventDefault();
+    if (viewer.gesture !== null) zoomViewer(viewer, viewer.gesture * event.scale, event.clientX, event.clientY);
+  });
+  dialog.addEventListener("gestureend", event => {
+    event.preventDefault();
+    viewer.gesture = null;
+  });
+  // Maus: vergrößertes Bild ziehen; wer zieht, tippt nicht
+  stage.addEventListener("pointerdown", event => {
+    if (event.pointerType !== "mouse" || event.button !== 0 || viewer.scale === null) return;
+    viewer.drag = { x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop, moved: false };
+  });
+  stage.addEventListener("pointermove", event => {
+    const drag = viewer.drag;
+    if (!drag || event.pointerType !== "mouse") return;
+    if (!(event.buttons & 1)) {
+      viewer.drag = null;
+      return;
+    }
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    drag.moved = true;
+    stage.scrollLeft = drag.left - dx;
+    stage.scrollTop = drag.top - dy;
+  });
+  stage.addEventListener("pointerup", () => {
+    // Das click nach dem Loslassen sieht noch moved; danach ist das Ziehen vorbei
+    const drag = viewer.drag;
+    if (drag) setTimeout(() => { if (viewer.drag === drag) viewer.drag = null; }, 0);
+  });
 }
 
 const FILE_SAVE_TEXT = {
@@ -1267,8 +1496,8 @@ function fileCard(file) {
     return fileCardElement(file, href, null, [], player);
   }
   if (isHtmlFile(file)) {
-    // Ein eigener Tab ersetzt in der installierten App auf dem iPhone die ganze Ansicht (Issue #708)
-    const trapped = isIosApp();
+    // Auch die native Hülle behält HTML im Betrachter; Downloads übernimmt sie selbst (#642).
+    const trapped = isIosApp() || (typeof isIosShell === "function" && isIosShell(window));
     const open = document.createElement(trapped ? "button" : "a");
     open.className = "quiet-button file-open";
     if (trapped) {
@@ -1283,7 +1512,43 @@ function fileCard(file) {
     open.textContent = "Öffnen";
     return fileCardElement(file, href, null, [open]);
   }
-  return fileCardElement(file, href, previewType(file) ? inlineHref : null);
+  // PDF (Issue #1013): eigener Tab mit dem eingebauten Betrachter, kein iframe
+  // (iOS zeigt dort nur die erste Seite). Die native Hülle öffnet einen Link
+  // mit target=_blank auf die eigene Adresse als Blatt mit „Fertig“. In der
+  // installierten Web-App ersetzt der Tab dagegen die App ohne Rückweg (iOS
+  // 27.1 im Simulator): dort bleibt es bei „Herunterladen“ mit Teilen-Dialog.
+  if (isPdfFile(file) && !isIosApp()) {
+    const open = document.createElement("a");
+    open.className = "quiet-button file-open";
+    open.setAttribute("href", inlineHref);
+    open.setAttribute("target", "_blank");
+    open.setAttribute("rel", "noopener");
+    open.setAttribute("aria-label", String(file.name) + " öffnen");
+    open.textContent = "Öffnen";
+    return fileCardElement(file, href, null, [open]);
+  }
+  if (previewType(file)) {
+    // Bild (Issue #1016): „Öffnen“ neben „Herunterladen“. Die native Hülle zeigt
+    // einen Link mit target=_blank auf die eigene Adresse als Blatt mit
+    // „Fertig“, dort vergrößert iOS selbst. Sonst der Betrachter, der
+    // vergrößern kann: gleich in Browser und installierter Web-App, in der ein
+    // Tab die App ohne Rückweg ersetzen würde.
+    const shell = typeof isIosShell === "function" && isIosShell(window);
+    const open = document.createElement(shell ? "a" : "button");
+    open.className = "quiet-button file-open";
+    if (shell) {
+      open.setAttribute("href", inlineHref);
+      open.setAttribute("target", "_blank");
+      open.setAttribute("rel", "noopener");
+    } else {
+      open.setAttribute("type", "button");
+      open.addEventListener("click", () => openViewer("image", inlineHref, String(file.name), open));
+    }
+    open.setAttribute("aria-label", String(file.name) + " öffnen");
+    open.textContent = "Öffnen";
+    return fileCardElement(file, href, inlineHref, [open]);
+  }
+  return fileCardElement(file, href, null);
 }
 
 /**
@@ -1695,6 +1960,17 @@ const RECORDING_TEXT = {
   broken: "Die Aufnahme ist abgebrochen. Nichts angehängt.",
 };
 
+/** Sichtbare Ablehnungen nur für den Aufnahmelink, dessen Startknopf nicht gesperrt werden kann */
+const RECORDING_LINK_TEXT = {
+  recording: "Eine Aufnahme läuft bereits. Beende oder verwirf sie zuerst.",
+  running: "In diesem Gespräch läuft gerade eine Antwort. Starte die Aufnahme danach erneut.",
+  talk: "Der Sprechmodus ist noch offen. Beende ihn vor der Aufnahme.",
+  call: "Der Telefonhörer ist noch offen. Beende ihn vor der Aufnahme.",
+  loading: "Die Seite lädt noch. Öffne den Aufnahmelink danach erneut.",
+  hidden: "Öffne die Seite im Vordergrund und starte die Aufnahme erneut.",
+  noConversation: "Es gibt noch kein Gespräch für die Aufnahme. Wähle zuerst ein Gespräch.",
+};
+
 /**
  * Aufnahme ist nur im sicheren Kontext (HTTPS, localhost) möglich und nur,
  * wenn der Browser Mikrofon und MediaRecorder hat. Sonst gibt es keinen Knopf
@@ -2018,7 +2294,7 @@ function formatDuration(ms) {
  * Motoren mit Anzeigenamen: unter der Antwort (Issue #125, seit #126 auch
  * Claude Code) und in der Pille der Kopfzeile (Issue #126)
  */
-const ENGINE_NAMES = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", api: "Anthropic API" };
+const ENGINE_NAMES = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", api: "Anthropic API", agy: "Google Antigravity" };
 
 /** Nächste Stufe; ohne Vorschau bleibt der eingestellte Motor immer sichtbar. */
 function enginePillText(engine, standard, stage, compact = false) {
@@ -2064,6 +2340,11 @@ function engineStageText(stage, timeZone = "UTC") {
   return explanation + stage.label + " springt ein.";
 }
 
+/** Anmeldeart im Gespräch unabhängig von der Einstellungsansicht. */
+function engineMenuAgyAuthText(auth) {
+  return auth === "apiKey" ? "Schlüssel, bezahlt je Verbrauch" : auth === "account" ? "Google-Konto, Abo-Kontingent" : "Anmeldeart unbekannt";
+}
+
 /** Nur Anzeige: keine allgemeine Reihenfolge, Sperrliste oder Modellzuordnung im Browser. */
 function engineMenuView({ conversationId, engineStage, engineChoices, overrides, engines, timeZone = "UTC" }) {
   const knownChoice = Array.isArray(overrides);
@@ -2081,12 +2362,13 @@ function engineMenuView({ conversationId, engineStage, engineChoices, overrides,
       status = (reset ? "gesperrt bis " : "pausiert bis ") + engineTime(choice.blockedUntil, timeZone, reset);
       note = "bis dahin springt die nächste Stufe ein";
     } else if (choice.state === "not_ready") {
-      status = choice.installed ? "nicht angemeldet" : "nicht installiert";
+      status = choice.engine === "agy" ? "nicht bereit" + (choice.installationUnknown ? "; Installation nicht geprüft" : "") : choice.installed ? "nicht angemeldet" : "nicht installiert";
       note = choice.message || "";
     }
+    if (choice.engine === "agy") note = engineMenuAgyAuthText(choice.auth) + (note ? ". " + note : "");
     rows.push({ engine: choice.engine, label: choice.label, status, note,
-      paid: choice.engine === "api" || (choice.engine === "opencode" && typeof choice.model === "string" && choice.model.startsWith("openrouter/")),
-      disabled: choice.state === "not_ready", checked: selected === choice.engine });
+      paid: choice.engine === "agy" && choice.auth === "apiKey" || choice.engine === "api" || (choice.engine === "opencode" && typeof choice.model === "string" && choice.model.startsWith("openrouter/")),
+      disabled: choice.state === "not_ready" || choice.engine === "agy" && !choice.state, checked: selected === choice.engine });
   }
   return { sentence: engineStageText(engineStage, timeZone), rows };
 }
@@ -2116,6 +2398,8 @@ function replyMetaText(message) {
   const parts = [];
   if (typeof message.agent === "string" && message.agent) parts.push(agentLabel(message.agent));
   if (typeof message.engine === "string" && Object.hasOwn(ENGINE_NAMES, message.engine)) parts.push(ENGINE_NAMES[message.engine]);
+  if (message.engine === "agy") parts.push(message.accounting === "subscription" ? "Google-Konto, Abo-Kontingent"
+    : message.accounting === "usage" ? "Schlüssel, bezahlt je Verbrauch" : "Anmeldeart unbekannt");
   if (typeof message.model === "string" && message.model.trim()) parts.push(message.model.trim());
   const duration = formatDuration(message.durationMs);
   if (duration) parts.push(duration);
@@ -2309,9 +2593,205 @@ function progressItem(kind, text) {
   return li;
 }
 
+// --- Gesprächs- und Aufnahmelinks (Issues #226 und #886) --------------------
+
+/** #/aufnahme: Direktchat mit Telegram, sonst das erste vorhandene Web-Gespräch */
+function recordingConversation({ state, firstExisting }) {
+  return state.telegramConfigured ? state.telegram.dm : firstExisting();
+}
+
+/** Vor jedem Gesprächswechsel prüfen: openConversation würde diese Arbeit verwerfen. */
+function recordingLinkConflict({ state, talkActive, callActive }) {
+  if (state.recording) return RECORDING_LINK_TEXT.recording;
+  if (state.sending) return ATTACHMENT_TEXT.sending;
+  if (talkActive()) return RECORDING_LINK_TEXT.talk;
+  if (callActive()) return RECORDING_LINK_TEXT.call;
+  return null;
+}
+
+/** Erst den Zustand des Zielgesprächs laden; spätere Navigation darf keine Aufnahme erben. */
+async function startLinkedRecording(ui, loaded) {
+  const { state, canRecord, chatInView, showAttachNote, startRecording } = ui;
+  const generation = state.generation;
+  const ready = await loaded;
+  if (state.leaving || generation !== state.generation || !chatInView()) return;
+  const refusal = recordingLinkConflict(ui)
+    || (document.visibilityState === "hidden" || state.presence.gone ? RECORDING_LINK_TEXT.hidden : null)
+    || (!ready ? RECORDING_TEXT.failed : null)
+    || (!canRecord ? RECORDING_TEXT.unsupported : null)
+    || (state.running ? RECORDING_LINK_TEXT.running : null);
+  if (refusal) showAttachNote(refusal);
+  else {
+    void startRecording();
+    // startRecording setzt state.recording synchron vor dem ersten await.
+    // Nur der Link-Start verfällt, falls die Seite während der Freigabe unsichtbar wird.
+    if (state.recording) state.recording.fromLink = true;
+  }
+}
+
+/**
+ * Öffnet das Gespräch aus einem Direktlink oder einer Benachrichtigung. Aus
+ * den Einstellungen zurück in den Chat; fehlt es in der Liste, erst die Liste
+ * neu holen (etwa ein eben angelegtes Topic), sonst Direktchat mit Hinweis.
+ * Bis zum Öffnen steht das Ziel in state.linkTarget: leitet das Neuholen zur
+ * Anmeldung um (Sitzung abgelaufen), nimmt goToLogin es mit, und hier
+ * überschreibt danach nichts mehr den Zustand.
+ */
+async function openLinked(ui, id, { record = false, direct = false } = {}) {
+  const { state, firstExisting, showAttachNote, findConversation, refreshConversations,
+    openConversation, syncMessages, showLinkNotice, closeSidebar, showChat } = ui;
+  if (state.leaving) return;
+  const conflict = record && recordingLinkConflict(ui);
+  if (conflict) {
+    showAttachNote(conflict);
+    return;
+  }
+  if (id) state.linkTarget = id;
+  try {
+    showChat();
+    closeSidebar();
+    let target = direct ? recordingConversation(ui) : id ? findConversation(id) : null;
+    if (!target && id) {
+      const generation = state.generation;
+      await refreshConversations();
+      if (state.leaving) return;
+      if (record && generation !== state.generation) return;
+      target = findConversation(id);
+    }
+    // Während des Abrufs kann inzwischen ein Sprachmodus oder eine Aufnahme begonnen haben.
+    const conflict = record && recordingLinkConflict(ui);
+    if (conflict) {
+      showAttachNote(conflict);
+      return;
+    }
+    if (target) {
+      if (splitTopics(state.telegram.topics, undefined, state.pinned).older.some(t => t.id === target.id)) state.olderOpen = true;
+      const loaded = !state.conversation || state.conversation.id !== target.id ? openConversation(target) : record ? syncMessages() : null;
+      if (record) await startLinkedRecording(ui, loaded);
+      return;
+    }
+    if (direct) {
+      showAttachNote(RECORDING_LINK_TEXT.noConversation);
+      return;
+    }
+    const fallback = state.telegram.dm || firstExisting();
+    if (fallback && (!state.conversation || state.conversation.id !== fallback.id)) openConversation(fallback);
+    showLinkNotice();
+  } finally {
+    // Ein neuerer Link hat übernommen oder die Seite geht zur Anmeldung: dann bleibt es stehen
+    if (id && state.linkTarget === id && !state.leaving) state.linkTarget = null;
+  }
+}
+
+/** Adresse #/gespraech/<id> nach dem Laden (hashchange): öffnen und die Adresse wieder leeren */
+function routeConversationLink(ui) {
+  const { state, replaceHash, showAttachNote } = ui;
+  const link = conversationLink(window.location.hash);
+  if (!link || (state.busy && !link.record)) return;
+  replaceHash(null);
+  if (state.busy) {
+    if (link.record) {
+      state.recordingLinkNotice = RECORDING_LINK_TEXT.loading;
+      showAttachNote(state.recordingLinkNotice);
+    }
+    return;
+  }
+  void openLinked(ui, link.id, link);
+}
+
+/**
+ * Aufnahme sofort verbrauchen, auch vor einem fehlgeschlagenen Abruf oder der Anmeldung.
+ * Einfache Direktlinks übernimmt wie bisher erst die geladene Gesprächsliste.
+ */
+function consumeRecordingLink({ state, replaceHash }) {
+  const link = conversationLink(window.location.hash);
+  if (!link || !link.record) return null;
+  state.linkTarget = link.id;
+  replaceHash(null);
+  return link;
+}
+
 // ---------------------------------------------------------------------------
 // Seite
 // ---------------------------------------------------------------------------
+
+/** Ältere Verlaufsseiten mit den Zuständen des offenen Gesprächs laden. */
+function createOlderMessageLoader({ state, el, isTelegram, renderMessages, api, showConnection, mergeMessages, syncMessages, unresolvedChoiceId }) {
+  return async function loadOlder() {
+    const conversation = state.conversation;
+    if (!conversation || !isTelegram() || !state.hasMore || state.loadingOlder) return;
+    const oldest = state.messages.find(m => m && typeof m.createdAt === "string" && m.createdAt);
+    if (!oldest) return;
+    const generation = state.generation;
+    state.loadingOlder = true;
+    renderMessages();
+    let loaded = null;
+    try {
+      const { ok, data } = await api(
+        "GET",
+        "/api/conversations/" + conversation.id + "/messages?before=" + encodeURIComponent(oldest.createdAt + "|" + oldest.id)
+      );
+      if (ok && data && Array.isArray(data.messages)) loaded = data;
+    } catch {
+      // unten als Hinweis gemeldet
+    }
+    if (generation !== state.generation) return;
+    state.loadingOlder = false;
+    if (!loaded) {
+      if (!state.leaving) showConnection("Ältere Nachrichten konnten nicht geladen werden");
+      renderMessages();
+      return;
+    }
+    showConnection("");
+    const fromBottom = el.log.scrollHeight - el.log.scrollTop;
+    const added = mergeMessages(loaded.messages, true);
+    // Kam nichts Neues, gibt es auch nichts mehr zu holen (keine Endlosschleife)
+    state.hasMore = !!loaded.hasMore && added;
+    renderMessages();
+    el.log.scrollTop = el.log.scrollHeight - fromBottom;
+    // Rückfrage beim Server nicht lesbar: Stand nachholen, bei Fehlern mit neuem Versuch
+    if (loaded.messages.some(m => m && unresolvedChoiceId(m)) && !state.syncTimer) void syncMessages();
+  };
+}
+
+/** Dateiziel nachladen, begrenzt auf 20 Seiten; ein Gesprächswechsel beendet die Suche. */
+async function revealFileMessage(entry, { state, el, loadOlder, showConnection }) {
+  const generation = state.generation;
+  const find = () => [...el.messages.querySelectorAll("[data-message-id]")].find(node => node.getAttribute("data-message-id") === entry.messageId);
+  let target = find();
+  if (!target && (!state.messages.length || state.loadingOlder)) {
+    showConnection("Der Verlauf wird noch geladen. Bitte erneut versuchen.");
+    return false;
+  }
+  let pages = 0;
+  while (!target && state.hasMore && pages < 20) {
+    showConnection(`Nachricht wird gesucht, ältere Seite ${pages + 1} von höchstens 20 …`);
+    const count = state.messages.length;
+    await loadOlder();
+    if (generation !== state.generation) return false;
+    pages++;
+    target = find();
+    if (!target && state.messages.length === count) {
+      showConnection("Die Nachricht konnte nicht geladen werden. Bitte erneut versuchen.");
+      return false;
+    }
+    const oldest = state.messages[0];
+    if (!target && oldest && Date.parse(oldest.createdAt) < Date.parse(entry.createdAt)) break;
+  }
+  if (!target) {
+    showConnection(pages === 20 && state.hasMore
+      ? "Die Suche endet nach 20 älteren Seiten. Lade weitere ältere Nachrichten und versuche es erneut."
+      : "Die Nachricht ist im Verlauf nicht mehr vorhanden.");
+    return false;
+  }
+  for (const previous of el.messages.querySelectorAll("[data-file-target]")) previous.removeAttribute("data-file-target");
+  target.setAttribute("data-file-target", "");
+  target.tabIndex = -1;
+  target.scrollIntoView({ block: "center" });
+  target.focus({ preventScroll: true });
+  showConnection("Datei im Verlauf gefunden.");
+  return true;
+}
 
 function init() {
   const el = {
@@ -2457,6 +2937,8 @@ function init() {
     linkNotice: "",
     /** Gespräch, das openLinked gerade öffnet: übersteht eine Umleitung zur Anmeldung; sonst null */
     linkTarget: null,
+    /** Aufnahmelink während start(): Hinweis nach dem ersten Gesprächswechsel nochmals zeigen */
+    recordingLinkNotice: "",
     /** Status-Karte des Ziels im offenen Gespräch (Issue #76), null ohne Ziel */
     goal: null,
     /** Ein Knopf der Karte wartet auf den Server */
@@ -2726,6 +3208,10 @@ function init() {
     return { status: res.status, ok: res.ok, data };
   }
 
+  const conversationFiles = window.TyboConversationFiles?.create({ api, fileCard,
+    attachmentCard: file => fileCardElement(file, file.expired ? null : file.url, file.expired ? null : file.previewUrl), sourceLabel: noticeSourceLabel,
+    showMessage: entry => revealFileMessage(entry, { state, el, loadOlder, showConnection }) }) ?? { select() {}, live() {} };
+
   // --- Anzeige ---------------------------------------------------------------
 
   function nearBottom() {
@@ -2742,6 +3228,7 @@ function init() {
     beginHistoryPlayers();
     for (const m of state.messages) {
       const node = messageElement(m, agent, choiceUi);
+      if (m.id) node.setAttribute("data-message-id", m.id);
       if (m.id && state.fresh.has(m.id)) node.setAttribute("data-fresh", "");
       fragment.appendChild(node);
     }
@@ -2950,8 +3437,8 @@ function init() {
   }
 
   /** Fügt Nachrichten ein, ohne doppelte IDs; true, wenn etwas neu war oder sich eine Rückfrage geändert hat. */
-  function mergeMessages(list) {
-    let changed = false;
+  function mergeMessages(list, prepend = false) {
+    let changed = false, inserted = 0;
     for (const raw of list) {
       if (!raw || typeof raw !== "object") continue;
       const m = withChoice(raw);
@@ -2969,7 +3456,7 @@ function init() {
         }
         continue;
       }
-      state.messages.push(m);
+      state.messages.splice(prepend ? inserted++ : state.messages.length, 0, m);
       changed = true;
     }
     if (changed) {
@@ -2983,6 +3470,7 @@ function init() {
   }
 
   function addMessages(list) {
+    conversationFiles.live(list);
     for (const m of list) {
       if (m && m.id && !state.messages.some(x => x.id === m.id)) state.fresh.add(m.id);
     }
@@ -3237,6 +3725,7 @@ function init() {
       if (generation !== state.generation) return;
       state.syncDelay = 1000;
       if (state.connected) showConnection("");
+      return true;
     } catch {
       if (generation !== state.generation || state.leaving) return;
       if (state.connected) showConnection("Verlauf konnte nicht geladen werden, neuer Versuch läuft");
@@ -3252,46 +3741,12 @@ function init() {
 
   /**
    * Telegram: lädt die Seite vor der ältesten geladenen Nachricht. Cursor ist
-   * deren createdAt, unverändert (samt Mikrosekunden) und URL-kodiert. Die
+   * createdAt|id, mit unveränderten Mikrosekunden und URL-kodiert. Die
    * sichtbare Stelle bleibt stehen: Der Abstand zum unteren Ende des
    * Verlaufs ist vor und nach dem Voranstellen gleich. Doppelklicks und
    * Antworten, die erst nach einem Gesprächswechsel eintreffen, bleiben ohne Wirkung.
    */
-  async function loadOlder() {
-    const conversation = state.conversation;
-    if (!conversation || !isTelegram() || !state.hasMore || state.loadingOlder) return;
-    const oldest = state.messages.find(m => m && typeof m.createdAt === "string" && m.createdAt);
-    if (!oldest) return;
-    const generation = state.generation;
-    state.loadingOlder = true;
-    renderMessages();
-    let loaded = null;
-    try {
-      const { ok, data } = await api(
-        "GET",
-        "/api/conversations/" + conversation.id + "/messages?before=" + encodeURIComponent(oldest.createdAt)
-      );
-      if (ok && data && Array.isArray(data.messages)) loaded = data;
-    } catch {
-      // unten als Hinweis gemeldet
-    }
-    if (generation !== state.generation) return;
-    state.loadingOlder = false;
-    if (!loaded) {
-      if (!state.leaving) showConnection("Ältere Nachrichten konnten nicht geladen werden");
-      renderMessages();
-      return;
-    }
-    showConnection("");
-    const fromBottom = el.log.scrollHeight - el.log.scrollTop;
-    const added = mergeMessages(loaded.messages);
-    // Kam nichts Neues, gibt es auch nichts mehr zu holen (keine Endlosschleife)
-    state.hasMore = !!loaded.hasMore && added;
-    renderMessages();
-    el.log.scrollTop = el.log.scrollHeight - fromBottom;
-    // Rückfrage beim Server nicht lesbar: Stand nachholen, bei Fehlern mit neuem Versuch
-    if (loaded.messages.some(m => m && unresolvedChoiceId(m)) && !state.syncTimer) void syncMessages();
-  }
+  const loadOlder = createOlderMessageLoader({ state, el, isTelegram, renderMessages, api, showConnection, mergeMessages, syncMessages, unresolvedChoiceId });
 
   // --- Seitenleiste ---------------------------------------------------------
 
@@ -3492,13 +3947,11 @@ function init() {
   }
 
   /**
-   * Erstes vorhandenes Gespräch, ohne eines anzulegen (Issue #30): jüngstes
-   * Web-Gespräch, sonst Direktchat, sonst das zuletzt aktive offene Topic,
-   * sonst irgendein Topic; null, wenn es gar keines gibt.
+   * Vorhandenes Gespräch mit der jüngsten Aktivität (Issue #867), ohne eines
+   * anzulegen (Issue #30); null, wenn es gar keines gibt.
    */
   function firstExisting() {
-    const { recent, older } = splitTopics(state.telegram.topics, undefined, state.pinned);
-    return state.conversations[0] || state.telegram.dm || recent[0] || older.find(t => t.closed !== true) || older[0] || null;
+    return pickStartConversation(state.conversations, state.telegram.dm, state.telegram.topics, { pinned: state.pinned, telegramConfigured: state.telegramConfigured });
   }
 
   /**
@@ -3637,7 +4090,7 @@ function init() {
       if (row.note || row.paid) {
         const note = document.createElement("span");
         note.className = "engine-menu-note";
-        note.textContent = [row.note, row.paid ? "zahlt je Verbrauch" : ""].filter(Boolean).join(" · ");
+        note.textContent = [row.note, row.paid && row.engine !== "agy" ? "zahlt je Verbrauch" : ""].filter(Boolean).join(" · ");
         button.appendChild(note);
       }
       return button;
@@ -4015,6 +4468,7 @@ function init() {
     if (state.pickerOpen) closePicker(false);
     state.generation++;
     state.conversation = conversation;
+    conversationFiles.select(conversation.id);
     state.messages = [];
     state.statusSeq = 0;
     state.syncDelay = 1000;
@@ -4045,13 +4499,14 @@ function init() {
     state.goalPending = false;
     applyGoal(null);
     connectEvents();
-    void syncMessages();
+    const loaded = syncMessages();
     void loadGoal();
     reportPresence();
     void closeSettledNotifications();
     // Geteilter Inhalt (Issue #229): noch ohne Gespräch oder „Anderes Gespräch" gewählt
     if (state.shared && (state.shared.moving || !state.shared.conversationId)) resumeShare();
     else renderShare();
+    return loaded;
   }
 
   // --- Ziel (/goal, Issue #76) -----------------------------------------------
@@ -4213,6 +4668,7 @@ function init() {
    */
   function showNoConversation() {
     state.conversation = null;
+    conversationFiles.select(null);
     state.messages = [];
     state.goalPending = false;
     applyGoal(null);
@@ -4235,6 +4691,7 @@ function init() {
   async function start() {
     state.busy = true;
     updateControls();
+    let link = consumeRecordingLink(linkUi);
     // Agentenliste nebenher; bis sie da ist, bietet die Auswahl nur General an
     void loadAgents();
     // Offene Fäden (Issue #293): Eintrag und Anzahl in der Seitenleiste
@@ -4245,32 +4702,39 @@ function init() {
       const { ok, data } = await api("GET", "/api/conversations");
       if (!ok || !data) throw new Error("Liste nicht geladen");
       applyConversationList(data);
-      // Zuletzt geöffnetes Gespräch, falls es noch existiert; sonst das
-      // jüngste Web-Gespräch, der Direktchat oder ein Topic. Nie anlegen:
+      // Zuletzt geöffnetes Gespräch, falls es noch existiert; sonst das mit
+      // der jüngsten Aktivität über Web, Direktchat und offene Topics. Nie anlegen:
       // das wäre bei jedem Seitenaufruf ein neues Telegram-Topic (Issue #30)
       // Direktlink (Issue #226) geht vor; unbekannt oder gelöscht: Direktchat mit Hinweis
-      const link = conversationLink(window.location.hash);
-      const linked = link && link.id ? findConversation(link.id) : null;
+      link = link || conversationLink(window.location.hash);
       if (link) replaceHash(null);
-      const first = linked || (link ? state.telegram.dm : null) || findConversation(rememberedConversation()) || firstExisting();
+      const linked = link && link.direct ? recordingConversation(linkUi) : link && link.id ? findConversation(link.id) : null;
+      const first = link && link.direct ? linked : linked || (link ? state.telegram.dm : null) || findConversation(rememberedConversation()) || firstExisting();
       // Entwürfe und Anhänge von vor dem Teilen (Issue #229) vor dem ersten Öffnen
       await state.draftRestore;
       // Vor dem Gespräch: dessen Strom bleibt der zuletzt geöffnete
       connectActivity();
       if (!first) {
         showNoConversation();
-        if (link) showLinkNotice();
+        if (link && link.direct) showAttachNote(RECORDING_LINK_TEXT.noConversation);
+        else if (link) showLinkNotice();
         return;
       }
       // Liegt es unter „Ältere Topics", die Gruppe aufklappen, damit die Markierung zu sehen ist
       if (splitTopics(state.telegram.topics, undefined, state.pinned).older.some(t => t.id === first.id)) state.olderOpen = true;
-      openConversation(first);
+      const loaded = openConversation(first);
       if (link && !linked) showLinkNotice();
+      if (link && link.record && linked) await startLinkedRecording(linkUi, loaded);
     } catch {
       if (!state.leaving) showConnection("Server nicht erreichbar. Bitte die Seite neu laden.");
     } finally {
       state.busy = false;
+      if (!state.leaving) state.linkTarget = null;
       updateControls();
+      if (state.recordingLinkNotice) {
+        showAttachNote(state.recordingLinkNotice);
+        state.recordingLinkNotice = "";
+      }
       // Geteilte Inhalte (Issue #229): nach #/teilen und auch sonst, falls eine Übergabe liegt
       if (!state.leaving && !routeShareLink()) void takeShares();
     }
@@ -4909,50 +5373,17 @@ function init() {
 
   // --- Direktlink und Benachrichtigungen (Issue #226) --------------------------
 
-  /**
-   * Öffnet das Gespräch aus einem Direktlink oder einer Benachrichtigung. Aus
-   * den Einstellungen zurück in den Chat; fehlt es in der Liste, erst die Liste
-   * neu holen (etwa ein eben angelegtes Topic), sonst Direktchat mit Hinweis.
-   * Bis zum Öffnen steht das Ziel in state.linkTarget: leitet das Neuholen zur
-   * Anmeldung um (Sitzung abgelaufen), nimmt goToLogin es mit, und hier
-   * überschreibt danach nichts mehr den Zustand.
-   */
-  async function openLinked(id) {
-    if (state.leaving) return;
-    if (id) state.linkTarget = id;
-    try {
+  const linkUi = {
+    state, canRecord, firstExisting, talkActive, callActive, chatInView, showAttachNote,
+    startRecording, replaceHash, findConversation, refreshConversations, openConversation,
+    syncMessages, showLinkNotice, closeSidebar,
+    showChat: () => {
       if ((settingsView && settingsView.isOpen()) || threadsViewOpen() || (jobsView && jobsView.isOpen()) || (pipelinesView && pipelinesView.isOpen())) {
         replaceHash(null);
         routeFromHash();
       }
-      closeSidebar();
-      let target = id ? findConversation(id) : null;
-      if (!target && id) {
-        await refreshConversations();
-        if (state.leaving) return;
-        target = findConversation(id);
-      }
-      if (target) {
-        if (splitTopics(state.telegram.topics, undefined, state.pinned).older.some(t => t.id === target.id)) state.olderOpen = true;
-        if (!state.conversation || state.conversation.id !== target.id) openConversation(target);
-        return;
-      }
-      const fallback = state.telegram.dm || firstExisting();
-      if (fallback && (!state.conversation || state.conversation.id !== fallback.id)) openConversation(fallback);
-      showLinkNotice();
-    } finally {
-      // Ein neuerer Link hat übernommen oder die Seite geht zur Anmeldung: dann bleibt es stehen
-      if (id && state.linkTarget === id && !state.leaving) state.linkTarget = null;
-    }
-  }
-
-  /** Adresse #/gespraech/<id> nach dem Laden (hashchange): öffnen und die Adresse wieder leeren */
-  function routeConversationLink() {
-    const link = conversationLink(window.location.hash);
-    if (!link || state.busy) return;
-    replaceHash(null);
-    void openLinked(link.id);
-  }
+    },
+  };
 
   /** Tipp auf eine Benachrichtigung bei offenem Fenster: der Service Worker schickt das Gespräch */
   function listenToServiceWorker() {
@@ -4971,7 +5402,7 @@ function init() {
         }
       }
       if (!LINK_ID_PATTERN.test(data.conversationId)) return;
-      void openLinked(data.conversationId);
+      void openLinked(linkUi, data.conversationId);
     });
     // Mit addEventListener stellt der Browser Nachrichten erst danach zu
     try {
@@ -7571,6 +8002,7 @@ function init() {
     hangUpCall();
     state.generation++;
     state.conversation = null;
+    conversationFiles.select(null);
     state.messages = [];
     el.input.value = "";
     closeCommandList();
@@ -8003,7 +8435,7 @@ function init() {
     if (!id) return;
     replaceHash(null);
     routeFromHash();
-    void openLinked(id);
+    void openLinked(linkUi, id);
   }
 
   /** Ansicht zeigen (aus routeFromHash) */
@@ -8408,6 +8840,10 @@ function init() {
   // Neue Version (Issue #111): beim Zurückkehren in den Tab prüfen
   if (typeof document.addEventListener === "function") {
     document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden" && state.recording && state.recording.fromLink && state.recording.phase === "requesting") {
+        discardRecording();
+        showAttachNote(RECORDING_LINK_TEXT.hidden);
+      }
       // Wechsel in eine andere App (etwa zum Teilen, Issue #229): Entwürfe
       // und Anhänge im Gerät ablegen; wieder da: der Stand gilt nicht mehr
       if (document.visibilityState === "hidden") void stashDrafts();
@@ -8468,7 +8904,7 @@ function init() {
   state.draftRestore = restoreDraftStash().catch(() => {});
   registerServiceWorker();
   // Push-Abo dieses Geräts nach dem Laden (auch nach neuer Anmeldung) mit dem Server abgleichen (Issue #225)
-  if (typeof syncPushSubscription === "function") {
+  if (!(typeof isIosShell === "function" && isIosShell(window)) && typeof syncPushSubscription === "function") {
     let storage = null;
     try {
       storage = window.localStorage;
@@ -8477,7 +8913,7 @@ function init() {
     }
     void syncPushSubscription({ api, win: window, storage });
   }
-  window.addEventListener("hashchange", () => routeConversationLink());
+  window.addEventListener("hashchange", () => routeConversationLink(linkUi));
   window.addEventListener("hashchange", () => {
     if (!state.busy) routeShareLink();
   });

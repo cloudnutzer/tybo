@@ -244,9 +244,22 @@ export interface CallLineInfo {
   sttWarm: boolean;
 }
 
+/**
+ * Begrüßung beim Abheben: sagt, dass die Leitung steht und tybo zuhört
+ * (vorher war bis zur ersten Äußerung nichts zu hören). Ohne Namen oder mit
+ * dem Platzhalter „User“ ohne Anrede.
+ */
+export function callGreeting(userName: string | null | undefined, language?: string): string {
+  const name = userName?.trim();
+  const named = name && name !== "User" ? ` ${name}` : "";
+  return language?.toLowerCase().startsWith("en") ? `Hi${named}, I'm listening.` : `Hallo${named}, ich höre.`;
+}
+
 /** Ein geöffnetes Gespräch: Modellweg, Erkenner und Stimme stehen bereit */
 export interface CallLine {
   info: CallLineInfo;
+  /** Erster Satz nach ready, gesprochen wie eine Ansage (unterbrechbar); fehlt: gleich zuhören */
+  greeting?: string;
   /** PCM16 LE mono 16 kHz; wirft nie */
   recognize(pcm: Uint8Array, signal: AbortSignal): Promise<CallRecognition>;
   /**
@@ -373,14 +386,83 @@ export type CallClientMessage =
   | { type: "interrupt" }
   | { type: "played"; id: number }
   | { type: "mute"; on: boolean }
-  | { type: "hangup" };
+  | { type: "hangup" }
+  | { type: "diag"; fields: CallDiagFields };
+
+/**
+ * Diagnose aus dem Browser (Hotfix #1031): nur Zustände und Zahlen, nie Text
+ * oder Ton. Jedes Feld hat eine feste Art; was nicht passt, fällt weg (die
+ * Diagnose beendet nie ein Gespräch). Reihenfolge = Reihenfolge im Log.
+ */
+const DIAG_ENUM = (...values: string[]) => ({ kind: "enum" as const, values });
+const DIAG_COUNT = { kind: "count" as const };
+const DIAG_FLAG = { kind: "flag" as const };
+export const CALL_DIAG_SPEC = {
+  moment: DIAG_ENUM("bereit", "pruefung", "ton-steht", "mikrofon-still", "neu-aufgebaut", "aufgegeben", "aufgelegt"),
+  context: DIAG_ENUM("running", "suspended", "interrupted", "closed", "keiner", "unbekannt"),
+  rate: DIAG_COUNT,
+  clock: DIAG_FLAG,
+  capture: DIAG_FLAG,
+  track: DIAG_ENUM("live", "ended", "keine"),
+  trackRate: DIAG_COUNT,
+  trackMuted: DIAG_FLAG,
+  trackEnabled: DIAG_FLAG,
+  trackMutes: DIAG_COUNT,
+  blocks: DIAG_COUNT,
+  channels: DIAG_COUNT,
+  peak: { kind: "level" as const },
+  speechStarts: DIAG_COUNT,
+  chunks: DIAG_COUNT,
+  speechEnds: DIAG_COUNT,
+  begins: DIAG_COUNT,
+  played: DIAG_COUNT,
+  greeting: DIAG_ENUM("keine", "erhalten", "begonnen", "gespielt"),
+  env: DIAG_ENUM("huelle", "webapp", "safari", "browser"),
+  session: DIAG_ENUM("keine", "auto", "playback", "transient", "transient-solo", "ambient", "play-and-record", "unbekannt"),
+  sessionState: DIAG_ENUM("keine", "active", "inactive", "interrupted", "unbekannt"),
+  route: DIAG_ENUM("audio", "direkt"),
+  resumes: DIAG_COUNT,
+  rebuilds: DIAG_COUNT,
+  fallback: DIAG_FLAG,
+  muted: DIAG_FLAG,
+  hidden: DIAG_FLAG,
+} as const;
+export type CallDiagKey = keyof typeof CALL_DIAG_SPEC;
+export type CallDiagFields = Partial<Record<CallDiagKey, string | number | boolean>>;
+/** Zähler höchstens so groß (eine Stunde Blöcke bei 48 kHz liegt weit darunter) */
+const DIAG_COUNT_MAX = 100_000_000;
+
+function diagFields(o: Record<string, unknown>): CallDiagFields {
+  const fields: CallDiagFields = {};
+  for (const key of Object.keys(CALL_DIAG_SPEC) as CallDiagKey[]) {
+    const spec = CALL_DIAG_SPEC[key];
+    const value = o[key];
+    if (spec.kind === "enum" && typeof value === "string" && (spec.values as readonly string[]).includes(value)) fields[key] = value;
+    else if (spec.kind === "flag" && typeof value === "boolean") fields[key] = value;
+    else if (spec.kind === "count" && typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= DIAG_COUNT_MAX) fields[key] = value;
+    else if (spec.kind === "level" && typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1) fields[key] = Math.round(value * 10000) / 10000;
+  }
+  return fields;
+}
+
+/** Eine Zeile fürs Log: Feld=Wert in fester Reihenfolge, ja/nein für Schalter; nur geprüfte Werte */
+export function formatCallDiag(fields: CallDiagFields): string {
+  const parts: string[] = [];
+  for (const key of Object.keys(CALL_DIAG_SPEC) as CallDiagKey[]) {
+    if (key === "moment" || !(key in fields)) continue;
+    const value = fields[key];
+    parts.push(`${key}=${typeof value === "boolean" ? (value ? "ja" : "nein") : String(value)}`);
+  }
+  return parts.join(" ");
+}
 
 const BARE = new Set(["utterance_pause", "utterance_end", "interrupt", "hangup"]);
 const CONVERSATION_ID = /^[A-Za-z0-9_:-]{1,100}$/;
 
 /**
  * Eine Textnachricht prüfen: höchstens 4 KB, ein Objekt mit bekanntem type
- * und genau den erlaubten Feldern. null heißt Protokollfehler.
+ * und genau den erlaubten Feldern. null heißt Protokollfehler. Ausnahme ist
+ * diag: dort fallen unbekannte oder ungültige Felder nur weg.
  */
 export function parseCallMessage(raw: string): CallClientMessage | null {
   if (Buffer.byteLength(raw, "utf8") > CALL_LIMITS.maxTextBytes) return null;
@@ -410,6 +492,8 @@ export function parseCallMessage(raw: string): CallClientMessage | null {
     if (keys !== "on,type" || typeof o.on !== "boolean") return null;
     return { type, on: o.on };
   }
+  // Diagnose (Hotfix #1031): unbekannte oder ungültige Felder fallen weg, die Nachricht bleibt gültig
+  if (type === "diag") return { type, fields: diagFields(o) };
   return null;
 }
 

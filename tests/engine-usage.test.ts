@@ -10,7 +10,7 @@ import {
 let directory: string;
 let file: string;
 let warnings: ReturnType<typeof spyOn>;
-const empty = { claude: [], codex: [], opencode: [], api: [] };
+const empty = { claude: [], codex: [], opencode: [], api: [], agy: [] };
 const measuredAt = "2026-01-02T12:00:00.000Z";
 const resetsAt = "2026-01-09T12:00:00.000Z";
 const window = (id: UsageWindowId = "weekly_all", changes: Partial<UsageWindow> = {}): UsageWindow => ({
@@ -146,12 +146,15 @@ describe("Ablage der Messwerte", () => {
     expect((await readUsage()).claude).toEqual([{ ...window("weekly_all", { percent: 30 }), state: "known" }, { ...window("session"), state: "known" }]);
   });
 
-  test("neuere externe Messung ersetzt stream, Quelle bekommt keinen Vorrang", async () => {
-    await recordUsage("claude", [window()]);
-    const external = window("weekly_all", { source: "extern", measuredAt: "2026-01-02T13:00:00Z", percent: 42.125 });
-    expect(await recordUsage("claude", [external])).toEqual({ accepted: ["weekly_all"], rejected: [] });
-    expect((await readUsage()).claude).toEqual([{ ...external, state: "known" }]);
-    expect((await recordUsage("claude", [window()])).rejected).toEqual([{ id: "weekly_all", reason: "older" }]);
+  test.each(["stream", "report", "extern"] as const)("neueste Quelle %s gewinnt, ältere Messungen aller drei Quellen ändern kein Fenster", async source => {
+    await recordUsage("claude", [window(), window("session")]);
+    const newest = window("weekly_all", { source, measuredAt: "2026-01-02T13:00:00Z", percent: 42.125 });
+    expect(await recordUsage("claude", [newest])).toEqual({ accepted: ["weekly_all"], rejected: [] });
+    for (const olderSource of ["stream", "report", "extern"] as const) {
+      expect((await recordUsage("claude", [window("weekly_all", { source: olderSource })])).rejected)
+        .toEqual([{ id: "weekly_all", reason: "older" }]);
+    }
+    expect((await readUsage()).claude).toEqual([{ ...newest, state: "known" }, { ...window("session"), state: "known" }]);
   });
 
   test("ungültige Werte einzeln abgelehnt; gültige weder gerundet noch begrenzt", async () => {

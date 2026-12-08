@@ -6,6 +6,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { claudeNotesDir } from "../src/lib/engines/claude-notes";
 import { currentCodexMcpPlan, safeMcpName, setCodexMcpInputsForTests, type CodexMcpPlan } from "../src/lib/engines/codex-mcp";
 import { syncCodexSkillLinks } from "../src/lib/engines/codex-skills";
+import { agySkillReaders, inspectAgySkills } from "../src/lib/engines/agy-skills";
 import { createToolParitySnapshot, MCP_GAP_REASONS, SKILL_GAP_REASONS, TOOL_GAP_IDS, TOOL_GAP_TEXT, TOOL_HINT_REASONS,
   safeSkillName, setToolParityReadersForTests, toolGaps, toolInventory, type ToolParityInput } from "../src/lib/engines/tool-parity";
 import type { CodexMcpSettings, CodexSandbox } from "../src/lib/settings";
@@ -43,6 +44,7 @@ beforeEach(() => {
   base = resolve(mkdtempSync(join(tmpdir(), "tybo-parity-")));
   root = join(base, "projekt"); home = join(base, "heim");
   mkdirSync(root); mkdirSync(home);
+  file(join(root, ".git"), "gitdir: /synthetisch");
   file(join(root, "config", "mcp-servers.json"), { servers: {} });
   settings = {}; sandbox = "full"; reads = [];
   input = {
@@ -54,6 +56,8 @@ beforeEach(() => {
   setCodexMcpInputsForTests({ parentEnv: () => ({ HOME: home, CODEX_HOME: input.skills.codexHome, MCP_CONFIG_PATH: input.extraFile }),
     projectRoot: () => root, settings: () => settings, lookup: () => undefined, secrets: () => [] });
   setToolParityReadersForTests({
+    agySkills: options => inspectAgySkills(options, agySkillReaders),
+    contextSecrets: () => [],
     text: path => {
       // Der Codex-Leser prüft auch Elternordner; dort niemals echte Dateien lesen.
       if (!path.startsWith(base + sep)) throw Object.assign(new Error("fehlt"), { code: "ENOENT" });
@@ -260,7 +264,7 @@ test("Plugins: Schlüssel zählen, nicht Installationen; unbekannt bei fehlender
   for (const value of ["{kaputt", { plugins: [] }]) { file(path, value); expect(gaps().plugins).toBeNull(); }
 });
 
-for (const engine of ENGINE_IDS) test(`Unlesbare Konfiguration ergibt unknown für ${engine}, fehlende Datei bleibt ok`, () => {
+for (const engine of ENGINE_IDS.filter(id => id !== "agy")) test(`Unlesbare Konfiguration ergibt unknown für ${engine}, fehlende Datei bleibt ok`, () => {
   expect(toolInventory(engine, input).state).toBe("ok");
   const path = engine === "claude" ? join(home, ".claude.json") : engine === "codex" ? join(input.skills.codexHome!, "config.toml")
     : engine === "opencode" ? join(root, "opencode.json") : join(root, "config", "mcp-servers.json");
@@ -293,7 +297,8 @@ test("Datenschutz: Werte, Kopfzeilen, Adressen, Argumente, Variablennamen, Pfade
   file(join(root, ".claude", "settings.json"), { mcpServers: { einstellung: secret } });
   file(join(input.opencodeConfig, "opencode.json"), { mcp: { offen: secret } });
   file(join(input.skills.codexHome!, "config.toml"), `[mcp_servers.eigen]\ncommand="bun"\nargs=["${markers[3]}"]\n[mcp_servers.eigen.env]\n${markers[4]}="${markers[0]}"`);
-  skill("fertigkeit", home, head(markers[5]));
+  // agy zeigt den Kopf-Namen als Kennung. Beschreibung und Inhalt bleiben privat.
+  skill("fertigkeit", home, head("fertigkeit").replace("Erfundenes Beispiel.", markers[5]));
   file(join(claudeNotesDir(root, home), "MEMORY.md"), markers.join(" "));
   file(join(home, ".claude", "plugins", "installed_plugins.json"), { plugins: { [markers[5]]: [{ installPath: base }] } });
   const snapshot = createToolParitySnapshot(input);
@@ -311,6 +316,12 @@ test("Datenschutz: Werte, Kopfzeilen, Adressen, Argumente, Variablennamen, Pfade
   out.push(JSON.stringify(logs.map(log => log.mock.calls)));
   const result = out.join("\n");
   for (const forbidden of [...markers, "https://", "beispiel.invalid", base, "X-Beispiel", "-c mcp_servers", "TYBO_MCP_"]) expect(result).not.toContain(forbidden);
+  // Der bisherige Vertrag der anderen Motoren zeigt weiterhin nur den Ordnernamen.
+  skill("fertigkeit", home, head(markers[5]));
+  const legacy = createToolParitySnapshot(input);
+  for (const engine of ["claude", "codex", "opencode", "api"] as const) {
+    expect(JSON.stringify({ inventory: legacy.inventory(engine), gaps: legacy.gaps(engine) })).not.toContain(markers[5]);
+  }
 });
 
 test("Alle festen Mengen haben einen deutschen Text; intern bleiben feste Lücken Kennungen", () => {
@@ -318,4 +329,55 @@ test("Alle festen Mengen haben einen deutschen Text; intern bleiben feste Lücke
     expect(typeof TOOL_GAP_TEXT[reason]).toBe("string"); expect(TOOL_GAP_TEXT[reason].length).toBeGreaterThan(10);
   }
   expect(gaps().fixed.every(id => typeof id === "string" && TOOL_GAP_IDS.includes(id))).toBe(true);
+});
+
+
+test("agy liest eigene MCP-Quellen, Kontextstatus und Übertragungsgrenzen", () => {
+  file(join(home, ".gemini", "config", "mcp_config.json"), { mcpServers: { nativ: { command: "unbekannt" } } });
+  const snapshot = createToolParitySnapshot(input);
+  expect(snapshot.inventory("agy")).toEqual({ mcp: [{ name: "nativ", origin: "native" }], skills: [], notes: "none", state: "ok", skillVersion: "unproven",
+    skillLimits: [{ id: "plugins", reason: "separate_approval" }, { id: "connectors", reason: "separate_approval" },
+      { id: "hooks", reason: "not_transferred" }],
+    claudeNotes: { status: "missing", truncated: false }, rules: { sources: [], claude: "none", conflict: false, truncated: false } });
+  expect(snapshot.gaps("agy").plugins).toBeNull();
+  expect(reads.some(path => path.endsWith("/.gemini/config/mcp_config.json"))).toBe(true);
+  file(join(home, ".gemini", "config", "mcp_config.json"), "kaputt");
+  expect(toolInventory("agy", input).state).toBe("unknown");
+});
+
+test("agy-Regelquellen, Konflikt und eigener Notizschalter ohne Inhalte oder Pfade", () => {
+  file(join(root, "CLAUDE.md"), "REGEL-MARKER-855");
+  file(join(home, ".gemini", "GEMINI.md"), "GLOBAL-MARKER-855");
+  file(join(claudeNotesDir(root, home), "MEMORY.md"), "NOTIZ-MARKER-855");
+  input.claudeNotes = false;
+  const read = () => toolInventory("agy", input);
+  expect(read()).toMatchObject({ notes: "passed", claudeNotes: { status: "passed", truncated: false },
+    rules: { claude: "passed", conflict: false, sources: [
+      { file: "GEMINI.md", scope: "global", origin: "engine" },
+      { file: "CLAUDE.md", scope: "project", origin: "tybo", depth: 0 },
+    ] } });
+  symlinkSync("CLAUDE.md", join(root, "AGENTS.md"));
+  expect(read().rules).toMatchObject({ claude: "off", conflict: true, sources: [
+    { file: "AGENTS.md", scope: "project", origin: "engine", depth: 0 },
+    { file: "GEMINI.md", scope: "global", origin: "engine" },
+  ] });
+  input.agyClaudeNotes = false;
+  expect(read()).toMatchObject({ notes: "off", claudeNotes: { status: "off", truncated: false } });
+  for (const marker of [root, home, "REGEL-MARKER-855", "GLOBAL-MARKER-855", "NOTIZ-MARKER-855"]) {
+    expect(JSON.stringify(read())).not.toContain(marker);
+  }
+  expect(logs.every(log => log.mock.calls.length === 0)).toBe(true);
+});
+
+test("agy-Notizstatus: leer, begrenzt, unlesbar und aus verwenden dieselbe Grenze wie der Prompt", () => {
+  const path = join(claudeNotesDir(root, home), "MEMORY.md");
+  file(path, " \n");
+  expect(toolInventory("agy", input).claudeNotes).toEqual({ status: "empty", truncated: false });
+  file(path, "Beispiel\n".repeat(201));
+  expect(toolInventory("agy", input)).toMatchObject({ notes: "passed", claudeNotes: { status: "passed", truncated: true } });
+  rmSync(path); mkdirSync(path);
+  expect(toolInventory("agy", input)).toMatchObject({ state: "unknown", notes: "none", claudeNotes: { status: "unreadable", truncated: false } });
+  input.agyClaudeNotes = false;
+  expect(toolInventory("agy", input)).toMatchObject({ state: "ok", notes: "off", claudeNotes: { status: "off", truncated: false } });
+  expect(logs.every(log => log.mock.calls.length === 0)).toBe(true);
 });

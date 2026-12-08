@@ -63,6 +63,7 @@ export const SERVICE_NAMES = [
   "supabase",
   "wartung",
   "datenbank-sicherung",
+  "handarbeit",
 ] as const;
 export type ServiceName = (typeof SERVICE_NAMES)[number];
 
@@ -235,6 +236,19 @@ export const SERVICE_CATALOG: readonly ServiceDefinition[] = [
     projectRootEnv: true,
     linux: "timer",
     logs: logsOf("datenbank-sicherung"),
+    onlyExplicit: true,
+  },
+  {
+    name: "handarbeit",
+    kind: "routine",
+    summary: "Handarbeits-Issues täglich 08:15 frisch prüfen und belegte Änderungen übernehmen",
+    args: ["run", "src/handarbeit.ts"],
+    wrapped: true,
+    calendar: () => ({ form: "single", slot: { hour: 8, minute: 15 } }),
+    path: "long",
+    projectRootEnv: true,
+    linux: "timer",
+    logs: logsOf("handarbeit"),
     onlyExplicit: true,
   },
 ];

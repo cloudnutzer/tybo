@@ -49,6 +49,23 @@ const fileAgent = (model: string, effort?: string) => () =>
   ({ name: "Test", systemPrompt: "", model, ...(effort ? { effort } : {}) }) as AgentConfig;
 
 describe("Motor je Agent über PATCH /api/settings", () => {
+  test("agy ohne nutzbaren Zugang: Agenteneditor, Standard und Ersatzstufen lehnen mit agy-Grund ab", async () => {
+    const api = createSettingsApi({ ...botSettings, speechOptions: undefined }, () => {});
+    const before: Settings = { agents: { research: { engine: "codex", effort: "high" } } };
+    putSettings(before);
+    for (const patch of [
+      { agents: { research: { engine: "agy" } } }, { engine: { default: "agy" } },
+      { engine: { backups: [{ engine: "agy" }] } },
+    ]) {
+      const result = await api.patch(JSON.stringify(patch));
+      expect(result.status).toBe(400);
+      // Seit 1.12.2026 freigegeben; ohne Schlüssel oder Konto im Testumfeld bleibt der Katalog leer.
+      expect(result.body.error).toMatch(/^agy: /);
+      expect(result.body.error).not.toContain("bis zur Abnahme");
+      expect(getSettings()).toEqual(before);
+    }
+  });
+
   test("alle Motoren, alte Datei, ungültige Werte und Entfernen ohne Verlust von Modell und Effort", async () => {
     const api = createSettingsApi({ ...botSettings, speechOptions: undefined }, () => {});
     const values = { model: "opus", effort: "high" as const };

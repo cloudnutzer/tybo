@@ -23,13 +23,14 @@
 import { tmpdir } from "node:os";
 import type { CheckResult } from "../../health-check";
 import type { EngineStatus } from "../engines/check";
-import type { SelectableEngine } from "../settings";
+import type { ConfiguredEngine } from "../settings";
+import { AGY_INSTALL_FIX, agyAccessFix, agyKeyText } from "../engines/agy-status";
 
 export const ENGINE_CHECK = "Motor";
 /** Zeitlimit des Probeaufrufs */
 export const ENGINE_PROBE_TIMEOUT_MS = 115_000;
 
-const LABELS: Record<SelectableEngine, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", api: "Anthropic API" };
+const LABELS: Record<ConfiguredEngine, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode", api: "Anthropic API", agy: "agy" };
 const SOURCE_TEXT = { settings: "aus config/settings.json", env: "aus TYBO_ENGINE", code: "Standard" } as const;
 
 export interface ProbeOutcome {
@@ -40,14 +41,18 @@ export interface ProbeOutcome {
 }
 
 export interface EngineLineDeps {
-  standard(): Promise<{ engine: SelectableEngine; source: "settings" | "env" | "code" }>;
-  check(engine: SelectableEngine): Promise<EngineStatus>;
+  standard(): Promise<{ engine: ConfiguredEngine; source: "settings" | "env" | "code" }>;
+  check(engine: ConfiguredEngine): Promise<EngineStatus>;
   /** Mini-Aufruf an Claude Code; nur ohne --no-model und nur für Claude */
   probeClaude(): Promise<ProbeOutcome>;
 }
 
 /** Abhilfe je Motor, wenn er nicht bereit ist */
-function hintFor(engine: SelectableEngine, status: EngineStatus): string {
+function hintFor(engine: ConfiguredEngine, status: EngineStatus): string {
+  if (engine === "agy") {
+    if (!status.installed && !status.installationUnknown) return AGY_INSTALL_FIX;
+    return status.agy ? agyAccessFix(status.agy) : "agy gesperrt bis M15-20; tybo pruefen zeigt den lokalen Zugangsstatus.";
+  }
   if (!status.installed) return engine === "claude" ? "claude --version im Terminal, PATH im Dienst prüfen (tybo pruefen)" : "tybo pruefen zeigt den Motor mit dem PATH des Diensts";
   if (engine === "codex") return "im Terminal codex login status, sonst codex login";
   if (engine === "opencode") return "im Terminal opencode auth list, sonst opencode auth login";
@@ -66,11 +71,15 @@ export async function checkEngineLine(withModel: boolean, deps: EngineLineDeps):
   const origin = `(${SOURCE_TEXT[source]})`;
   const status = await deps.check(engine);
   const name = status.version ? `${label} ${status.version}` : label;
+  if (status.installationUnknown) return { name: ENGINE_CHECK, status: "fail",
+    detail: `${label} ${origin}: Installation nicht automatisch geprüft. ${status.message ?? "Zugangsstatus nicht prüfbar."}`, hint: hintFor(engine, status) };
   if (!status.installed) return { name: ENGINE_CHECK, status: "fail", detail: `${label} ${origin}: ${status.message ?? "nicht installiert"}`, hint: hintFor(engine, status) };
   if (!status.loggedIn) {
     const what = loginUnknown(status) ? `Anmeldung nicht prüfbar, heißt nicht abgemeldet (${status.message ?? "ohne Grund"})` : (status.message ?? "nicht angemeldet");
     return { name: ENGINE_CHECK, status: "fail", detail: `${name} ${origin}: ${what}`, hint: hintFor(engine, status) };
   }
+  if (engine === "agy" && status.agy?.auth.mode === "apiKey") return { name: ENGINE_CHECK, status: "ok",
+    detail: `${name} ${origin}, lokal startbereit. ${agyKeyText(status.agy)}` };
   if (!withModel) return { name: ENGINE_CHECK, status: "ok", detail: `${name} ${origin}, angemeldet` };
   if (engine !== "claude") return { name: ENGINE_CHECK, status: "ok", detail: `${name} ${origin}, angemeldet (Probeaufruf nur bei Claude Code)` };
   const probe = await deps.probeClaude();

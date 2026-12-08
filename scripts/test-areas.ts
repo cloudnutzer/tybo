@@ -2,6 +2,12 @@ import { ImportGraph, testFiles } from "./check-graph";
 
 export interface TestArea { name: string; files: string[] }
 
+// Der große Kern startet sofort; wartezeitlastige Ablauftests vor den übrigen
+// Sammelbereichen. Sonst würden Ein-Datei-Bereiche bis ans Laufende warten.
+function priority(area: TestArea): number {
+  return area.name === "kern" ? 2 : area.name.startsWith("ablauf:") ? 1 : 0;
+}
+
 export function testAreas(root: string): TestArea[] {
   const files = testFiles(root);
   const graph = new ImportGraph(root);
@@ -11,12 +17,13 @@ export function testAreas(root: string): TestArea[] {
   const areas = new Map<string, string[]>();
   for (const file of files) {
     const nested = /^tests\/([^/]+)\//.exec(file)?.[1];
-    const name = postgres.has(file) ? "postgres" : nested ? `ordner:${nested}`
+    const flow = /-flow\.test\.[cm]?[jt]sx?$/.test(file);
+    const name = postgres.has(file) ? "postgres" : flow ? `ablauf:${file}` : nested ? `ordner:${nested}`
       : file.startsWith("tests/web-") ? "web" : file.startsWith("tests/setup-") ? "setup" : "kern";
     if (!areas.has(name)) areas.set(name, []);
     areas.get(name)!.push(file);
   }
-  // Die langen zusätzlichen Bereiche zuerst starten; maximal zwei Prozesse.
+  // Vollständiger Umfang, unabhängig von geänderten Pfaden oder fehlenden Ordnern.
   return [...areas].map(([name, files]) => ({ name, files })).sort((a, b) =>
-    Number(b.name.startsWith("ordner:")) - Number(a.name.startsWith("ordner:")) || b.files.length - a.files.length || a.name.localeCompare(b.name));
+    priority(b) - priority(a) || b.files.length - a.files.length || a.name.localeCompare(b.name));
 }

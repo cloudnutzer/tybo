@@ -1,6 +1,6 @@
-/** Gegenproben zu den Modulgrenzen aus Issue #789, mit echten HTTP-Routen. */
-import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+/** Gegenproben zu den Modulgrenzen aus Issues #789 und #808, mit echten HTTP-Routen. */
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ChatHub } from "../src/web/chat";
@@ -41,8 +41,94 @@ async function start(overrides: WebServerDeps = {}) {
     method, headers: { origin: server.url, cookie, "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  return { dir, store, deps, api };
+  const upload = (id: string) => fetch(`${server.url}/api/conversations/${id}/attachments`, {
+    method: "POST", headers: { origin: server.url, cookie, "x-file-name": "beispiel.txt" }, body: "Anhang",
+  });
+  return { dir, store, deps, api, upload };
 }
+
+test("Datei-Routen lesen den nach dem Serverbau gesetzten files-Anschluss", async () => {
+  const ctx = await start();
+  const conversation = await ctx.store.createConversation("general");
+  const file = { id: crypto.randomUUID(), name: "beispiel.txt", size: 6, mime: "text/plain" };
+  const path = `/api/files/${file.id}`;
+  expect(ctx.deps.files).toBeUndefined();
+  expect((await ctx.api(path)).status).toBe(404);
+  const dir = join(ctx.dir, "outbox");
+  await mkdir(join(dir, file.id), { recursive: true });
+  await writeFile(join(dir, file.id, file.name), "Datei!");
+  const source = { find: async () => file };
+  const find = spyOn(source, "find");
+  ctx.deps.files = { dir, source };
+  const response = await ctx.api(path);
+  expect(find).toHaveBeenCalledWith(file.id, [conversation.id]);
+  expect(response.status).toBe(200);
+  expect(await response.text()).toBe("Datei!");
+  ctx.deps.files = undefined;
+  expect((await ctx.api(path)).status).toBe(404);
+  expect(find).toHaveBeenCalledTimes(1);
+});
+
+test("Datei-Routen nutzen den nach dem Serverbau gesetzten uploads-Anschluss für Upload und Download", async () => {
+  const ctx = await start();
+  const { id } = await ctx.store.createConversation("general");
+  expect(ctx.deps.uploads).toBeUndefined();
+  expect((await ctx.upload(id)).status).toBe(503);
+  const uploads = new UploadStore({ dir: join(ctx.dir, "uploads") });
+  const save = spyOn(uploads, "save");
+  const find = spyOn(uploads, "find");
+  const conversationDir = spyOn(uploads, "conversationDir");
+  ctx.deps.uploads = uploads;
+  const uploaded = await ctx.upload(id);
+  expect(save).toHaveBeenCalledWith(id, new TextEncoder().encode("Anhang"), "beispiel.txt");
+  expect(uploaded.status).toBe(201);
+  const attachment = await uploaded.json();
+  expect(attachment).toMatchObject({ name: "beispiel.txt", size: 6 });
+  find.mockClear();
+  conversationDir.mockClear();
+  const path = `/api/conversations/${id}/attachments/${attachment.id}`;
+  const downloaded = await ctx.api(path);
+  expect(find).toHaveBeenCalledWith(id, attachment.id);
+  expect(conversationDir).toHaveBeenCalledWith(id);
+  expect(downloaded.status).toBe(200);
+  expect(await downloaded.text()).toBe("Anhang");
+  ctx.deps.uploads = undefined;
+  expect((await ctx.upload(id)).status).toBe(503);
+  expect((await ctx.api(path)).status).toBe(404);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(find).toHaveBeenCalledTimes(1);
+});
+
+test("Datei-Routen fragen den ausgetauschten telegram-Anschluss ohne Aktivität und mit Methodenbindung", async () => {
+  const original: NonNullable<WebServerDeps["telegram"]> = {
+    listConversations: async () => ({ dm: null, topics: [] }),
+    getConversation: async () => null,
+    history: async () => null,
+  };
+  const oldLookup = spyOn(original, "getConversation");
+  // Timerfreie Upload-Attrappe: Nur der Telegram-Anschluss wird ausgetauscht.
+  const uploads = new UploadStore({ dir: "/unused" });
+  spyOn(uploads, "start").mockImplementation(() => {});
+  const save = spyOn(uploads, "save").mockResolvedValue({
+    ok: true, attachment: { id: crypto.randomUUID(), name: "beispiel.txt", size: 6, mime: "text/plain", kind: "document" },
+  });
+  const ctx = await start({ telegram: original, uploads });
+  const lookups: unknown[] = [];
+  const replacement: NonNullable<WebServerDeps["telegram"]> = {
+    ...original,
+    async getConversation(id, options) {
+      expect(this).toBe(replacement);
+      lookups.push({ id, options });
+      return { id, title: "Beispiel", agent: "general", lastActivity: null };
+    },
+  };
+  ctx.deps.telegram = replacement;
+  const response = await ctx.upload("topic-42");
+  expect(lookups).toEqual([{ id: "topic-42", options: { activity: false } }]);
+  expect(oldLookup).not.toHaveBeenCalled();
+  expect(save).toHaveBeenCalledWith("topic-42", new TextEncoder().encode("Anhang"), "beispiel.txt");
+  expect(response.status).toBe(201);
+});
 
 test("Topic-Schutz und fehlender Manager kommen vor jedem Nachschlagen, fremde Pfade bleiben 404", async () => {
   const ctx = await start();

@@ -12,15 +12,20 @@
  * asynchrone Abgleich läuft ohne Überlappung; der erste Stand meldet nichts.
  */
 
+import { currentAgyUsageBinding, resolveAgyAuth } from "../lib/engines/agy-auth";
+import { agyReadiness } from "../lib/engines/agy";
+import { AGY_RELEASE } from "../lib/engines/agy-release";
+import { inspectAgyBudget, dailyLimitUsd, spendFilePath } from "../lib/spend/ledger";
+import { agyBudgetSettings } from "../lib/settings";
 import { inspectEngine, type EngineId, type EngineStatus } from "../lib/engines";
-import { agentEngineSetting, configuredEngine, defaultEngineSetting, engineLabel, engineModelAndEffort, generalOrder, prepareEnginePreview, previewEngine, previewEngineChoice, resetEngineNotice, SELECTABLE_ENGINES, type EngineChoiceDeps, type EnginePreview } from "../lib/engine-choice";
+import { agentEngineSetting, configuredEngine, defaultEngineSetting, engineLabel, engineModelAndEffort, generalOrder, prepareEnginePreview, previewEngine, previewEngineChoice, resetEngineNotice, TOOL_STATUS_ENGINES, type EngineChoiceDeps, type EnginePreview } from "../lib/engine-choice";
 import { engineAuto, getSettings, updateSettings } from "../lib/settings";
 import { noteHandover } from "../lib/session-manager";
 import { conversationSessionKey, resolveTelegramTarget, type TelegramChatDeps } from "./bot-turn";
 import { cleanEngineMessage, type ConversationEngineChoice, type ConversationEngineStage, type EngineAvailability, type EnginePort, type EngineStageView } from "./engines";
 import { engineAutoDeps, syncEngineAuto, type EngineAutoDeps } from "../lib/engine-auto-sync";
 import { createEngineChecker, type EngineCheckNowDeps } from "../lib/engine-check-now";
-import { expireBlocks, type Stage, type SwitchReady, type SwitchUsage, type SwitchState } from "../lib/engine-switch";
+import { agyWindowForBinding, expireBlocks, type Stage, type SwitchReady, type SwitchUsage, type SwitchState } from "../lib/engine-switch";
 import { engineStageViews } from "../lib/engine-stage-view";
 
 /** So oft wird auf geänderte Motor-Einstellungen geprüft */
@@ -32,7 +37,7 @@ export interface BotEnginesDeps extends Pick<TelegramChatDeps, "userId" | "group
   forgetCheck?: EngineCheckNowDeps["forgetCheck"];
   claudeSubscription?: EngineCheckNowDeps["claudeSubscription"];
   modelOf?: (stage: Stage) => string | undefined;
-  choice?: Partial<Pick<EngineChoiceDeps, "getSettings" | "env">>;
+  choice?: Partial<Pick<EngineChoiceDeps, "getSettings" | "env" | "agyRelease">>;
   setInterval?: (fn: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
 }
@@ -45,6 +50,11 @@ export function toAvailability(status: EngineStatus): EngineAvailability {
     loggedIn: status.loginUnknown ? null : status.loggedIn,
     ...(status.version ? { version: status.version } : {}),
     ...(status.message ? { message: status.message } : {}),
+    ...(status.engine === "agy" ? { ready: status.agy ? agyReadiness(status.installed && status.loggedIn, status.agy).ready : false,
+      installationUnknown: status.installationUnknown === true,
+      agy: { auth: status.agy?.auth.mode ?? null, released: status.agy?.auth.mode ? AGY_RELEASE[status.agy.auth.mode] : false,
+        ...(status.agy?.auth.mode === "account" ? { identity: status.agy.account?.identity && status.agy.account.identity !== "unknown" ? status.agy.account.identity : "unverified", creditsRemaining: null } : {}) },
+    } : {}),
   };
 }
 
@@ -78,7 +88,7 @@ export function createBotEngines(deps: BotEnginesDeps): EnginePort {
   const inspect = deps.inspect ?? inspectEngine;
   const choice = deps.choice ?? {};
   const readSettings = choice.getSettings ?? getSettings;
-  const runtime = { ...engineAutoDeps, ...deps, readSettings };
+  const runtime = { ...engineAutoDeps, agyBinding: () => currentAgyUsageBinding((choice.env ?? (() => process.env))()), ...deps, readSettings };
   const check = createEngineChecker({ ...runtime, checkEngine: inspect });
   const every = deps.setInterval ?? ((fn, ms) => setInterval(fn, ms));
   const stopEvery = deps.clearInterval ?? (h => clearInterval(h as ReturnType<typeof setInterval>));
@@ -92,8 +102,8 @@ export function createBotEngines(deps: BotEnginesDeps): EnginePort {
   const timeZone = () => (choice.env ?? (() => process.env))().USER_TIMEZONE || "UTC";
   const resolvedModels = (): Record<string, string | null> => {
     const settings = readSettings();
-    return Object.fromEntries(SELECTABLE_ENGINES.map(engine => [engine,
-      (deps.modelOf ? deps.modelOf({ engine }) : engineModelAndEffort(engine, "general", { getSettings: () => settings }).model) ?? null,
+    return Object.fromEntries(TOOL_STATUS_ENGINES.map(engine => [engine,
+      engine === "agy" && resolveAgyAuth((choice.env ?? (() => process.env))()).mode === "account" ? null : (deps.modelOf ? deps.modelOf({ engine }) : engineModelAndEffort(engine, "general", { getSettings: () => settings }).model) ?? null,
     ]));
   };
 
@@ -108,9 +118,10 @@ export function createBotEngines(deps: BotEnginesDeps): EnginePort {
     }));
     return JSON.stringify({ standard: standard(), overrides: overrides(), agentEngines: agentEngines(), order, resolvedModels: resolvedModels(), timeZone: timeZone(), auto: engineAuto(settings),
       blocks: expireBlocks(runtime.readState(), now).blocks,
+      agyGroups: runtime.readState().agyGroups?.map(group => ({ group: group.group, agy: group.agy, models: group.models, disabled: group.disabled })),
       // Messzeit und Quelle ändern die Revision beim GET, aber lösen kein Live-Ereignis aus.
-      usage: SELECTABLE_ENGINES.map(engine => [engine, usage[engine].map(window => ({
-        id: window.id, state: window.state, resetsAt: window.resetsAt,
+      usage: TOOL_STATUS_ENGINES.map(engine => [engine, usage[engine].map(window => ({
+        id: window.id, state: window.state, resetsAt: window.resetsAt, models: window.models,
         ...(window.state === "known" ? { percent: Math.round(window.percent) } : {}),
       }))]),
     });
@@ -142,7 +153,7 @@ export function createBotEngines(deps: BotEnginesDeps): EnginePort {
 
   return {
     noteHandover: sessionKey => noteHandover(sessionKey, "user"),
-    engines: SELECTABLE_ENGINES.map(id => ({ id, label: engineLabel(id) })),
+    engines: TOOL_STATUS_ENGINES.map(id => ({ id, label: engineLabel(id) })),
     standard,
     resolvedModels,
     timeZone,
@@ -161,7 +172,7 @@ export function createBotEngines(deps: BotEnginesDeps): EnginePort {
       let state: SwitchState | undefined;
       const previewDeps: Partial<EngineChoiceDeps> = { ...fixed, now: () => now,
         readUsage: () => usage ??= runtime.readUsage(now).then(value => ({
-          claude: [...value.claude], codex: [...value.codex], opencode: [...value.opencode], api: [...value.api],
+          claude: [...value.claude], codex: [...value.codex], opencode: [...value.opencode], api: [...value.api], agy: [...value.agy],
         })),
         readSwitchState: () => state ??= structuredClone(runtime.readState()),
         checkEngine(id) {
@@ -177,7 +188,8 @@ export function createBotEngines(deps: BotEnginesDeps): EnginePort {
         return { id: c.id, key: telegram?.sessionKey ?? conversationSessionKey(c.id, deps), agent: telegram?.agent ?? c.agent };
       });
       const base = defaultEngineSetting(fixed, true).engine;
-      const previews = prepareEnginePreview(previewDeps).then(snapshot => Promise.all(targets.map(async c => ({ ...c, snapshot,
+      // Die WebUI zeigt agy mit Sperrgrund; Telegram behält die öffentliche Auswahl.
+      const previews = prepareEnginePreview(previewDeps, ["agy"]).then(snapshot => Promise.all(targets.map(async c => ({ ...c, snapshot,
         preview: c.key ? await previewEngine(c.key, c.agent, previewDeps, snapshot) : undefined,
       }))));
       return { default: base, timeZone: env.USER_TIMEZONE || "UTC",
@@ -185,15 +197,16 @@ export function createBotEngines(deps: BotEnginesDeps): EnginePort {
         stages: previews.then(entries => Object.fromEntries(entries.filter(c => c.preview)
           .map(c => [c.id, conversationStage(c.preview!, statuses)]))),
         choices: previews.then(entries => Object.fromEntries(entries.filter(c => c.preview).map(c => [c.id,
-          SELECTABLE_ENGINES.map((engine): ConversationEngineChoice => {
+          TOOL_STATUS_ENGINES.map((engine): ConversationEngineChoice => {
             const view = previewEngineChoice({ engine }, c.agent, c.snapshot, c.preview!.answering);
-            const base = { engine, label: engineLabel(engine), ...(view.model ? { model: view.model } : {}) };
+            const base = { engine, label: engineLabel(engine), ...(engine === "agy" ? { auth: resolveAgyAuth(env).mode } : {}),
+              ...(view.model && (engine !== "agy" || resolveAgyAuth(env).mode === "apiKey") ? { model: view.model } : {}) };
             if (view.state === "blocked") return { ...base, state: view.state, blockedUntil: view.blockedUntil,
               cause: view.cause, resetKnown: view.resetKnown, ...(view.window ? { window: view.window } : {}) };
             if (view.state === "not_ready") {
               const status = toAvailability(statuses.get(engine) ?? { engine, checked: true, installed: false, loggedIn: false });
-              const message = cleanEngineMessage(status);
-              return { ...base, state: view.state, installed: status.installed, ...(message ? { message } : {}) };
+              const message = cleanEngineMessage({ ...status, message: view.message ?? status.message });
+              return { ...base, state: view.state, installed: status.installed, ...(engine === "agy" ? { installationUnknown: status.installationUnknown === true || !statuses.has(engine) } : {}), ...(message ? { message } : {}) };
             }
             return { ...base, state: view.state };
           }),
@@ -208,19 +221,35 @@ export function createBotEngines(deps: BotEnginesDeps): EnginePort {
       const settings = readSettings();
       const order = generalOrder({ ...choice, getSettings: () => settings });
       const modelOf = deps.modelOf ?? (stage => stage.model ?? engineModelAndEffort(stage.engine, "general", { getSettings: () => settings }).model);
-      const ready = Object.fromEntries(SELECTABLE_ENGINES.map(id => {
+      const ready = { agy: agyReadiness(), ...Object.fromEntries(TOOL_STATUS_ENGINES.map(id => {
         const status = availability.find(entry => entry.engine === id);
-        return [id, { ready: status?.installed === true && status.loggedIn === true }];
-      })) as unknown as SwitchReady;
+        const candidate = id === "agy" ? status?.ready === true : status?.installed === true && status.loggedIn === true;
+        return [id, { ready: candidate }];
+      })) } as SwitchReady;
       const stages: EngineStageView[] = engineStageViews(order, modelOf, state, ready, now).stages
         .map(({ percent: _percent, message: _message, ...stage }) => ({ ...stage, model: stage.model ?? null, label: engineLabel(stage.engine) }));
-      return { order: stages, auto: engineAuto(settings), usage, blocks: expireBlocks(state, now).blocks };
+      const agy = runtime.agyBinding?.();
+      const visibleUsage = { ...usage, agy: usage.agy.filter(reading => agyWindowForBinding(reading.id, reading.agy, agy)) };
+      return { order: stages, auto: engineAuto(settings), usage: visibleUsage, blocks: expireBlocks(state, now).blocks };
     },
     async availability() {
       return Promise.all(
-        SELECTABLE_ENGINES.map(async id => {
+        TOOL_STATUS_ENGINES.map(async id => {
           try {
-            return toAvailability(await inspect(id));
+            const status = await inspect(id);
+            const availability = toAvailability(status);
+            if (availability.agy && choice.agyRelease) {
+              availability.agy.released = !!availability.agy.auth && choice.agyRelease[availability.agy.auth];
+              availability.ready = !!status.agy && agyReadiness(status.installed && status.loggedIn, status.agy, choice.agyRelease).ready;
+            }
+            if (availability.agy?.auth === "apiKey") {
+              try {
+                const limits = { ...agyBudgetSettings(), globalUsd: dailyLimitUsd((choice.env ?? (() => process.env))()) };
+                const remaining = inspectAgyBudget(limits, spendFilePath(), runtime.now());
+                availability.agy.budget = { agyUsd: remaining.agyUsd, globalUsd: remaining.globalUsd, runUsd: limits.runUsd };
+              } catch { availability.agy.budget = null; }
+            }
+            return availability;
           } catch {
             return { engine: id, label: engineLabel(id), installed: false, loggedIn: false, message: `${engineLabel(id)} ließ sich nicht prüfen` };
           }

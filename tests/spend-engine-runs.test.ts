@@ -36,6 +36,9 @@ import {
 } from "../src/lib/session-manager";
 import { setSettingsPath } from "../src/lib/settings";
 import { bookEngineRun } from "../src/lib/spend/credit";
+import { engineTallies, storeEngineRun } from "../src/lib/spend/engine-runs";
+import { currentAgySessionBinding } from "../src/lib/engines/agy-auth";
+import { installAgyUsageTriggers, type AgyUsageTurn } from "../src/lib/engines/agy-usage-hooks";
 import { addCycleSpend, readCycle, resetSubscriptionStateForTests } from "../src/lib/spend/subscription";
 import { setMcpReaderForTests } from "../src/lib/subprocess-env";
 import { sessionKeyFor } from "../src/lib/store/message-rules";
@@ -56,11 +59,13 @@ const KEYS = [
   "GO_PROJECT_ROOT",
   "OPENROUTER_API_KEY",
   "FALLBACK_OFFLINE_ONLY",
+  "AGY_AUTH", "AGY_ACCOUNT_EMAIL", "GEMINI_API_KEY",
 ] as const;
 let saved: Record<string, string | undefined> = {};
 let dir = "";
 let spies: ReturnType<typeof spyOn>[] = [];
 const fakes: { restore(): void }[] = [];
+const removeTriggers: (() => void)[] = [];
 
 beforeEach(() => {
   saved = Object.fromEntries(KEYS.map((key) => [key, process.env[key]]));
@@ -81,6 +86,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const remove of removeTriggers.splice(0)) remove();
   for (const fake of fakes.splice(0)) fake.restore();
   setSpawnForTests(null);
   setRuntimeForTests(null);
@@ -127,6 +133,86 @@ const cycleSpend = () => readCycle(1)?.cycleSpendUsd ?? 0;
 const round = (value: number | null) => (value === null ? null : Math.round(value * 1e6) / 1e6);
 const costs = () => runs().map((row) => round(row.cost_usd));
 
+function accountingRows() {
+  const db = new Database(process.env.BUDGET_DB_PATH!);
+  try { return db.query("SELECT engine, origin, auth_mode, billing_kind, cost_usd FROM engine_runs ORDER BY id").all(); }
+  finally { db.close(); }
+}
+
+test("agy: Zuordnung durch Chat, Routine, Destillat und Rückfrage; Abo ohne Dollarbudgets", async () => {
+  process.env.AGY_AUTH = "account";
+  const binding = currentAgySessionBinding()!;
+  const id = "12345678-1234-1234-1234-123456789abc";
+  const accounting = { auth: "account", billing: "subscription" } as const;
+  const result = { text: "NONE", sessionId: id, sessionBinding: binding, accounting, accessBinding: "a".repeat(64),
+    usage: { inputTokens: 19773, cachedInputTokens: 15205, outputTokens: 148 } };
+  const engine = scriptedEngine("agy", [result, result, result, result]);
+  const infos: unknown[] = [];
+  const completed: AgyUsageTurn[] = [];
+  removeTriggers.push(installAgyUsageTriggers({ activate() {}, afterTurn: result => { completed.push(result); throw new Error("synthetischer Messfehler"); } }));
+  await runJsonTurn({ userMessage: "Test", chatId: DM, agentName: "general", engine: "agy", sink,
+    onInfo: info => { infos.push(info); }, deps: turnDeps({ agy: engine }) });
+  expect(infos.at(-1)).toMatchObject({ engine: "agy", accounting, usage: result.usage });
+  const session = { key: "test:general", engine: "agy", engineSessionId: id, sessionBinding: binding,
+    model: "gemini-4-neon", agentName: "general", startedAt: 1, lastActivity: 1, messageCount: 4 } as BotSession;
+  await createRoutineFromSession(session, "", { getEngine: () => engine, log: async () => {} });
+  await distillSession(session, { getEngine: () => engine, callAux: async () => ({ text: "NONE", isError: false }), processIntents: async () => ({}) as any });
+  const resumed = await resumeMacTask({ chat_id: DM, session_id: id, metadata: { engine: "agy", model: session.model, effort: "medium", sessionBinding: binding } }, DM, "Ja", {
+    getEngine: () => engine, runExecution, isSessionModeEnabled: () => false, allowedTools: () => undefined,
+    resolveEffort: () => undefined, cwd: process.cwd(), finalizeClaudeSession: async () => true,
+  });
+  expect(resumed.status).toBe("done");
+  expect(accountingRows()).toEqual(["chat", "routine", "aux", "task-resume"].map(origin => ({
+    engine: "agy", origin, auth_mode: "account", billing_kind: "subscription", cost_usd: null,
+  })));
+  expect(cycleSpend()).toBe(0);
+  expect(completed).toHaveLength(4);
+  expect(completed.every(turn => turn.engine === "agy" && turn.accessBinding === result.accessBinding && turn.accounting === accounting)).toBe(true);
+  expect(remainingBudget()).toBe(5);
+  const db = new Database(process.env.BUDGET_DB_PATH!);
+  try { expect(db.query("SELECT COUNT(*) AS n FROM costs").get()).toEqual({ n: 0 }); } finally { db.close(); }
+});
+
+test("bestehende engine_runs werden idempotent erweitert, alte und fremde Motoren bleiben unbekannt", () => {
+  process.env.BUDGET_DB_PATH = join(dir, "legacy.sqlite");
+  const db = new Database(process.env.BUDGET_DB_PATH!, { create: true });
+  db.exec(`CREATE TABLE engine_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at_ms INTEGER NOT NULL,
+    engine TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL, input_tokens INTEGER,
+    output_tokens INTEGER, cached_input_tokens INTEGER, reasoning_output_tokens INTEGER, cost_usd REAL);
+    INSERT INTO engine_runs (at_ms, engine, origin) VALUES (1, 'agy', 'chat')`);
+  db.close();
+  const accounting = { auth: "apiKey", billing: "usage" } as const;
+  expect(storeEngineRun({ engine: "agy", origin: "chat", accounting, costUsd: 0.056493 })).toBe(true);
+  process.env.AGY_AUTH = "account";
+  expect(storeEngineRun({ engine: "claude", origin: "chat", accounting })).toBe(true);
+  expect(accountingRows()).toEqual([
+    { engine: "agy", origin: "chat", auth_mode: null, billing_kind: null, cost_usd: null },
+    { engine: "agy", origin: "chat", auth_mode: "apiKey", billing_kind: "usage", cost_usd: 0.056493 },
+    { engine: "claude", origin: "chat", auth_mode: null, billing_kind: null, cost_usd: null },
+  ]);
+  expect(engineTallies(0)?.filter(t => t.engine === "agy")).toHaveLength(2);
+});
+
+test("parallele Prozesse migrieren engine_runs ohne verlorene Buchung", async () => {
+  process.env.BUDGET_DB_PATH = join(dir, "parallel.sqlite");
+  const db = new Database(process.env.BUDGET_DB_PATH!, { create: true });
+  db.exec(`CREATE TABLE engine_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at_ms INTEGER NOT NULL,
+    engine TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL, input_tokens INTEGER,
+    output_tokens INTEGER, cached_input_tokens INTEGER, reasoning_output_tokens INTEGER, cost_usd REAL)`);
+  db.close();
+  const script = join(dir, "migration.ts");
+  await Bun.write(script, `import { storeEngineRun } from ${JSON.stringify(new URL("../src/lib/spend/engine-runs.ts", import.meta.url).pathname)};
+    if (!storeEngineRun({ engine: "agy", origin: "chat", accounting: { auth: "account", billing: "subscription" } })) process.exit(1);`);
+  const procs = Array.from({ length: 4 }, () => Bun.spawn([process.execPath, "--no-env-file", script], {
+    env: { PATH: process.env.PATH, BUDGET_DB_PATH: process.env.BUDGET_DB_PATH }, stdout: "pipe", stderr: "pipe",
+  }));
+  for (const proc of procs) {
+    const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+    expect(stderr).toBe(""); expect(code).toBe(0);
+  }
+  expect(accountingRows()).toHaveLength(4);
+});
+
 interface ClaudeScript {
   lines: object[];
   /** stdout bleibt offen, bis der Prozess beendet wird */
@@ -138,13 +224,21 @@ interface ClaudeScript {
 }
 
 /** Spawn-Attrappe der Claude-CLI: stream-json zeilenweise, json als Liste */
-function useClaudeFake(scripts: ClaudeScript[]): { spawned: () => number } {
-  let spawned = 0;
+function useClaudeFake(scripts: ClaudeScript[]): { spawned: () => number; commands: string[][] } {
+  const commands: string[][] = [];
   const closers = new Map<object, () => void>();
   setSpawnForTests(((options: { cmd: string[] }) => {
+    if (options.cmd.includes("--help")) return {
+      pid: 0, stdin: { write() {}, end() {} }, kill() {}, exited: Promise.resolve(0),
+      stdout: new ReadableStream<Uint8Array>({ start(c) {
+        c.enqueue(new TextEncoder().encode("--safe-mode --strict-mcp-config --tools --disable-slash-commands --setting-sources --no-session-persistence"));
+        c.close();
+      } }),
+      stderr: new ReadableStream<Uint8Array>({ start: c => c.close() }),
+    };
     const script = scripts.shift();
     if (!script) throw new Error("unerwarteter Prozessstart");
-    spawned++;
+    commands.push(options.cmd);
     const streaming = options.cmd.includes("stream-json");
     const enc = new TextEncoder();
     let controller!: ReadableStreamDefaultController<Uint8Array>;
@@ -184,7 +278,7 @@ function useClaudeFake(scripts: ClaudeScript[]): { spawned: () => number } {
     return proc;
   }) as any);
   setRuntimeForTests({ terminate: (proc) => closers.get(proc)?.() });
-  return { spawned: () => spawned };
+  return { spawned: () => commands.length, commands };
 }
 
 const init = (sessionId = "s-1") => ({ type: "system", subtype: "init", session_id: sessionId });
@@ -397,9 +491,17 @@ describe("Genau eine Buchung je Lauf im Chat-Kern", () => {
 
 describe("Weitere Buchungsstellen", () => {
   test("Aux-Modell (Claude, JSON): Herkunft aux mit gemeldeten Kosten", async () => {
-    useClaudeFake([{ lines: [init(), result("{\"ok\":true}", 0.012)] }]);
+    const fake = useClaudeFake([{ lines: [init(), result("{\"ok\":true}", 0.012)] }]);
     const r = await callAux("distill", "prompt");
     expect(r.isError).toBe(false);
+    expect(fake.spawned()).toBe(1);
+    expect(fake.commands[0]).toEqual(expect.arrayContaining([
+      "--safe-mode", "--strict-mcp-config", "--tools", "--disable-slash-commands", "--setting-sources", "--no-session-persistence",
+    ]));
+    for (const flag of ["--tools", "--setting-sources"]) {
+      expect(fake.commands[0][fake.commands[0].indexOf(flag) + 1]).toBe("");
+    }
+    expect(runs()).toHaveLength(1);
     expect(runs()).toMatchObject([{ engine: "claude", origin: "aux", cost_usd: 0.012 }]);
     expect(runs()[0].model).not.toBe("");
   });

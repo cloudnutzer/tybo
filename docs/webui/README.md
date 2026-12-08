@@ -12,6 +12,10 @@ Fehlende Anhänge erscheinen im Verlauf als „Datei abgelaufen“ ohne Download
 
 ## WebUI
 
+Für die App-Prüfung gibt es einen getrennten
+[Prüf-Server mit erfundenen Daten](pruef-server.md). Diese Betriebsart ändert
+den Zugangsschutz normaler Installationen nicht.
+
 ### Einschalten
 
 Die WebUI läuft im Bot-Prozess auf einem eigenen Port (Standard 3100) und ist
@@ -30,7 +34,8 @@ bun run restart:request "WebUI aktivieren"
 
 Im Log (`logs/telegram-relay.log`) steht dann eine Zeile wie
 `[web] WebUI läuft: http://127.0.0.1:3100`. Die Adresse im Browser öffnen und
-mit dem Passwort anmelden. Man bleibt 30 Tage angemeldet.
+mit dem Passwort anmelden. Eine Sitzung gilt bis zu 30 Tage und endet nach
+sieben Tagen ohne Nutzung.
 
 Steht dort stattdessen `WebUI startet nicht: ...`, nennt die Zeile den Grund
 (Passwort fehlt oder zu kurz, Port belegt, ungültiger Port). Der Telegram-Bot
@@ -45,6 +50,7 @@ Alle Einstellungen:
 | `WEB_PASSWORD` | keins | Pflicht, mindestens 12 Zeichen |
 | `WEB_HOST` | `127.0.0.1` | nur dieser Rechner; `0.0.0.0` für das Heimnetz |
 | `WEB_PORT` | `3100` | Port der WebUI (nicht der Health-Port) |
+| `WEB_ASK_TIMEOUT_MS` | `20000` | HTTP-Wartezeit für Kurzbefehle, 1 bis 60000 ms; ungültige Werte nehmen den Standard, Details im [App-Vertrag](ask.md) |
 | `WEB_ALLOWED_HOSTS` | leer | weitere Host-Namen, z. B. `mein-mac.local` |
 | `WEB_PUBLIC_ORIGIN` | leer | Adresse von unterwegs, genau `https://<domain>` ohne Port und Pfad: im Tailnet `https://<gerät>.<tailnet>.ts.net` (über `tailscale serve`) oder eine eigene Domain hinter dem Cloudflare Tunnel, z. B. `https://tybo.example.org` (Entscheidungen 0014, 0022). Eine `ts.net`-Adresse ohne Access-Werte gilt als Tailscale, alles andere als Cloudflare. Über den Tunnel (Loopback mit `CF-Connecting-IP`) braucht eine Anfrage einen gültigen Cloudflare-Access-Nachweis; über Tailscale (Loopback mit Weiterleitungs-Kopfzeilen oder genau diesem Host) nur das WebUI-Passwort. Auf beiden Wegen gelten nur dieser Host und dieser Origin, die Login-Bremse zählt pro Besucher-IP, das Cookie bekommt `Secure`, Terminal-Schlüssel und Demo-Anmeldung gelten nicht und Schlüssel sind nur lesbar. Ohne Einstellung bleibt alles wie im Heimnetz; eine weitergeleitete Anfrage gilt trotzdem nie als lokal. Einrichtung: `tybo setup zugang`, [fernzugang.md](fernzugang.md) |
 | `WEB_ACCESS_TEAM` | leer | Team-Name von Cloudflare Zero Trust (`meinteam` für `meinteam.cloudflareaccess.com`), nur zusammen mit `WEB_ACCESS_AUD`. Fehlen beide bei gesetztem `WEB_PUBLIC_ORIGIN`, werden getunnelte Anfragen immer abgelehnt |
@@ -155,6 +161,20 @@ diesem Browser. **System** folgt wieder der Geräteeinstellung. Der Reiter
 bedienbar. Die Reiter stehen in drei Spalten, mit Benachrichtigungen sind es
 neun, ohne diesen Reiter acht.
 
+### Dateien eines Gesprächs wiederfinden (Issue #927)
+
+Der Knopf **Dateien** mit Anzahl oben im Gespräch öffnet die geteilten
+Outbox-Dateien und die eigenen Web-Uploads, neueste zuerst. Am Handy steht
+dort ein Dateisymbol mit Zahl. Filter nach Art und eigenen Uploads sowie
+die Dateinamensuche gelten für das ganze Gespräch. **Im Verlauf zeigen**
+lädt bei Bedarf ältere Nachrichten und hebt das Ziel hervor. Fehlende
+Dateien bleiben mit **Datei abgelaufen** sichtbar.
+
+Das gilt für Web-Gespräche, Direktchat und Telegram-Topics einschließlich
+General. Temporäre Telegram-Uploads und bloß im Text genannte Pfade sind
+nicht Teil der Liste. Bedienung, Schnittstelle und Grenzen:
+[Dateien im Gespräch](dateien.md).
+
 ### Passwort ändern und Geräte abmelden
 
 **Einstellungen → Gerät → Abmelden** beendet nur die Sitzung dieses
@@ -163,13 +183,35 @@ Telefonhörer und Live-Verbindung; die lokalen Gesprächsentwürfe werden
 verworfen. Der Verweis auf **Status → Alle Geräte abmelden** führt zur
 getrennten Abmeldung anderer Geräte.
 
-Eine Anmeldung gilt höchstens 30 Tage. Zum sofortigen Abmelden anderer
-Browser in **Einstellungen → Status → Angemeldete Geräte** auf
+Eine Browser-Anmeldung gilt höchstens 30 Tage und endet nach sieben Tagen
+ohne Nutzung. Insgesamt gibt es höchstens 20 Sitzungen. Bei der nächsten
+Browser-Anmeldung fällt zuerst eine Werkzeug-Sitzung weg, sonst die am
+längsten unbenutzte Browser-Sitzung. Die lokale Demo wird nicht verdrängt.
+
+Unter **Einstellungen → Status → Angemeldete Geräte → Browser-Sitzungen**
+stehen Herkunft, eine zufällige Kennung, „Angelegt“ und „Zuletzt benutzt“.
+Die Herkunft heißt Loopback, Tunnel (Cloudflare oder Tailscale), Heimnetz,
+Werkzeug oder Unbekannt beim Altbestand. „Dieser Browser“ markiert die eigene
+Sitzung. „Abmelden“ in einer Zeile fragt nach und beendet nur diese Sitzung,
+einschließlich Live-Verbindungen, Telefonhörer und Anwesenheit. Bei der eigenen
+Sitzung wird das Cookie gelöscht und die Anmeldung erscheint. Die Kennung ist
+unabhängig vom internen Token-Prüfwert. Gerätetokens können diese Liste weder
+lesen noch verändern.
+
+Gekoppelte native Apps nutzen weiterhin widerrufbare Gerätetokens ohne Ablaufdatum. Unter
+**Einstellungen → Status → Angemeldete Geräte → Gekoppelte Apps** stehen
+Name, gekoppelt am, zuletzt genutzt und „Widerrufen“. Der
+[Vertrag für Gerätetokens](geraetetokens.md) beschreibt den nativen Zugang.
+
+Zum sofortigen Abmelden anderer Browser und aller gekoppelten Apps in
+**Einstellungen → Status → Angemeldete Geräte** auf
 **Alle Geräte abmelden** drücken und die Rückfrage bestätigen. Bei
 **Dieses Gerät** ist **Angemeldet bleiben** vorausgewählt. Mit
 **Auch dieses Gerät abmelden** endet zusätzlich die eigene Sitzung und die
 Anmeldeseite erscheint. Die abgemeldeten Browser wechseln ohne Neuladen zur
 Anmeldeseite; ihre offenen Verbindungen und Telefonhörer-Gespräche enden.
+Alle Gerätetokens werden dabei widerrufen, auch wenn dieser Browser
+angemeldet bleibt. Die Live-Verbindungen der Apps enden ebenfalls.
 
 Auf dem Rechner, auf dem tybo installiert ist, geht es auch im Terminal:
 
@@ -177,21 +219,28 @@ Auf dem Rechner, auf dem tybo installiert ist, geht es auch im Terminal:
 tybo web abmelden
 ```
 
-Der Befehl beendet alle Browser-Sitzungen. Der lokale Terminal-Zugang bleibt
+Der Befehl beendet alle Browser-Sitzungen und widerruft alle Gerätetokens.
+Der lokale Terminal-Zugang bleibt
 gültig. Läuft der Bot, spricht der Befehl mit dessen WebUI über den lokalen
 Terminal-Schlüssel. Antwortet sie nicht oder wird der Schlüssel abgelehnt,
 endet der Befehl mit einem Fehler (Exit-Code 1), ohne die Datei als Ersatz
-zu ändern. Nur bei angehaltenem Bot leert er die Sitzungsdatei direkt; eine
+zu ändern. Nur bei angehaltenem Bot leert er Sitzungs- und Gerätedatei direkt; eine
 Prozesssperre schützt dabei vor einem gleichzeitigen Bot-Start.
 
 Nach einer Änderung von `WEB_PASSWORD` in der `.env` werden alle bisherigen
-Browser-Sitzungen **beim nächsten Start der WebUI** ungültig. Die Änderung
+Browser-Sitzungen und Gerätetokens **beim nächsten Start der WebUI** ungültig. Die Änderung
 der Datei allein wirkt noch nicht auf den laufenden Bot. Für eine sofortige
 Abmeldung den Knopf oder den Befehl verwenden. In
-`data/web-sessions.json` stehen ausschließlich Hashes der Sitzungstokens und
-ein scrypt-Fingerabdruck des Passworts mit zufälligem Salz, keine Passwörter
-oder Tokens im Klartext. Bei einem Passwortwechsel meldet das Log nur die
-Anzahl der verworfenen Sitzungen.
+`data/web-sessions.json` stehen Hashes der Sitzungstokens, zufällige
+Listenkennungen, Herkunft und Zeitpunkte sowie ein scrypt-Fingerabdruck des
+Passworts mit zufälligem Salz, keine Passwörter oder Tokens im Klartext.
+Die letzte Nutzung wird im Speicher sofort aktualisiert, auf der Platte
+höchstens stündlich, zusätzlich bei Änderungen am Sitzungsbestand. Nach einem
+Neustart kann dieser Nutzungsstand deshalb bis zu einer Stunde zurückliegen. Bei einem Passwortwechsel meldet das Log nur die
+Anzahl der verworfenen Sitzungen und Apps. Für Geräte enthält
+`data/web-devices.json` ebenfalls nur Prüfwerte und einen Passwort-Fingerabdruck.
+Die folgende Übergangsregel gilt nur für Cookies; Geräte ohne gültigen
+Fingerabdruck werden verworfen.
 
 **Übergang von älteren Fassungen:** Eine Sitzungsdatei ohne Fingerabdruck
 wird einmalig übernommen und sofort mit dem Fingerabdruck des aktuellen
@@ -199,14 +248,25 @@ Passworts gespeichert. Wer das Passwort zusammen mit diesem Update ändert,
 beendet die alten Sitzungen deshalb einmal ausdrücklich per Knopf oder
 Befehl. Eine ältere tybo-Fassung kann den Fingerabdruck beim Schreiben
 wieder entfernen; nach der Rückkehr zur neuen Fassung gilt dieselbe
-Übergangsregel. So bleiben bestehende Anmeldungen beim normalen Update
-erhalten.
+Übergangsregel. Bei alten Einträgen mit nur `hash` und `expires` gilt:
+Angelegt = Ablauf minus 30 Tage, zuletzt benutzt = angelegt, Herkunft =
+Unbekannt. Ohne besseren Nutzungsnachweis laufen ältere Sitzungen damit nach
+sieben Tagen ab; beim Laden bleiben höchstens die 20 jüngsten. Das kann beim
+Update eine neue Anmeldung verlangen. `expires` bleibt als absolute Grenze
+im Dateiformat `version: 1` erhalten, auch für Sicherungen und ältere Fassungen.
+Eine ältere Fassung beachtet Leerlauffrist und Obergrenze nicht und kann die
+Zusatzfelder entfernen. Offline-Abmeldung mit der neuen Fassung erhält sie.
 
 **Verlorenes Handy:** Den vollständigen Ablauf für alle Zugangswege findest
 du unter [Handy verloren oder Zugang in fremden Händen](../handy-app.md#handy-verloren-oder-zugang-in-fremden-händen).
-Push-Benachrichtigungen sind unabhängig von der
-Anmeldung. Das Gerät zusätzlich unter **Einstellungen → Benachrichtigungen
+Web-Push-Benachrichtigungen sind unabhängig von der
+Anmeldung. Das Browser-Gerät zusätzlich unter **Einstellungen → Benachrichtigungen
 → Andere Geräte** entfernen, damit es keine Benachrichtigungen mehr erhält.
+Bei gekoppelten iPhone-Apps beendet der Widerruf auch die APNs-Mitteilungen.
+Apps erscheinen in derselben Benachrichtigungsliste mit eigenen Schaltern.
+Einrichtung, Nutzlast und Knopfantworten stehen im [APNs-Vertrag](apns.md).
+Wie die WebUI die native Hülle erkennt und Hinweise, Downloads und Service
+Worker behandelt, steht im [Vertrag mit der iPhone-App](iphone-app.md).
 Bei Fassungen ohne Knopf und Befehl gilt der
 [Notweg für ältere Fassungen](../troubleshooting.md#webui-handy-verloren-oder-alle-geräte-abmelden).
 
@@ -215,6 +275,45 @@ Zum Ausprobieren gegen `web:dev` ausschließlich
 `data/web-dev/cli-token`, keine Projekt-`.env`. Die Demo-Sitzung bei
 `WEB_DEV_DEMO=1` bleibt wie beim einzelnen Abmelden gültig. Einen echten
 Wechsel zur Anmeldeseite deshalb ohne diesen Demo-Modus prüfen.
+
+### Anmeldung lokaler Werkzeuge und Passwortsperre
+
+API-Werkzeuge verwenden `Authorization: Bearer <Terminal-Schlüssel>` direkt,
+ohne Passwort-Login und ohne Cookie. Für Browser-Werkzeuge gibt es denselben
+Bearer bei `POST /api/login`: nur über echtes Loopback und ohne
+Weiterleitungs-Kopfzeilen. Heimnetz, Cloudflare und Tailscale werden abgelehnt.
+Das Cookie trägt die Herkunft „Werkzeug“, `HttpOnly`, `SameSite=Strict` und
+`Max-Age=86400`; serverseitig endet es ebenfalls nach 24 Stunden.
+
+Werkzeuge belegen höchstens fünf der insgesamt 20 Plätze. Sie verdrängen nur
+andere Werkzeuge, nie Browser-Sitzungen. Sind alle Plätze durch Browser
+belegt, antwortet die Werkzeug-Anmeldung mit 429 und bittet um eine
+Einzelabmeldung. Die direkte Bearer-API bleibt nutzbar und belegt keinen Platz.
+
+Für einen eigenen Prüfserver mit erfundenen Daten erzeugt
+`scripts/web-tool-session.ts` einen Playwright-kompatiblen `storageState` mit
+Dateirechten 0600. Beispiel gegen `web:dev`, ohne Projekt-`.env`:
+
+```bash
+bun --no-env-file scripts/web-tool-session.ts --url http://127.0.0.1:3199 --token-file data/web-dev/cli-token --out tmp/webui-storage-state.json
+```
+
+Die Zustandsdatei enthält ein gültiges Cookie: nur für die Browserprobe
+verwenden und danach löschen. Bauprüfungen lesen keine Live-Schlüssel und
+kein Live-Passwort. Das Hilfsskript benötigt eine ausdrücklich angegebene
+Schlüsseldatei und erlaubt keine entfernte Zieladresse.
+
+Zusätzlich zur bisherigen Grenze von zehn Fehlversuchen je Adresse in
+15 Minuten gilt eine Gesamtsperre: 50 **Passwort-Fehlversuche** innerhalb von
+15 Minuten sperren Passwort-Anmeldungen für weitere 15 Minuten, auch mit
+richtigem Passwort (429, `Retry-After: 900`). Der Nutzer bekommt einmal pro
+Sperrfenster eine Meldung über die Outbox, mit Telegram auch dort, sonst im
+Web-Direktchat. `web:dev` protokolliert nur. Der Zähler liegt im Speicher.
+Bestehende Sitzungen, gültige Terminal-Schlüssel und Bearer-Wege werden durch
+die Gesamtsperre nicht blockiert. Die bisherige Bremse je Adresse für
+Gerätetokens bleibt bestehen. Ungültige Werkzeug-Schlüssel bei der Anmeldung
+zählen je Adresse, aber nicht zur globalen Passwortsperre. Der
+Einrichtungsmodus behält seine bisherige Grenze je Adresse.
 
 ### Terminal-Zugang: Befehl `tybo` (M7)
 
@@ -1118,9 +1217,11 @@ vorhandenen APIs:
 | --- | --- |
 | `file-routes.ts` | Outbox-Downloads, Uploads und Anhangsdownloads mit interner Gesprächsprüfung |
 | `route-http.ts` | Gemeinsame Fehlerklasse `BodyTooLarge`, begrenzte Body-Leser, Verwerfen des Bodys, JSON-/413-/405-Antworten, JSON-Objekte, Fehlernamen und Dekodieren von Pfadabschnitten |
+| `ask.ts` | `POST /api/ask`: normaler Turn für Kurzbefehle und Siri, schnelle Antwort oder spätere Mitteilung, [Vertrag mit der App](ask.md) |
 | `conversation-routes.ts` | Gesprächspfade, Web-Gespräche umbenennen und löschen, Verteilung an die anderen Gesprächsrouten |
 | `conversation-list-routes.ts` | Gesprächsliste mit Motorabfragen, neue Web-Gespräche oder Topics |
 | `conversation-message-routes.ts` | Nachrichten einschließlich Anhängen und Slash-Befehlen, Befehlsliste |
+| `conversation-file-routes.ts` / `conversation-files.ts` | Gesprächsgebundene Dateiliste, geprüfte Ableitung, Entdoppelung, Filter und stabile Seiten |
 | `conversation-action-routes.ts` | Ereignisstrom, Session-Reset, Goals und Choices |
 | `topic-routes.ts` | Telegram-Aktivität und Rechte, Topic-Verlauf und Verwaltung |
 | `conversation-route-types.ts` | Gemeinsame kleine Verträge für Hubs, Anfragen und Nachrichtendekoration |
@@ -1171,7 +1272,20 @@ Kommentare und eingebettete Funktionen. Vorangestelltes JSDoc zählt nicht.
 Neue Funktionen haben höchstens 300 Zeilen. Der feste Erstbestand steht im
 Test, die exakten aktuellen Ausnahmen in
 `tests/fixtures/web-function-lengths.json`. Diese Liste darf nur sinken oder
-Einträge verlieren und wird im PR zusätzlich gegen den Merge-Base geprüft.
+Einträge verlieren und muss exakt zur Messung passen. Im PR wird sie zusätzlich
+gegen die Fixture des Merge-Base mit dem Basis-Branch aus `GITHUB_BASE_REF`
+geprüft: keine höheren Werte, neuen oder wieder eingetragenen Ausnahmen.
+Der Workflow „Check“ lädt dafür die vollständige Git-Historie. Er übergibt den
+PR-Kopf als `PR_HEAD_SHA`, weil der ausgecheckte CI-Merge-Commit bereits die
+Basis enthält. Das Testprotokoll nennt den verwendeten Merge-Base mit SHA.
+Die aktuelle Fixture wird vom Arbeitsstand gelesen, auch vor dem Commit;
+der Test selbst greift nicht aufs Netz zu.
+
+Eine unlesbare PR-Basis oder fehlende Historie lässt den Test scheitern.
+Ohne `GITHUB_BASE_REF` (lokal, ZIP, Push auf `master`, Export-Prüfklon) wird
+nur die zusätzliche Basisprüfung mit Begründung übersprungen. Fehlt die
+Fixture im lesbaren Merge-Base, entfällt ebenfalls nur dieser Vergleich.
+Der feste Erstbestand und der exakte Messabgleich bleiben immer verbindlich.
 Ganze Klassen werden nicht gemessen: `ChatHub` und `CallSession` bleiben als
 Klassen außerhalb der Grenze, ihre implementierten Methoden zählen einzeln.
 

@@ -89,6 +89,8 @@ export interface CommandServices {
   removeLastAgentOverride(agent: string, onWriteStart?: () => void): Promise<string | undefined>;
   addAgentOverride(agent: string, text: string, onWriteStart?: () => void): Promise<number>;
   topicMapping(chatId: string): Record<string, string>;
+  /** Zwecke getrennt von Agenten; ältere Befehls-Anschlüsse dürfen sie weglassen. */
+  topicPurposes?(chatId: string): Record<string, string>;
   topicNames(): Promise<Record<string, string>>;
   listGoals(): Promise<string>;
   /** onWriteStart laeuft direkt vor dem Speichern; wirft er, wird nichts gespeichert */
@@ -103,7 +105,7 @@ export interface CommandServices {
    * damit ein /new während der Startmeldung die Session nicht zurückbringt
    */
   sessionEpoch?(sessionKey: string): number;
-  createRoutine(session: RoutineSession, hint: string, epoch?: number): Promise<{ isError?: boolean; text?: string }>;
+  createRoutine(session: RoutineSession, hint: string, epoch?: number): Promise<{ isError?: boolean; text?: string; errorText?: string }>;
   /**
    * Stopp für eine laufende Board-Sitzung unter dem Schlüssel (Issue #75,
    * src/lib/board-meeting.ts requestBoardStop): "requested" endet nach dem
@@ -209,8 +211,12 @@ export interface EngineCommandServices {
   inherited(agent: string): { engine: string; source: Exclude<EngineChoiceSource, "topic"> };
   /** Wählbare Motoren mit Bereitschaft */
   available(): Promise<EngineAvailability[]>;
+  /** Bestandsanzeige einschließlich noch nicht auswählbarer Motoren. */
+  toolAvailability?(): Promise<EngineAvailability[]>;
   /** Ausnahme setzen (engine) oder entfernen (null); wirft SettingsFileInvalidError bei ungültiger Datei */
   setTopic(sessionKey: string, engine: string | null): Promise<void>;
+  /** Grund, warum /motor agy für die aktuelle Anmeldeart nicht wählbar ist; undefined = wählbar. */
+  agyProblem?(): string | undefined;
 }
 
 /** Ergebnis einer Sprachsynthese (Issue #78); Endung und MIME-Typ aus den Bytes (src/lib/audio-type.ts) */

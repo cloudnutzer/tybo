@@ -23,6 +23,9 @@ import { createWebServer, type WebServer, type WebServerDeps } from "../src/web/
 import { ConversationStore, pickReplyInfo, REPLY_ENGINES } from "../src/web/store";
 import { ENGINE_IDS } from "../src/lib/engines/types";
 import { createTelegramMessageLog } from "../src/web/telegram";
+import { turnInfoCollector } from "../src/lib/turn-collector";
+import { readFileSync } from "node:fs";
+import { TYBO_BRAND } from "./brand-fixture";
 
 const root = await mkdtemp(join(tmpdir(), "tybo-reply-info-"));
 let counter = 0;
@@ -32,6 +35,41 @@ afterEach(() => abortAllExecutions());
 const GROUP = "-1001234567890";
 const USER = "4711";
 const INFO = { agent: "research", model: "claude-opus-5-5", durationMs: 42_000 };
+
+test("Abrechnung aller fünf Motoren bleibt beim Lauf, auch nach Moduswechsel und erneutem Laden", async () => {
+  const source = readFileSync(new URL("../src/web/public/app.js", import.meta.url), "utf8");
+  const { replyMetaText } = new Function("document", "window", `${source}\nreturn { replyMetaText };`)({ getElementById: () => null }, { TYBO_BRAND });
+  const dir = join(root, `accounting-${++counter}`);
+  const store = new ConversationStore({ dir });
+  const conversation = await store.createConversation("research");
+  for (const engine of ENGINE_IDS) {
+    for (const billing of ["subscription", "usage"] as const) {
+      const accounting = billing === "subscription"
+        ? { auth: "account", billing: "subscription" } as const
+        : { auth: "apiKey", billing: "usage" } as const;
+      const info = { ...INFO, engine, accounting };
+      const collector = turnInfoCollector();
+      collector.onInfo(info);
+      expect(pickReplyInfo(collector.metadata()).accounting).toBe(billing);
+      const saved: WebSavedMessage[] = [];
+      const chat = createBotChat(deps(async o => { o.onInfo?.(info); return "Antwort"; }, saved));
+      const result = await chat.runTurn(turn(conversation.id));
+      expect(result.info?.accounting).toBe(billing);
+      expect(saved[1].metadata?.accounting).toBe(billing);
+      const live = await createTelegramMessageLog().appendMessage("topic-443", { role: "assistant", text: "Antwort", ...result.info });
+      expect(live.accounting).toBe(billing);
+      await store.appendMessage(conversation.id, { role: "assistant", text: "Antwort", ...result.info });
+    }
+  }
+  const reloaded = new ConversationStore({ dir });
+  const messages = await reloaded.getMessages(conversation.id);
+  expect(messages.map(m => m.accounting)).toEqual(ENGINE_IDS.flatMap(() => ["subscription", "usage"]));
+  const account = messages.find(m => m.engine === "agy" && m.accounting === "subscription")!;
+  expect(replyMetaText({ ...account, costUsd: 0 })).toContain("Google Antigravity · Google-Konto, Abo-Kontingent");
+  expect(replyMetaText({ ...account, costUsd: 0 })).not.toMatch(/kostenlos|\$/);
+  expect(replyMetaText(messages.at(-1))).toContain("Schlüssel, bezahlt je Verbrauch");
+  expect(pickReplyInfo({ accounting: "fremd" })).toEqual({});
+});
 
 function deps(core: (o: TurnOptions) => Promise<string>, saved: WebSavedMessage[]): BotChatDeps {
   return {
@@ -97,7 +135,7 @@ describe("Web-Gespräch (createBotChat)", () => {
       chat_id: "web:w1",
       role: "assistant",
       content: "Antwort",
-      metadata: { agent: "research", model: "claude-opus-5-5", durationMs: 42_000, channel: "web" },
+      metadata: { agent: "research", model: "claude-opus-5-5", durationMs: 42_000, channel: "web", timing: expect.any(Object) },
     });
     // Die Nutzernachricht bekommt nichts davon
     expect(saved[0]!.metadata).toEqual({ channel: "web", msgId: expect.any(String) });
@@ -126,7 +164,12 @@ describe("Web-Gespräch (createBotChat)", () => {
     );
     const result = await chat.runTurn(turn("w5"));
     expect(result.info).toEqual({ agent: "research", engine: "codex", model: "gpt-5.6-sol", durationMs: 5_000 });
-    expect(saved[1]!.metadata).toEqual({ agent: "research", engine: "codex", model: "gpt-5.6-sol", durationMs: 5_000, channel: "web" });
+    expect(saved[1]!.metadata).toEqual({ agent: "research", engine: "codex", model: "gpt-5.6-sol", durationMs: 5_000, channel: "web", timing: expect.any(Object) });
+    // Issue #933: Phasenzeiten an der Antwortzeile, nur Zahlen
+    const timing = (saved[1]!.metadata as { timing: { at: Record<string, number>; outcome: string; totalMs: number } }).timing;
+    expect(timing.outcome).toBe("ok");
+    expect(timing.at.queueEnter).toBeNumber();
+    expect(timing.totalMs).toBeNumber();
   });
 
   test("Abbruch: keine Angaben, nichts gespeichert", async () => {

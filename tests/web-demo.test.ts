@@ -14,6 +14,33 @@ afterAll(() => rm(dir, { recursive: true, force: true }));
 
 const config = (host: string) => ({ host, port: 0, password: PASSWORD, allowedHosts: [] });
 
+test("Gerätetoken in der Demo: Temp-Datei, Vorrang vor Demo-Sitzung und nach Widerruf kein Rückfall", async () => {
+  const demo = await startDemoServer(config("127.0.0.1"), { log: () => {} });
+  const origin = demo.server.url;
+  const request = (path: string, method = "GET", headers: Record<string, string> = { origin }, body?: unknown) =>
+    fetch(origin + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  try {
+    const created = await request("/api/devices", "POST", { origin }, { name: "Simulator" });
+    expect(created.status).toBe(201);
+    const { token, id } = await created.json();
+    const headers = { authorization: `Bearer ${token}` };
+    expect((await request("/api/me", "GET", headers)).status).toBe(200);
+    expect((await request("/api/devices", "GET", headers)).status).toBe(403);
+    expect((await request("/api/devices", "POST", headers, { name: "Nicht erlaubt" })).status).toBe(403);
+    const raw = await readFile(join(demo.dir, "web-devices.json"), "utf8");
+    expect(raw).not.toContain(token);
+    expect(JSON.parse(raw).devices).toHaveLength(1);
+    expect((await request(`/api/devices/${id}`, "DELETE", headers)).status).toBe(200);
+    expect((await request("/api/me", "GET", headers)).status).toBe(401);
+    expect((await request("/api/me")).status).toBe(200);
+    const second = await (await request("/api/devices", "POST", { origin }, { name: "Zweiter Simulator" })).json();
+    expect((await request("/api/logout-all", "POST", { origin }, { keepCurrent: false })).status).toBe(200);
+    expect((await request("/api/me", "GET", { authorization: `Bearer ${second.token}` })).status).toBe(401);
+    expect((await request("/api/me")).status).toBe(200);
+  } finally { await demo.stop(); }
+  await expect(readFile(join(demo.dir, "web-devices.json"))).rejects.toThrow();
+});
+
 test("Demo-Option verweigert den Start ohne 127.0.0.1", async () => {
   for (const host of ["0.0.0.0", "192.168.1.20", "localhost", "::1", "::"]) {
     const sessionFile = join(dir, `sessions-${host.replace(/[:.]/g, "_")}.json`);
@@ -117,6 +144,7 @@ test("der Bot (src/bot.ts und src/app/) setzt die Demo-Option nie", async () => 
   for (const file of files) {
     const source = await readFile(join(root, file), "utf8");
     expect({ file, demo: /\bdemo\s*:/.test(source), env: source.includes("WEB_DEV_DEMO"), server: source.includes("startDemoServer") }).toEqual({ file, demo: false, env: false, server: false });
+    if (source.includes("createWebServer")) expect(source).not.toMatch(/\breview\s*:/);
   }
 });
 
@@ -127,13 +155,13 @@ test("Demo: Direktchat und Topics aus der Attrappe, Verlauf seitenweise mit befo
     const list = await (await fetch(`${origin}/api/conversations`)).json();
     expect(list.telegram.dm.id).toBe("dm");
     const topics = list.telegram.topics as { id: string; title: string; lastActivity: string | null }[];
-    expect(topics.map(t => t.id)).toEqual(["topic-443", "topic-60", "topic-12", "topic-31", "topic-7", "topic-1"]);
+    expect(topics.map(t => t.id)).toEqual(["topic-443", "topic-60", "topic-927", "topic-12", "topic-31", "topic-7", "topic-1"]);
     // aktuelle (unter 30 Tagen) und ältere Topics, eines ohne Aktivität, eines mit HTML-Sonderzeichen
     const age = (t: { lastActivity: string | null }) => (t.lastActivity ? (Date.now() - Date.parse(t.lastActivity.replace(/(\.\d{3})\d+/, "$1"))) / 86_400_000 : null);
     expect(age(topics[0])!).toBeLessThan(1);
-    expect(age(topics[4])!).toBeGreaterThan(30);
-    expect(topics[5].lastActivity).toBeNull();
-    expect(topics[4].title).toBe("Archiv <alt> & Co");
+    expect(age(topics[5])!).toBeGreaterThan(30);
+    expect(topics[6].lastActivity).toBeNull();
+    expect(topics[5].title).toBe("Archiv <alt> & Co");
 
     // Direktchat: 120 Nachrichten in Seiten zu 50, Cursor mit Mikrosekunden
     const seen: string[] = [];
@@ -184,7 +212,7 @@ test("Demo mit Telegram-Attrappe (web:dev): Schreiben in ein Topic antwortet die
 
 test("web:dev gibt der Demo eine Telegram-Attrappe, nie einen echten Turn", async () => {
   const script = await readFile(join(root, "scripts", "web-dev.ts"), "utf8");
-  expect(script).toContain("startDemoServer(result.config, { chat: createFakeChat(engineExample), telegramChat: createFakeChat(engineExample), pipelines, push: await devPush() })");
+  expect(script).toContain("startDemoServer(result.config, { chat: createFakeChat(engineExample), telegramChat: createFakeChat(engineExample), askTimeoutMs: askWaitMs, pipelines, push: await devPush() })");
   expect(script).not.toContain("createTelegramChat");
 });
 

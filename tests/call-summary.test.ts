@@ -259,6 +259,7 @@ describe("eigener Prozess: resilient-client wird nicht geladen", () => {
       path,
       [
         "#!/bin/sh",
+        'if [ "$1" = "--help" ]; then echo "--safe-mode --strict-mcp-config --tools --disable-slash-commands --setting-sources --no-session-persistence"; exit 0; fi',
         'input="$(cat)"',
         'case "$input" in',
         '  *"END OF TRANSCRIPT"*) text="Book a table for Friday" ;;',
@@ -286,6 +287,7 @@ describe("eigener Prozess: resilient-client wird nicht geladen", () => {
     const calls = readFileSync(cli.log, "utf8").trim().split("\n");
     expect(calls).toHaveLength(2);
     expect(calls.every(c => c.includes(`--model ${HAIKU}`))).toBe(true);
+    expect(calls.every(c => c.includes("--safe-mode") && c.includes("--strict-mcp-config") && c.includes("--no-session-persistence"))).toBe(true);
   });
 
   test("Ollama-Attrappe: beide Funktionen liefern, Client bleibt ungeladen, die CLI wird nicht gestartet", () => {

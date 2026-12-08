@@ -40,7 +40,7 @@ describe("startWebUi", () => {
 describe("web:dev und Demo", () => {
   test("scripts/web-dev.ts nutzt die Status-Attrappe, nie bot-status", async () => {
     const src = await Bun.file(join(repo, "scripts", "web-dev.ts")).text();
-    expect(src).toContain("status: createDemoStatus(),");
+    expect(src).toContain("status: createDemoStatus({ agyAuth }),");
     expect(src).not.toContain("bot-status");
     expect(src).not.toContain("restart-request");
   });

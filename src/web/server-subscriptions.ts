@@ -45,7 +45,8 @@ export function createServerSubscriptions({ deps, store, hub, telegramHub, hubFo
         const owner = change.conversationId;
         // Neue Frage (Issue #226): nur Push, die Knöpfe bringt die Nachricht dazu; die Kopie im Direktchat pusht nicht
         if (change.created) {
-          if (owner && push.notifier) void push.notifier.choice({ conversationId: owner, choiceId: change.choice.id, ...(change.kind ? { kind: change.kind } : {}) })
+          if (owner && push.notifier) void push.notifier.choice({ conversationId: owner, choiceId: change.choice.id,
+            options: change.choice.options, ...(change.kind ? { kind: change.kind } : {}) })
             .catch(e => log(`Rückfragen-Push fehlgeschlagen (${errorName(e)})`));
           return;
         }

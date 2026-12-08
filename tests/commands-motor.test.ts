@@ -13,6 +13,8 @@ import type { CommandChannel, CommandContext, CommandServices, EngineCommandServ
 import { createEngineCommandServices, resetEngineChoiceForTests, resolveEngine } from "../src/lib/engine-choice";
 import type { EnginePreview, EnginePreviewStage } from "../src/lib/engine-choice";
 import type { EngineStatus } from "../src/lib/engines";
+import { AGY_START_BLOCKED } from "../src/lib/engines/agy";
+import { AGY_AUTH_INVALID } from "../src/lib/engines/agy-auth";
 import { getSettings, setSettingsPath } from "../src/lib/settings";
 import { createTelegramSessionReset, runTelegramCommand } from "../src/lib/commands/telegram";
 import { blockExecutions, isAbortError, isExecutionActive, runExecution } from "../src/lib/execution-context";
@@ -77,7 +79,7 @@ beforeEach(() => {
   setSessionsFileForTests(join(dir, "sessions.json"));
   resetEngineChoiceForTests();
   setSwitchStateFileForTests(join(dir, "switch.json"));
-  usage = { claude: [], codex: [], opencode: [], api: [] };
+  usage = { claude: [], codex: [], opencode: [], api: [], agy: [] };
   measurements = {};
   workingCalls = workingStops = 0;
   toolsReader = undefined;
@@ -99,7 +101,8 @@ afterEach(() => {
 
 function services(): CommandServices {
   if (engineServiceOverride) return { engines: engineServiceOverride } as CommandServices;
-  const checkEngine = async (id: EngineId) => (id === "claude" ? claudeStatus : { ...status, engine: id });
+  const checkEngine = async (id: EngineId) => (id === "claude" ? claudeStatus : id === "agy"
+    ? { engine: id, checked: true, installed: false, loggedIn: false, message: AGY_START_BLOCKED } : { ...status, engine: id });
   return {
     engines: createEngineCommandServices({
       checkEngine, now: () => motorNow, readSwitchState, updateSwitchState, readUsage: async () => usage,
@@ -193,7 +196,8 @@ describe("Werkzeuganzeige (Issue #666)", () => {
   for (const channel of ["telegram", "web", "terminal"] as const) {
     const run = (text: string) => channel === "telegram" ? runTelegram(text, 7, { status: "busy" }) : runIn(channel, text, "web:666", { status: "busy" });
     test(`${channel}: Kurzfassung, vollständige Gründe, Klartext und während einer Antwort`, async () => {
-      toolsReader = () => toolData();
+      toolsReader = id => id === "agy" ? { inventory: { mcp: [], skills: [], notes: "none", state: "ok" },
+        gaps: { mcp: [], skills: [], hints: [], notes: false, plugins: null, fixed: ["builtin"] } } : toolData();
       const short = await run("/motor");
       expect(short.replies[0]).toContain("Codex: 2 MCP-Server, 2 Skills, Notizen. Fehlt: 1 MCP-Server, 1 Skills");
       expect(short.replies[0]).toContain("Mehr mit /motor werkzeuge");
@@ -219,12 +223,12 @@ describe("Werkzeuganzeige (Issue #666)", () => {
       expect(replyFormats.every(format => format === undefined)).toBe(true);
       expect(commandRegistry.match("/motor werkzeuge", channel)?.command.unscoped?.("werkzeuge")).toBe(true);
     });
-    test(`${channel}: ohne Lücken unverändert; nicht bereite Motoren werden nicht gelesen`, async () => {
+    test(`${channel}: ohne Lücken unverändert; nicht bereite Motoren außer agy werden nicht gelesen`, async () => {
       const before = (await run("/motor")).replies;
       toolsReader = () => ({ ...toolData(), gaps: { mcp: [], skills: [], hints: [], fixed: [], notes: false, plugins: 0 } });
       expect((await run("/motor")).replies).toEqual(before);
       status = NOT_LOGGED_IN;
-      toolsReader = id => { expect(id).toBe("claude"); return toolData(); };
+      toolsReader = id => { expect(["claude", "agy"]).toContain(id); return toolData(); };
       expect((await run("/motor")).replies[0]).not.toContain("Fehlt:");
       expect((await run("/motor werkzeuge")).replies[0]).not.toContain("Codex");
     });
@@ -487,10 +491,29 @@ describe("Telegram", () => {
   test("unbekannter Motor wird abgelehnt, nichts geändert", async () => {
     for (const arg of ["gpt", "opencode2"]) {
       const r = await runTelegram(`/motor ${arg}`, 7);
-      expect(r.replies).toEqual([`Unbekannter Motor „${arg}". Möglich: claude, codex, opencode, api, standard.`]);
+      expect(r.replies).toEqual([`Unbekannter Motor „${arg}". Möglich: claude, codex, opencode, api, agy, standard.`]);
       expect(r.resets).toBe(0);
     }
     expect(getSettings()).toEqual({});
+  });
+
+  test("/motor agy nennt bei ungültiger Anmeldeart den Grund, ohne Session-Reset und ohne Schreiben", async () => {
+    env = { AGY_AUTH: "ungueltig" };
+    const result = await runTelegram("/motor agy", 7);
+    expect(result.replies).toEqual([AGY_AUTH_INVALID]);
+    expect(result.resets).toBe(0);
+    expect(getSettings()).toEqual({});
+  });
+
+  test("/motor agy setzt mit Kontomodus die Ausnahme nur für dieses Gespräch; nicht bereit antwortet Claude Code", async () => {
+    env = { AGY_AUTH: "account" };
+    const result = await runTelegram("/motor agy", 7);
+    expect(result.replies[0]).toStartWith("Dieses Gespräch läuft jetzt mit Google Antigravity.");
+    expect(result.replies[0]).toContain("bis dahin antwortet Claude Code");
+    expect(result.resets).toBe(1);
+    expect(topics()).toEqual({ "topic:-1001:7": "agy" });
+    // Der Standard ohne eigene Wahl bleibt Claude Code.
+    expect(getSettings().engine?.default).toBeUndefined();
   });
 
   test("/motor opencode setzt die Ausnahme nur für dieses Topic, die anderen bleiben (Issue #129)", async () => {
@@ -1035,4 +1058,17 @@ describe("Befehlsanzeige mit Dienst-Attrappen (Issue #668)", () => {
     await expect(runTelegram("/motor pruefen", 7)).rejects.toThrow("Prüfung fehlgeschlagen");
     expect(workingCalls).toBe(1); expect(workingStops).toBe(1);
   });
+});
+
+
+for (const channel of ["web", "terminal"] as const) test(`${channel}: /motor agy lehnt ungültige Anmeldeart ab und setzt mit gültiger die Ausnahme`, async () => {
+  env = { AGY_AUTH: "ungueltig" };
+  const refused = await runIn(channel, "/motor agy", "dm:123");
+  expect(refused.replies).toEqual([AGY_AUTH_INVALID]);
+  expect(refused.resets).toBe(0);
+  expect(getSettings()).toEqual({});
+  env = { AGY_AUTH: "account" };
+  const set = await runIn(channel, "/motor agy", "dm:123");
+  expect(set.replies[0]).toStartWith("Dieses Gespräch läuft jetzt mit Google Antigravity.");
+  expect(getSettings().engine?.topics).toEqual({ "dm:123": "agy" });
 });

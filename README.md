@@ -79,26 +79,15 @@ You need Telegram or the WebUI. The default database is Supabase in the cloud: c
 `tybo setup --web` runs in the browser; `tybo setup <step>` runs one step.
 `tybo pruefen` prints the report with an exit code. [Full walkthrough](docs/einrichtung.md).
 
-**Sessions require** `SESSION_MODE=resume`. `tybo setup modelle` asks
-“Fortlaufende Gespräche je Topic?” with Yes suggested. Saving No sets `SESSION_MODE=off`.
-The value goes in `.env` and takes effect after a bot restart. Skipping this optional
-step leaves sessions off when no value is set; existing installations change only after
-running and saving it. `tybo pruefen` reads without writing. [Details](docs/topic-sessions.md).
+**Sessions require** `SESSION_MODE=resume`. `tybo setup modelle` asks “Fortlaufende Gespräche je Topic?” with Yes suggested. Saving No sets `SESSION_MODE=off`. The value goes in `.env` and takes effect after a bot restart. Skipping this optional step leaves sessions off when no value is set; existing installations change only after running and saving it. `tybo pruefen` reads without writing. [Details](docs/topic-sessions.md).
 
 ## Running tybo
 
-**Autostart.** `tybo setup autostart` registers tybo as a service that restarts after crashes:
-launchd on macOS (`ai.tybo.telegram-relay`), a systemd user service on Linux with systemd (`tybo-telegram-relay`),
-PM2 on Windows and Linux without systemd (`tybo-telegram-relay`). With PM2 on Linux, run `pm2 startup` once and execute the line it prints.
-Check-ins and the morning briefing are set up separately with `tybo dienste`. Without autostart, `bun run start` runs tybo in the current terminal.
-`tybo deinstallieren` removes the services and keeps your folder, `.env` and data.
+**Autostart.** `tybo setup autostart` registers tybo as a service that restarts after crashes: launchd on macOS (`ai.tybo.telegram-relay`), a systemd user service on Linux with systemd (`tybo-telegram-relay`), PM2 on Windows and Linux without systemd (`tybo-telegram-relay`). With PM2 on Linux, run `pm2 startup` once and execute the line it prints. Check-ins and the morning briefing are set up separately with `tybo dienste`. Without autostart, `bun run start` runs tybo in the current terminal. `tybo deinstallieren` removes the services and keeps your folder, `.env` and data.
 
-On macOS, the service belongs to your user account and starts only after you log in at the Mac's screen or through Screen Sharing.
-FileVault disables automatic login; with FileVault off, weigh automatic login's convenience against anyone at the Mac accessing the account and its data without a password.
-See [Mac autostart details](docs/einrichtung.md#autostart-auf-dem-mac).
+On macOS, the service belongs to your user account and starts only after you log in at the Mac's screen or through Screen Sharing. FileVault disables automatic login; with FileVault off, weigh automatic login's convenience against anyone at the Mac accessing the account and its data without a password. See [Mac autostart details](docs/einrichtung.md#autostart-auf-dem-mac).
 
-**Logs.** Output goes to `logs/telegram-relay.log`, errors to
-`logs/telegram-relay.error.log` in the project folder.
+**Logs.** Output goes to `logs/telegram-relay.log`, errors to `logs/telegram-relay.error.log` in the project folder.
 
 **Restart.** After an update or a change to `.env`:
 
@@ -108,17 +97,28 @@ systemctl --user restart tybo-telegram-relay                  # Linux, systemd
 pm2 restart tybo-telegram-relay                               # PM2
 ```
 
-From inside a conversation with tybo, use `bun run restart:request "reason"`
-instead: it waits until the current reply has been sent. If `tybo pruefen`
-warns about background jobs on Linux, run `tybo setup autostart` once.
+From inside a conversation with tybo, use `bun run restart:request "reason"` instead: it waits until the current reply has been sent. If `tybo pruefen` warns about background jobs on Linux, run `tybo setup autostart` once.
 
 **Costs.** tybo itself is free. Sources checked 21.11.2026:
 
 - **Subscription:** `CLAUDE_AUTH=subscription` uses a [paid Claude plan](https://claude.com/pricing); `claude -p` counts against [subscription limits](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan), with no fixed dollar balance for this usage.
 - **API key:** `CLAUDE_AUTH=apiKey` uses `ANTHROPIC_API_KEY` at [Anthropic's API rates](https://platform.claude.com/docs/en/about-claude/pricing). [Eligible API credits](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans) are separate from subscription limits.
 - **Optional:** Supabase, OpenRouter, semantic search via an embedding provider, and ElevenLabs may add provider charges.
+- **agy:** key runs use a list-price estimate, not a Google invoice. [Neon prices](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/) as of 28.11.2026 are $3 per million input tokens, $0.15 cached input and $15 output. Account runs use a paid subscription with no token invoice. Tool and other provider charges are separate. tybo recommends a $150 monthly project cap; [AI Studio](https://aistudio.google.com/docs/billing#project-spend-caps) notes an enforcement delay of around ten minutes, so long agent runs may exceed it. [Formula and budget limits](docs/erweiterungen.md#agy-kosten-nach-freigabe).
 
 `/credit` sums reported theoretical costs; `/plan` shows your own ceiling or the counter reading at a limit error. Without either, there is no warning. This counter does not protect against subscription limits. Details: [FAQ](docs/faq.md#was-kostet-das-und-wie-rechnet-claude-code-ab) (German).
+
+## agy (Google Antigravity)
+
+agy is Google's Antigravity command line interface (CLI). Since 1.12.2026 both sign-in modes are approved as an engine. Claude Code stays the default engine; agy only answers where you choose it, with `/motor agy` for a conversation or in the WebUI as default, agent engine or backup stage. `AGY_AUTH=apiKey` uses `GEMINI_API_KEY` for the Gemini application programming interface (API) and is billed by usage. Only a present, non-placeholder key permits this path when `AGY_AUTH` is unset; presence does not prove validity. Invalid values or a missing key block it. There is no automatic switch between the modes. See the [acceptance report](docs/webui/agy-abnahme.md) (German) for tests, real probes and what is still open.
+
+`AGY_AUTH=account` uses the paid subscription of a personal Google account and requires an explicit choice. Sign in yourself first: run `agy` in a terminal and complete the browser sign-in; tybo never signs in and never reads tokens. According to section 6 of the [terms](https://antigravity.google/terms) and the [FAQ](https://antigravity.google/docs/faq/), both read on 1.12.2026, running the unmodified `agy -p` in headless mode from another harness is permitted. Still prohibited: using OAuth tokens directly in third-party software, modifying or bypassing the runtime, repurposing agy as a raw model proxy or inference backend, and sharing, pooling or reselling a subscription. Use account mode only for your own tybo. Violations may suspend Antigravity access, with an appeal path, not your wider Google account. Superseded on 1.12.2026: the earlier FAQ called embedding under consumer plans unsupported and the earlier terms called it a contract breach.
+
+Account mode targets paid personal Pro/Ultra subscriptions, distinct from [Workspace with Gemini features](https://antigravity.google/docs/workspace/) and [Gemini Enterprise](https://antigravity.google/docs/enterprise/). `AGY_ACCOUNT_EMAIL` is a local expected address, not an account selector. `tybo pruefen` runs `agy models` (no model turn) and shows whether agy is signed in, with a masked address; when agy is not signed in, the next stage answers, Claude Code if no backup stages are set. A notice about the terms appears once per account after the first agy answer.
+
+Dollar budgets apply only to `apiKey`: agy defaults to $5 per day and $0.50 per run. For the global budget, tybo recommends `DAILY_API_BUDGET=8`; the default stays $5 per UTC day (Coordinated Universal Time). Account runs use subscription quotas; no token invoice, extra credits disabled, unknown measurements stay unknown.
+
+Only CLI 1.5.18, 1.5.20, 1.5.21, 1.5.24 and 1.5.25 on macOS are tested, with full access; tybo starts agy with its self-update switched off (`AGY_CLI_DISABLE_AUTO_UPDATE=1`). Background jobs with agy are outside this milestone, and side tasks such as summaries or the `/goal` judge never run on agy. [Setup and identity](docs/einrichtung.md#agy-anmeldung-und-grenzen), [tools and limits](docs/erweiterungen.md#agy-werkzeuge-und-betriebsgrenzen), [sessions and stop](docs/topic-sessions.md#agy-session-bindung-und-stop) (German; sources checked 1.12.2026).
 
 ## tybo on your phone
 

@@ -53,19 +53,25 @@ export function errorName(e: unknown): string {
 }
 
 /**
- * Wer die Anfrage stellt: Browser mit Session-Cookie oder Terminal mit dem
- * lokalen Schlüssel (Issue #59). Live-Verbindungen hängen an `session` und
+ * Wer die Anfrage stellt: Browser-Cookie, Gerätetoken oder lokaler Terminal-Schlüssel.
+ * Live-Verbindungen hängen an `session` und
  * enden, sobald isAuthorized() false ergibt (Abmelden, Ablauf, Stopp).
  */
 export interface RequestAuth {
   session: string;
   isAuthorized(): boolean;
-  source: MessageSource;
+  source: MessageSource | "device";
   /**
    * Von unterwegs (Issue #99): über den Tunnel, über Tailscale oder sonst
-   * weitergeleitet (isRemoteRequest, Issue #231); etwa Schlüssel nur lesen
+   * weitergeleitet (isRemoteRequest, Issue #231); etwa Schlüssel nur lesen.
+   * Für Gerätetokens gilt diese Einschränkung unabhängig vom Netzwerkweg.
    */
   tunneled: boolean;
+}
+
+/** Geräte nutzen den bestehenden Web-Kanal; ihre Zugangsrechte bleiben davon getrennt. */
+export function messageSource(auth: RequestAuth): MessageSource {
+  return auth.source === "terminal" ? "terminal" : "web";
 }
 
 /** Anfrage nach Zugangskontrolle und zentralem Lesen des begrenzten Bodys. */

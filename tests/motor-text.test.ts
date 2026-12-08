@@ -17,6 +17,13 @@ const preview = (first = stage()): EnginePreview => {
 };
 const blocked = (cause: "threshold" | "limit" | "outage", resetKnown: boolean): StageStatus => ({ state: "blocked", cause, resetKnown, blockedUntil: until,
   ...(cause === "threshold" ? { window: "weekly_all", percent: 96 } : {}) });
+
+test("agy ohne Messwerte erscheint ohne erfundene 0 Prozent", () => {
+  const text = motorStatusText(preview(stage({ engine: "agy", id: "agy", label: "agy", model: "synthetisches-modell", windows: [] })), "UTC", now);
+  expect(text).toContain("agy · synthetisches-modell: antwortet");
+  expect(text).not.toMatch(/\b0 %/);
+  expect(text).not.toContain("gemessen");
+});
 const cases: [StageStatus, string][] = [
   [{ state: "answering" }, "antwortet"], [{ state: "free" }, "frei"],
   [blocked("threshold", true), "gesperrt bis So 16:00 (Woche, alle Modelle: 96 %)"],

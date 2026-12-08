@@ -436,6 +436,8 @@ const RUN_B = [
   "anbieter/test-modell",
   "qwen3:8b",
   "n", // Nur lokal zurückfallen: Nein
+  "", // agy-Anmeldeart: keine neue Wahl
+  "", // agy-Pfad: unverändert
   "", // Fortlaufende Gespräche: Vorschlag Ja
   "",
   "n", // Sprache: Nein (Issue #251; eigener Test in setup-speech.test.ts)
@@ -459,7 +461,7 @@ describe("frischer Rechner: tybo setup bis zur ersten Antwort", () => {
       const answers = [
         ...RUN_A.slice(0, -5),
         "", // Jetzt einrichten? Vorschlag Ja
-        ...Array<string>(8).fill(""), // alle acht Modellfelder mit Vorschlagswerten
+        ...Array<string>(10).fill(""), // sichtbare Modellfelder, agy bleibt ohne neue Wahl
         "", // Speichern? Vorschlag Ja
         ...RUN_A.slice(-4),
       ];
@@ -566,7 +568,7 @@ describe("frischer Rechner: tybo setup bis zur ersten Antwort", () => {
     expect(first.fallbackCalls).toEqual([]);
     expect(first.claudeCalls).toHaveLength(1);
     expect(first.claudeCalls[0]).toMatchObject({ prompt: "voller-prompt", model: "agent-modell", effort: "high" });
-    expect(first.promptCalls).toEqual([{ userMessage: USER_MESSAGE, chatId: FAKE.userId, agentName: "general", topicId: undefined }]);
+    expect(first.promptCalls).toMatchObject([{ userMessage: USER_MESSAGE, chatId: FAKE.userId, agentName: "general", engine: "claude", topicId: undefined }]);
     // Die Testnachricht der Einrichtung ist nicht die erste Antwort
     expect(sendTest.args[2]).not.toBe(REPLY);
   }, 30_000);

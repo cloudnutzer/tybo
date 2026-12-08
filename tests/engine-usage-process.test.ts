@@ -59,7 +59,7 @@ test("Paketbefehl lädt keine .env; show legt nichts an, set nutzt nur die norma
   const before = snapshot();
   const shown = run(["show"]);
   expect(shown.code).toBe(0);
-  expect(JSON.parse(shown.out)).toEqual({ claude: [], codex: [], opencode: [], api: [] });
+  expect(JSON.parse(shown.out)).toEqual({ claude: [], codex: [], opencode: [], api: [], agy: [] });
   expect(shown.err).not.toContain("[EngineUsage]");
   expect(snapshot()).toEqual(before);
   const until = iso(Date.now() + 3_600_000);

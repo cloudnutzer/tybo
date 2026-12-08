@@ -24,6 +24,8 @@ export type CodexMcpSkipReason =
   | "invalid_name" | "invalid_value" | "secret_in_command" | "secret_in_url"
   | "placeholder_unresolved" | "reserved_env" | "env_conflict" | "auth_unknown";
 
+export type McpEngine = "codex" | "agy";
+
 /** Ungeprüfte Werte bleiben erhalten, damit kein fehlerhafter Teil still entfällt. */
 export interface CodexMcpEntry {
   name: string;
@@ -68,6 +70,27 @@ export interface CodexMcpPaths {
 }
 
 const SOURCE_ORDER: readonly CodexMcpSource[] = ["tybo", "extra", "claude-project", "mcp-json", "claude-user", "claude-settings"];
+
+/** Gemeinsame Vorrangfolge; auch ein abgelehnter Eintrag sperrt spätere Namensvetter. */
+export function orderedMcpEntries(sources: readonly CodexMcpEntry[]): CodexMcpEntry[] {
+  const seen = new Set<string>();
+  return [...sources].sort((a, b) => SOURCE_ORDER.indexOf(a.source) - SOURCE_ORDER.indexOf(b.source))
+    .filter(entry => { if (seen.has(entry.name)) return false; seen.add(entry.name); return true; });
+}
+
+/** Quellenfreigaben gelten für beide Brücken, unabhängig von der Modellanmeldung. */
+export function mcpEntryReason(entry: CodexMcpEntry, input: CodexMcpInput): CodexMcpSkipReason | "own" | undefined {
+  if (input.settings.enabled === false) return "disabled";
+  if (input.sandbox !== "full") return "sandbox";
+  if (!input.own.readable) return "codex_config_unreadable";
+  if (input.own.names.has(entry.name)) return "own";
+  if (input.settings.skip?.includes(entry.name)) return "user_skip";
+  if (entry.source === "claude-settings") return "unsupported_source";
+  if (!CODEX_MCP_NAME_PATTERN.test(entry.name)) return "invalid_name";
+  const fromClaude = ["claude-project", "mcp-json", "claude-user"].includes(entry.source);
+  if (fromClaude && entry.claudeDisabled) return "claude_disabled";
+  if (entry.source === "mcp-json" && !entry.mcpJsonApproved) return "not_approved";
+}
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PLACEHOLDER = /\$\{|\$[A-Za-z_][A-Za-z0-9_]*/;
@@ -94,6 +117,7 @@ export interface CodexMcpReaders {
   text?: McpReader;
   /** undefined nur bei fehlender Datei, null bei Lese- oder Formatfehlern. */
   json?: (path: string | undefined) => Record<string, unknown> | null | undefined;
+  onError?: (path: string, error?: unknown) => void;
 }
 const defaultReader: McpReader = path => readFileSync(path, "utf8");
 let readFile: McpReader = defaultReader;
@@ -196,14 +220,14 @@ function stringMap(value: unknown): Record<string, string> | undefined {
   return entries as Record<string, string>;
 }
 
-function protectedRef(value: string): boolean {
+function protectedRef(value: string, engine: McpEngine): boolean {
   const refs = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-[^}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
-  return [...value.matchAll(refs)].some(m => isProtectedSubprocessReference(m[1] ?? m[2], "codex"));
+  return [...value.matchAll(refs)].some(m => isProtectedSubprocessReference(m[1] ?? m[2], engine));
 }
 
-function expand(value: string, lookup: CodexMcpInput["lookup"]): string {
+function expand(value: string, lookup: CodexMcpInput["lookup"], engine: McpEngine): string {
   return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (whole, name: string) =>
-    isProtectedSubprocessReference(name, "codex") ? whole : lookup(name) || whole);
+    isProtectedSubprocessReference(name, engine) ? whole : lookup(name) || whole);
 }
 
 function tomlTable(entries: readonly (readonly [string, string])[]): string {
@@ -215,10 +239,20 @@ interface Candidate {
   args: string[];
   env: Map<string, string>;
   headerVars: string[];
+  local?: { command: string; args: string[] };
+}
+
+function protectedMcpValues(parentEnv: Env, engine: McpEngine): Set<string> {
+  return new Set(Object.entries(parentEnv)
+    .filter(([name, value]) => isProtectedSubprocessSecret(name, engine) && value !== undefined && value !== "")
+    .flatMap(([, value]) => engine === "agy" ? [value!, value!.trim()].filter(Boolean) : [value!]));
+}
+function containsProtectedValue(value: string, values: ReadonlySet<string>, engine: McpEngine): boolean {
+  return values.has(value) || (engine === "agy" && [...values].some(secret => secret.length >= 8 && value.includes(secret)));
 }
 
 /** Prüfung eines einzelnen Servers; weder Eingaben noch bisheriger Plan werden verändert. */
-function planServer(entry: CodexMcpEntry, input: CodexMcpInput): Candidate | CodexMcpSkipReason {
+export function planMcpServer(entry: CodexMcpEntry, input: CodexMcpInput, engine: McpEngine): Candidate | CodexMcpSkipReason {
   const raw = record(entry.config);
   if (raw?.type === "sse") return "transport";
   if (!raw || (raw.type !== undefined && raw.type !== "stdio" && raw.type !== "http")) return "invalid_value";
@@ -235,21 +269,20 @@ function planServer(entry: CodexMcpEntry, input: CodexMcpInput): Candidate | Cod
     try { url = new URL(raw.url as string); } catch { return "invalid_value"; }
     if (!/^https?:\/\//i.test(raw.url as string) || !["http:", "https:"].includes(url.protocol) || !url.hostname) return "invalid_value";
   }
-  const resolvedEnv = Object.entries(env).map(([name, value]) => [name, expand(value, input.lookup)] as const);
-  const resolvedHeaders = Object.entries(headers).map(([name, value]) => [name, expand(value, input.lookup)] as const);
+  const resolvedEnv = Object.entries(env).map(([name, value]) => [name, expand(value, input.lookup, engine)] as const);
+  const resolvedHeaders = Object.entries(headers).map(([name, value]) => [name, expand(value, input.lookup, engine)] as const);
   const bearer = (name: string, value: string) => /^authorization$/i.test(name) && /^Bearer /i.test(value);
   if ([...resolvedEnv, ...resolvedHeaders].some(([, value]) => CONTROL.test(value))
     || resolvedHeaders.some(([name, value]) => bearer(name, value) && !value.slice(7).trim())) return "invalid_value";
 
-  const protectedValues = new Set(Object.entries(input.parentEnv)
-    .filter(([name, value]) => isProtectedSubprocessSecret(name, "codex") && value !== undefined && value !== "")
-    .map(([, value]) => value));
+  const protectedValues = protectedMcpValues(input.parentEnv, engine);
   const refValues = [...Object.values(env), ...Object.values(headers), ...(kind === "http" ? [raw.url as string] : [])];
   const resolvedValues = [...resolvedEnv.map(([, value]) => value),
     ...resolvedHeaders.map(([name, value]) => bearer(name, value) ? value.slice(7) : value),
     ...(kind === "http" ? [raw.url as string] : [])];
-  if (Object.keys(env).some(name => isProtectedSubprocessVar(name, "codex") || name.startsWith("TYBO_MCP_"))
-    || refValues.some(protectedRef) || resolvedValues.some(value => protectedValues.has(value))) return "reserved_env";
+  if (Object.keys(env).some(name => isProtectedSubprocessVar(name, engine) || name.startsWith("TYBO_MCP_"))
+    || refValues.some(value => protectedRef(value, engine))
+    || resolvedValues.some(value => containsProtectedValue(value, protectedValues, engine))) return "reserved_env";
 
   const secret = (value: string) => PLACEHOLDER.test(value) || secretShaped(value)
     || input.knownSecrets.some(known => known.length >= 8 && value.includes(known));
@@ -263,6 +296,7 @@ function planServer(entry: CodexMcpEntry, input: CodexMcpInput): Candidate | Cod
   const candidate: Candidate = { kind, args: [], env: new Map(), headerVars: [] };
   const add = (field: string, value: string) => candidate.args.push("-c", `mcp_servers.${entry.name}.${field}=${value}`);
   if (kind === "stdio") {
+    candidate.local = { command: raw.command as string, args: [...args] };
     add("command", JSON.stringify(raw.command));
     add("args", JSON.stringify(args));
     add("env_vars", JSON.stringify(resolvedEnv.map(([name]) => name).sort()));
@@ -297,23 +331,14 @@ export function planCodexMcp(input: CodexMcpInput): CodexMcpPlan {
   const globalReason = input.settings.enabled === false ? "disabled" : input.sandbox !== "full" ? "sandbox"
     : !input.own.readable ? "codex_config_unreadable" : undefined;
   if (!globalReason) plan.own = [...input.own.names].map(safeMcpName);
-  const seen = new Set<string>();
   const env = new Map<string, string>();
   const headerVars = new Set<string>();
-  const ordered = [...input.sources].sort((a, b) => SOURCE_ORDER.indexOf(a.source) - SOURCE_ORDER.indexOf(b.source));
-  for (const entry of ordered) {
-    if (seen.has(entry.name)) continue;
-    seen.add(entry.name);
+  for (const entry of orderedMcpEntries(input.sources)) {
     const skip = (reason: CodexMcpSkipReason) => plan.skipped.push({ name: safeMcpName(entry.name), source: entry.source, reason });
-    if (globalReason) { skip(globalReason); continue; }
-    if (input.own.names.has(entry.name)) continue;
-    if (input.settings.skip?.includes(entry.name)) { skip("user_skip"); continue; }
-    if (entry.source === "claude-settings") { skip("unsupported_source"); continue; }
-    if (!CODEX_MCP_NAME_PATTERN.test(entry.name)) { skip("invalid_name"); continue; }
-    const fromClaude = entry.source === "claude-project" || entry.source === "mcp-json" || entry.source === "claude-user";
-    if (fromClaude && entry.claudeDisabled) { skip("claude_disabled"); continue; }
-    if (entry.source === "mcp-json" && !entry.mcpJsonApproved) { skip("not_approved"); continue; }
-    const candidate = planServer(entry, input);
+    const reason = mcpEntryReason(entry, input);
+    if (reason === "own") continue;
+    if (reason) { skip(reason); continue; }
+    const candidate = planMcpServer(entry, input, "codex");
     if (typeof candidate === "string") { skip(candidate); continue; }
     if (candidate.headerVars.some(name => headerVars.has(name)) || [...candidate.env].some(([name, value]) =>
       (Object.hasOwn(input.baseEnv, name) && input.baseEnv[name] !== value) || (env.has(name) && env.get(name) !== value))) {
@@ -364,11 +389,13 @@ function verifiedHeaderVars(plan: CodexMcpPlan): Set<string> {
 }
 
 /** Zweite Grenze gegen handgebaute Pläne; Fehlermeldungen enthalten keinerlei Quelldaten. */
-export function applyCodexMcpEnv(baseEnv: Record<string, string>, plan: CodexMcpPlan): Record<string, string> {
+export function applyCodexMcpEnv(baseEnv: Record<string, string>, plan: CodexMcpPlan, engine: McpEngine = "codex",
+  parentEnv: Env = baseEnv): Record<string, string> {
   const allowed = verifiedHeaderVars(plan);
+  const protectedValues = protectedMcpValues(parentEnv, engine);
   for (const [name, value] of Object.entries(plan.env)) {
     if (!ENV_NAME.test(name) || CONTROL.test(name) || typeof value !== "string" || CONTROL.test(value)
-      || isProtectedSubprocessVar(name, "codex")
+      || isProtectedSubprocessVar(name, engine) || (engine === "agy" && containsProtectedValue(value, protectedValues, engine))
       || (Object.hasOwn(baseEnv, name) && baseEnv[name] !== value)
       || (name.startsWith("TYBO_MCP_") && !allowed.has(name))) {
       throw new Error("Ungültige MCP-Umgebung");

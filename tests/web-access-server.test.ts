@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunTurnOptions, WebChat } from "../src/web/chat";
 import type { AccessConfig } from "../src/web/config";
+import type { AccessReason } from "../src/web/access";
 import { ACCESS_DENIED_TEXT, createWebServer, type WebServer } from "../src/web/server";
 import { KEYS_TEXT, type KeysPort } from "../src/web/keys";
 import { ConversationStore } from "../src/web/store";
@@ -126,21 +127,21 @@ function cookieOf(res: Response): string {
 }
 
 /** Jeder Ablehnungsgrund einmal, mit einem Nachweis, der genau daran scheitert */
-function badTokens(): Record<string, string | null> {
+function badTokens(): Record<string, { jwt: string | null; reason: AccessReason }> {
   const now = Date.now();
   const s = Math.floor(now / 1000);
   return {
-    fehlt: null,
-    leer: "",
-    kaputt: "kein.jwt",
-    algorithmus: signJwt(claims(now), KEY_A, { alg: "HS256", kid: KEY_A.kid }),
-    "unbekannte kid": signJwt(claims(now), makeKey("fremd")),
-    signatur: signJwt(claims(now), makeKey(KEY_A.kid)),
-    aud: signJwt(claims(now, { aud: ["andere-anwendung-1234567890"] })),
-    iss: signJwt(claims(now, { iss: "https://anderes.cloudflareaccess.com" })),
-    abgelaufen: signJwt(claims(now, { exp: s - 120 })),
-    nbf: signJwt(claims(now, { nbf: s + 600 })),
-    zeitangaben: signJwt(claims(now, { exp: undefined })),
+    fehlt: { jwt: null, reason: "fehlt" },
+    leer: { jwt: "", reason: "fehlt" },
+    kaputt: { jwt: "kein.jwt", reason: "format" },
+    algorithmus: { jwt: signJwt(claims(now), KEY_A, { alg: "HS256", kid: KEY_A.kid }), reason: "algorithmus" },
+    "unbekannte kid": { jwt: signJwt(claims(now), makeKey("fremd")), reason: "schluessel-unbekannt" },
+    signatur: { jwt: signJwt(claims(now), makeKey(KEY_A.kid)), reason: "signatur" },
+    aud: { jwt: signJwt(claims(now, { aud: ["andere-anwendung-1234567890"] })), reason: "aud" },
+    iss: { jwt: signJwt(claims(now, { iss: "https://anderes.cloudflareaccess.com" })), reason: "iss" },
+    abgelaufen: { jwt: signJwt(claims(now, { exp: s - 120 })), reason: "abgelaufen" },
+    nbf: { jwt: signJwt(claims(now, { nbf: s + 600 })), reason: "noch-nicht-gueltig" },
+    zeitangaben: { jwt: signJwt(claims(now, { exp: undefined })), reason: "zeitangaben" },
   };
 }
 
@@ -173,15 +174,19 @@ describe("getunnelt mit Access", () => {
     expect(ctx.chat.turns).toEqual([]);
   });
 
-  test("jeder Ablehnungsgrund: 403 mit Hinweis, auch mit gültigem Passwort-Cookie", async () => {
+  test("jeder Ablehnungsgrund: 403 mit Hinweis und reason, auch mit gültigem Passwort-Cookie", async () => {
     const ctx = await start();
     const cookie = cookieOf(await login(ctx, tunnel()));
-    for (const [name, jwt] of Object.entries(badTokens())) {
+    for (const [name, { jwt, reason }] of Object.entries(badTokens())) {
       const me = await fetch(`${ctx.url}/api/me`, { headers: { ...tunnel(jwt), cookie } });
       expect({ name, status: me.status }).toEqual({ name, status: 403 });
-      expect(await me.json()).toEqual({ error: ACCESS_DENIED_TEXT });
-      expect((await postMessage(ctx, { ...tunnel(jwt), cookie })).status).toBe(403);
-      expect((await login(ctx, tunnel(jwt))).status).toBe(403);
+      expect(await me.json()).toEqual({ error: ACCESS_DENIED_TEXT, reason });
+      const sent = await postMessage(ctx, { ...tunnel(jwt), cookie });
+      expect(sent.status).toBe(403);
+      expect(await sent.json()).toEqual({ error: ACCESS_DENIED_TEXT, reason });
+      const denied = await login(ctx, tunnel(jwt));
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({ error: ACCESS_DENIED_TEXT, reason });
     }
     expect(ctx.chat.turns).toEqual([]);
   });
@@ -196,11 +201,13 @@ describe("getunnelt mit Access", () => {
       ["/login.js", {}],
       ["/style.css", {}],
       ["/theme.js", {}],
+      ["/shell.js", {}],
       ["/favicon.svg", {}],
       ["/apple-touch-icon.png", {}],
       ["/", {}],
       ["/app.js", {}],
       ["/gibts-nicht", {}],
+      ["/api", {}],
       ["/api/files/abc", {}],
       [`/api/conversations/${ctx.conversationId}/attachments/abc`, {}],
       [`/api/conversations/${ctx.conversationId}/events`, {}],
@@ -214,7 +221,11 @@ describe("getunnelt mit Access", () => {
       expect({ path, status: res.status }).toEqual({ path, status: 403 });
       // Auch abgelehnte Antworten tragen die Sicherheits-Kopfzeilen
       expect(res.headers.get("x-frame-options")).toBe("DENY");
-      await res.arrayBuffer();
+      if (path === "/api" || path.startsWith("/api/")) {
+        expect(await res.json()).toEqual({ error: ACCESS_DENIED_TEXT, reason: "fehlt" });
+      } else {
+        expect(await res.text()).toBe(ACCESS_DENIED_TEXT);
+      }
     }
     // Ohne Nachweis kein Schlüsselabruf
     expect(ctx.certs.calls.length).toBe(fetched);
@@ -234,7 +245,9 @@ describe("getunnelt mit Access", () => {
   test("Schlüsselabruf gescheitert: 403, kein Durchlass", async () => {
     const ctx = await start();
     ctx.certs.fail = true;
-    expect((await login(ctx, tunnel())).status).toBe(403);
+    const res = await login(ctx, tunnel());
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: ACCESS_DENIED_TEXT, reason: "schluesselabruf" });
     expect(ctx.logs).toContain("Access: Schlüsselabruf fehlgeschlagen (Error)");
     expect(ctx.logs).toContain(`Access abgelehnt für ${VISITOR} (Tunnel): Schlüssel nicht abrufbar`);
   });
@@ -242,7 +255,7 @@ describe("getunnelt mit Access", () => {
   test("Log nur mit Ergebnis und Grund, nie mit Token; gleiche Meldungen gebremst", async () => {
     const ctx = await start();
     const good = validJwt();
-    const expired = badTokens().abgelaufen!;
+    const expired = badTokens().abgelaufen.jwt!;
     for (let i = 0; i < 3; i++) {
       await fetch(`${ctx.url}/api/me`, { headers: tunnel(good) });
       await fetch(`${ctx.url}/api/me`, { headers: tunnel(expired) });
@@ -261,7 +274,9 @@ describe("sicherer Ausfall", () => {
     const ctx = await start({ access: null });
     expect(ctx.logs.some(l => l.includes("Access aber nicht"))).toBe(true);
     for (const jwt of [null, validJwt()]) {
-      expect((await login(ctx, tunnel(jwt))).status).toBe(403);
+      const denied = await login(ctx, tunnel(jwt));
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({ error: ACCESS_DENIED_TEXT, reason: "nicht-eingerichtet" });
       expect((await fetch(`${ctx.url}/login`, { headers: tunnel(jwt) })).status).toBe(403);
     }
     expect(ctx.logs).toContain(`Access abgelehnt für ${VISITOR} (Tunnel): Access nicht eingerichtet (WEB_ACCESS_TEAM, WEB_ACCESS_AUD)`);

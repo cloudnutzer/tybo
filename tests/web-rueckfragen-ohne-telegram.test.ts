@@ -23,6 +23,7 @@ import { sendAndRecord, type OutboxDeps } from "../src/lib/outbox";
 import { processTurnIntents, decideReview } from "../src/lib/intent-gate";
 import { createReviewNotifier, createReviewResults, reviewConversation } from "../src/lib/review-choices";
 import { setPendingReviewsFileForTests, setReviewNotifier, takePendingReview } from "../src/lib/session-distill";
+import { offerIndividualMemoryReviews } from "./review-fixture";
 import type { HistoryRow, Message } from "../src/lib/store/types";
 import { createTelegramChoices, sendChoice } from "../src/lib/telegram-choices";
 import { conversationForExecution } from "../src/lib/tool-approval";
@@ -328,6 +329,8 @@ describe("Merk-Vorschlag im Web-Direktchat ohne Telegram (Prüfer-Runde 2)", () 
       );
       expect(outcome).toBe("staged");
       expect(applied).toEqual([]);
+      expect(records).toEqual([]);
+      await offerIndividualMemoryReviews();
 
       // Rückfrage unter web, festgehalten für den Direktchat, kein Ziel 4242
       expect(records).toHaveLength(1);

@@ -18,6 +18,9 @@ import { FULL_SCHEMA_SQL_HINT, messageWriteProbe } from "./supabase-manual";
 import { isSupabaseCloudUrl } from "./supabase-management";
 import type { CommandRunner, HttpFetch } from "./context";
 import { redact } from "./model";
+import type { AgyAccessStatus } from "../lib/engines/agy-access";
+import { probeSetupAgy, type AgyInstallation } from "./agy-probe";
+import type { AgyLogin } from "../lib/engines/agy-login";
 
 export interface ProbeResult {
   ok: boolean;
@@ -49,14 +52,23 @@ export interface ClaudeRunContext {
  * der Shell der Einrichtung
  */
 export interface EngineRunContext {
+  uid?: number;
+  platform?: NodeJS.Platform;
   signal?: AbortSignal;
   path?: string;
   cwd?: string;
   env?: Record<string, string>;
 }
 
+export interface EngineProbeResult extends ProbeResult {
+  agy?: AgyAccessStatus;
+  installation?: AgyInstallation;
+  /** Nur im Kontomodus: Ergebnis von `agy models`, Adresse maskiert. */
+  login?: AgyLogin;
+}
+
 /** Motoren, die die Einrichtung selbst prüft; Claude Code prüft der Schritt „voraussetzungen“ */
-export type CheckedEngine = "codex" | "opencode" | "api";
+export type CheckedEngine = "codex" | "opencode" | "api" | "agy";
 
 export interface OllamaResult extends ProbeResult {
   models?: string[];
@@ -91,7 +103,7 @@ export interface Providers {
    * Umgebung. Kein Modellaufruf; von den Ausgaben gehen nur
    * Versionsnummer und Anbieternamen weiter.
    */
-  engineCheck(engine: CheckedEngine, context?: EngineRunContext): Promise<ProbeResult>;
+  engineCheck(engine: CheckedEngine, context?: EngineRunContext): Promise<EngineProbeResult>;
   openrouterKey(key: string): Promise<ProbeResult>;
   ollamaTags(): Promise<OllamaResult>;
 }
@@ -374,6 +386,7 @@ export function createProviders(deps: ProviderDeps): Providers {
 
     async engineCheck(engine, context = {}) {
       const env = context.env ?? probeEnv();
+      if (engine === "agy") return probeSetupAgy(run, { ...context, env });
       if (engine === "api") {
         return env.ANTHROPIC_API_KEY?.trim() ? { ok: true, message: "Anthropic API: Schlüssel ist gesetzt." } : { ok: false, message: API_KEY_ABSENT };
       }

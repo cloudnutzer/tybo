@@ -100,6 +100,26 @@ describe("Zustandsautomat allein", () => {
     return { clock, out, err, exit, proc, log };
   }
 
+  test("optionale stderr-Grenze sammelt nur den Anfang und liest trotzdem bis zum Ende", async () => {
+    const s = scene();
+    const run = superviseRun(s.proc, { clock: s.clock, graceMs: 100, terminate: () => {}, maxStderrBytes: 4 });
+    s.err.c.enqueue(enc.encode("abcd"));
+    s.err.c.enqueue(enc.encode("x".repeat(100_000)));
+    s.err.c.close(); s.out.c.close(); s.exit(0);
+    expect(await run.done).toMatchObject({ stderr: "abcd", exitCode: 0, cutOff: false });
+    expect(s.clock.pending()).toBe(0);
+  });
+
+  test("stderr-Endpuffer bleibt bei abgebrochener offener Pipe erhalten", async () => {
+    const s = scene();
+    const run = superviseRun(s.proc, { clock: s.clock, graceMs: 100, terminate() {}, stderrTailBytes: 4 });
+    s.err.c.enqueue(enc.encode("lange Diagnose ENDE"));
+    await flush();
+    run.stop("read"); s.clock.advance(100);
+    expect(await run.done).toMatchObject({ stderr: "ENDE", cutOff: true });
+    expect(s.clock.pending()).toBe(0);
+  });
+
   test("schließt erst ab, wenn stdout, stderr und Prozessende da sind, in beliebiger Reihenfolge", async () => {
     const s = scene();
     const run = superviseRun(s.proc, { clock: s.clock, graceMs: 100, terminate: () => s.log.push("terminate") });

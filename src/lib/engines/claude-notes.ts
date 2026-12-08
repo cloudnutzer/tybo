@@ -17,11 +17,20 @@ export function claudeNotesDir(projectRoot: string, home: string): string {
   return join(claudeProjectDir(projectRoot, home), "memory");
 }
 
+export interface ContextFileLimits { maxLines?: number; maxChars?: number; maxBytes?: number }
+export interface ContextFile {
+  text: string;
+  status: "passed" | "missing" | "empty" | "unreadable";
+  truncated: boolean;
+  errorCode?: string;
+}
+
 /** Erst maskieren, dann kürzen; der Stream-Maskierer hält angeschnittene Geheimnisse zurück. */
-export function readClaudeNotesIndex(dir: string, secrets: readonly SecretValue[]): string {
+export function readClaudeContextFile(path: string, secrets: readonly SecretValue[], limits: ContextFileLimits): ContextFile {
+  const { maxLines = Infinity, maxChars = Infinity, maxBytes = Infinity } = limits;
   let fd: number | undefined;
   try {
-    fd = openSync(join(dir, "MEMORY.md"), constants.O_RDONLY | constants.O_NONBLOCK);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw Object.assign(new Error(), { code: "EISDIR" });
     const masker = createStreamMasker(secrets.filter(value => value.length >= 8));
@@ -30,7 +39,8 @@ export function readClaudeNotesIndex(dir: string, secrets: readonly SecretValue[
     let text = "";
     let bytes = 0;
     let ended = false;
-    while (bytes < MAX_READ_BYTES && text.length <= MAX_CHARS && text.split("\n").length <= MAX_LINES) {
+    while (bytes < MAX_READ_BYTES && text.length <= maxChars && text.split("\n").length <= maxLines
+      && Buffer.byteLength(text) <= maxBytes) {
       const count = readSync(fd, buffer, 0, Math.min(buffer.length, MAX_READ_BYTES - bytes), null);
       if (count === 0) {
         text += masker.push(maskSecrets(decoder.end(), [])) + masker.end();
@@ -48,25 +58,40 @@ export function readClaudeNotesIndex(dir: string, secrets: readonly SecretValue[
     }
     text = text.replace(/\r\n/g, "\n").replace(/\n$/, "");
     const lines = text.split("\n");
-    let index = lines.slice(0, MAX_LINES).join("\n");
-    const truncated = !ended || lines.length > MAX_LINES || index.length > MAX_CHARS;
-    if (index.length > MAX_CHARS) {
-      const boundary = index.lastIndexOf("\n", MAX_CHARS);
-      // Eine einzelne überlange Zeile liefert wenigstens ihren Anfang.
-      index = index.slice(0, boundary > 0 ? boundary : MAX_CHARS);
+    let index = lines.slice(0, maxLines).join("\n");
+    const truncated = !ended || lines.length > maxLines || index.length > maxChars || Buffer.byteLength(index) > maxBytes;
+    let end = Math.min(index.length, maxChars);
+    if (Buffer.byteLength(index.slice(0, end)) > maxBytes) {
+      // Kein halbes UTF-8-Zeichen am Byte-Limit ausgeben.
+      end = new StringDecoder("utf8").write(Buffer.from(index.slice(0, end)).subarray(0, maxBytes)).length;
     }
-    if (!index.trim() && !truncated) return "";
-    return truncated ? `${index}\n(truncated)` : index;
+    if (index.length > end) {
+      const boundary = index.lastIndexOf("\n", end);
+      // Eine einzelne überlange Zeile liefert wenigstens ihren Anfang.
+      index = index.slice(0, boundary > 0 ? boundary : end);
+    }
+    if (!index.trim() && !truncated) return { text: "", status: "empty", truncated: false };
+    return { text: truncated ? `${index}\n(truncated)` : index, status: "passed", truncated };
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT") {
-      // Keine Pfade, Inhalte oder Fehlermeldungen aus der Notiz ins Log übernehmen.
-      console.error(`[Claude-Notizen] Übersicht nicht lesbar (${code && /^[A-Z0-9_]+$/.test(code) ? code : "UNKNOWN"}).`);
-    }
-    return "";
+    return { text: "", status: code === "ENOENT" ? "missing" : "unreadable", truncated: false,
+      errorCode: code && /^[A-Z0-9_]+$/.test(code) ? code : "UNKNOWN" };
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+export function readClaudeNotesFile(dir: string, secrets: readonly SecretValue[]): ContextFile {
+  return readClaudeContextFile(join(dir, "MEMORY.md"), secrets, { maxLines: MAX_LINES, maxChars: MAX_CHARS });
+}
+
+export function readClaudeNotesIndex(dir: string, secrets: readonly SecretValue[]): string {
+  const result = readClaudeNotesFile(dir, secrets);
+  if (result.status === "unreadable") {
+    // Keine Pfade, Inhalte oder Fehlermeldungen aus der Notiz ins Log übernehmen.
+    console.error(`[Claude-Notizen] Übersicht nicht lesbar (${result.errorCode}).`);
+  }
+  return result.text;
 }
 
 export interface ClaudeNotesOptions {

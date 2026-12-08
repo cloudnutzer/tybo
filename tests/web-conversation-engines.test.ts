@@ -23,7 +23,7 @@ let settings: Settings;
 let statuses: Partial<Record<EngineId, Partial<EngineStatus>>>;
 let counts: { settings: number; usage: number; state: number; checks: string[]; writes: number };
 const servers: WebServer[] = [];
-const usage: SwitchUsage = { claude: [], codex: [], opencode: [], api: [] };
+const usage: SwitchUsage = { claude: [], codex: [], opencode: [], api: [], agy: [] };
 const telegram = {
   listConversations: async () => ({ dm: { id: "dm", title: "Direktchat", agent: "research", lastActivity: null },
     topics: [{ id: "topic-1", title: "General", agent: "research", lastActivity: null },
@@ -78,7 +78,8 @@ for (const scenario of ["first", "threshold-reset", "threshold-pause", "limit-re
     const { body } = await list();
     const stage = body.telegram.dm.engineStage;
     const choices = body.telegram.dm.engineChoices;
-    expect(choices.map((c: any) => c.engine)).toEqual(["claude", "codex", "opencode", "api"]);
+    expect(choices.map((c: any) => c.engine)).toEqual(["claude", "codex", "opencode", "api", "agy"]);
+    expect(choices.find((c: any) => c.engine === "agy")).toMatchObject({ state: "not_ready", installationUnknown: true });
     const claude = choices[0];
     if (scenario.startsWith("not_ready")) {
       expect(claude).toMatchObject({ state: "not_ready", installed: true });
@@ -121,7 +122,7 @@ test("50 Gespräche: einmal Einstellungen, Dateien und je Motor prüfen; richtig
   const body = await (await ctx.api("/api/conversations")).json();
   expect(body.conversations).toHaveLength(47);
   for (const c of [body.telegram.dm, ...body.telegram.topics, ...body.conversations]) {
-    expect(c.engineChoices.map((e: any) => e.engine)).toEqual(["claude", "codex", "opencode", "api"]);
+    expect(c.engineChoices.map((e: any) => e.engine)).toEqual(["claude", "codex", "opencode", "api", "agy"]);
   }
   expect(body.telegram.dm.engineStage.model).toBe("claude-fable-5-2");
   expect(body.telegram.topics[0].engineStage.model).toBe("claude-fable-5-2");
@@ -235,7 +236,7 @@ test("Demo-Auswahl: gesperrt, pausiert, nicht bereit und verschiedener Stand je 
   expect(choices["topic-443"][0].state).toBe("free");
   expect(choices.opus[0]).toMatchObject({ state: "blocked", resetKnown: false });
   expect(choices.dm[2]).toMatchObject({ state: "not_ready", installed: false });
-  expect(choices.dm.map(c => c.engine)).toEqual(["claude", "codex", "opencode", "api"]);
+  expect(choices.dm.map(c => c.engine)).toEqual(["claude", "codex", "opencode", "api", "agy"]);
 });
 
 // Die Telegram-Zuordnung ist maßgeblich, auch wenn die gespeicherte Liste einen alten Agenten nennt.

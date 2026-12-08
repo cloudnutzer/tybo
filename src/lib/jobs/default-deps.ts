@@ -6,7 +6,7 @@
  * Arbeitsverzeichnis: `tybo job` läuft auch aus fremden Ordnern.
  */
 
-import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, openSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { dmChatId, telegramConfigured, webConversationOf } from "../channels";
@@ -19,15 +19,18 @@ import { currentCodexMcpPlan } from "../engines/codex-mcp";
 import { claudeNotesSection } from "../engines/claude-notes";
 import { getSettings } from "../settings";
 import { subprocessEnv } from "../subprocess-env";
-import { resolveGroupId } from "../../web/bot-telegram";
+import { resolveGroupId, topicChatIds } from "../telegram-group";
 import type { ControlDeps } from "./control";
 import { readCodexMcpServers } from "./codex-tools";
 import { createStreamMasker, maskSecrets, mergeSecretValues, projectSecrets, type SecretValue } from "./mask";
 export { readDotenv } from "./mask";
+import { heavySlotFile, realSlotProcesses } from "../heavy-slot";
+import { resolveJobsMax } from "./queue-settings";
 import { realProcessOps } from "./process";
 import { expireJobChoices, offerJobResume } from "./choices";
 import { recoverWaitingQuestion } from "./question-choices";
-import type { JobDeps } from "./runner";
+import type { ClaudeSpawnSpec, JobDeps } from "./runner";
+import { createJobOutput } from "./output";
 import { newJobId, jobFile, type JobEngine, type JobStatus } from "./store";
 
 /** scripts/job.ts dieses Checkouts (der Projektordner kann in Tests ein anderer sein, TYBO_ROOT) */
@@ -44,39 +47,45 @@ type Env = Record<string, string | undefined>;
 export const START_GATE = 'IFS= read -r go || exit 0; [ "$go" = start ] || exit 0; exec "$@"';
 
 /**
- * Schreibt stdout und stderr maskiert ins selbe Log. Beide Ströme teilen
+ * Schreibt lesbaren stdout-Text und stderr maskiert ins selbe Log. Ereignisse
+ * gehen vor der Textauswahl unverändert an die Herkunftsprüfung. Beide Ströme teilen
  * einen Maskierer, der die Stücke in genau der Reihenfolge sieht, in der sie
  * in der Datei landen: ein Geheimnis, dessen Teile abwechselnd aus beiden
  * Strömen kommen, setzt sich so in der Datei nicht wieder zusammen. Die
  * Dekodierung bleibt pro Strom (UTF-8-Zeichen können über Stücke verteilt sein).
  */
-export async function pumpMasked(streams: readonly ReadableStream<Uint8Array>[], fd: number, secrets: readonly SecretValue[]): Promise<void> {
+export async function pumpMasked(streams: readonly ReadableStream<Uint8Array>[], fd: number, secrets: readonly SecretValue[],
+  observer?: Pick<ClaudeSpawnSpec, "onStdout" | "onStdoutEnd" | "outputFormat">): Promise<void> {
   const masker = createStreamMasker(secrets);
   const write = (text: string) => {
     if (text) writeSync(fd, text);
   };
-  const pump = async (stream: ReadableStream<Uint8Array>) => {
+  const stdout = observer?.outputFormat ? createJobOutput(observer.outputFormat, text => write(masker.push(text))) : undefined;
+  const pump = async (stream: ReadableStream<Uint8Array>, index: number) => {
     const decoder = new TextDecoder();
+    let ok = false;
+    const consume = (text: string) => {
+      if (index === 0) observer?.onStdout?.(text);
+      if (index !== 0 || !stdout) write(masker.push(text));
+    };
     try {
-      for await (const bytes of stream) write(masker.push(decoder.decode(bytes, { stream: true })));
+      for await (const bytes of stream) {
+        consume(decoder.decode(bytes, { stream: true }));
+        if (index === 0) stdout?.push(bytes);
+      }
+      ok = true;
     } finally {
-      write(masker.push(decoder.decode()));
+      consume(decoder.decode());
+      if (index === 0) {
+        stdout?.end();
+        observer?.onStdoutEnd?.(ok);
+      }
     }
   };
   // allSettled: auch wenn ein Strom scheitert, erst auf den anderen warten
   await Promise.allSettled(streams.map(pump));
   // Erst wenn beide Ströme zu sind, ist der zurückgehaltene Rest vollständig
   write(masker.end());
-}
-
-/** Chat-IDs aus <root>/config/topics.json (ohne "*"), wie getTopicConfigChatIds, aber mit festem Ordner */
-function topicChatIds(root: string): string[] {
-  try {
-    const config = JSON.parse(readFileSync(join(root, "config", "topics.json"), "utf8"));
-    return config && typeof config === "object" ? Object.keys(config).filter(id => id !== "*") : [];
-  } catch {
-    return [];
-  }
 }
 
 /** Outbox mit Pfaden aus root; env muss die .env enthalten */
@@ -143,6 +152,9 @@ export function createJobDeps(o: DefaultDepsOptions): JobDeps & ControlDeps {
   const sink = o.log ?? (line => console.error(line));
   const deps: JobDeps & ControlDeps = {
     root,
+    jobsMax: resolveJobsMax(env, sink),
+    simulatorLockFile: heavySlotFile(env, env.HOME ?? homedir()),
+    simulatorProcesses: realSlotProcesses,
     proc: realProcessOps,
     notify: input => sendAndRecord(input, outbox),
     offerResume: async status => {
@@ -207,7 +219,7 @@ export function createJobDeps(o: DefaultDepsOptions): JobDeps & ControlDeps {
       }
       // Ausgabe nie ungefiltert ins Log: stdout und stderr laufen durch die Maskierung
       const values = mergeSecretValues(secrets(), spec.secrets ?? []);
-      const drained = pumpMasked([proc.stdout, proc.stderr], fd, values)
+      const drained = pumpMasked([proc.stdout, proc.stderr], fd, values, spec)
         .catch(() => {})
         .finally(() => closeSync(fd));
       let gate = false;

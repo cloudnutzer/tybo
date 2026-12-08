@@ -26,19 +26,24 @@ import { classifyTurnTools } from "./turn-tools";
 import { checkEngine, ENGINE_IDS, EngineNotAvailableError, getEngine, type EngineId, type EngineResult } from "./engines";
 import { runExecution, isAbortError, checkAborted, currentExecution } from "./execution-context";
 import { isSessionModeEnabled, getResumableSession, sessionEpoch } from "./session-manager";
-import { ABORT_REPLY, canRetryResume, finalizeClaudeSession, runJsonTurn, type PriorAttempt, type TurnInfo } from "./chat-turn";
+import { ABORT_REPLY, canRetryResume, finalizeClaudeSession, formatBudgetStopReport, runJsonTurn, type PriorAttempt, type TurnInfo, type TurnSessionMeta } from "./chat-turn";
+import type { SecretValue } from "./jobs/mask";
 import { sessionKeyFor } from "./store/message-rules";
 import { bookRunOutcome } from "./spend/credit";
 import { getAgentConfigOrGeneral } from "../agents";
 import { DEFAULT_PROMPT_CHANNEL, formatChannelRules, type PromptChannel } from "../agents/prompt-parts";
 import { engineIsReady, engineModelAndEffort, sessionModel } from "./engine-choice";
-import { stageBlock } from "./engine-switch";
+import { sessionRunBlock } from "./session-run-block";
+import { claimAgyRunBlockNotice, claimCurrentAgyBlockNotice } from "./engines/agy";
+import { agyBlockedNotice } from "./engine-switch-notify";
 import { readSwitchState } from "./engine-switch-state";
 import { noteStageRun, stageFailureOf } from "./engine-switch-run";
 import { scheduleClaudeUsageAfterChat } from "./engines/claude-usage";
+import type { UsageWindow } from "./engines/usage";
 import { engineAuto, engineBackups, getSettings } from "./settings";
 import type { IntentTarget } from "./intent-gate";
 import type { FoundQuestion } from "./turn-questions";
+import { currentAgySessionBinding, validAgyBinding, validAgySessionId } from "./engines/agy-auth";
 
 /** Was von einem gespeicherten Task gebraucht wird (Supabase oder Datei) */
 export interface ResumableTask {
@@ -70,6 +75,7 @@ export interface TaskResumeDeps {
   resolveEffort: (agent: string, engine: EngineId) => string | undefined;
   allowedTools: (agent: string) => string[] | undefined;
   cwd: string;
+  reportSecrets?: () => readonly SecretValue[];
 }
 
 const defaultDeps: TaskResumeDeps = {
@@ -100,13 +106,25 @@ const defaultDeps: TaskResumeDeps = {
  * Issue #125) und bleibt erhalten; nur eine fehlende Angabe (alte Tasks)
  * ist undefined.
  */
-export function taskEngine(task: ResumableTask): { engine: EngineId; model?: string } {
+export function taskEngine(task: ResumableTask): { engine: EngineId; model?: string; effort?: string; sessionBinding?: string } {
   const engine = task.metadata?.engine;
   const model = task.metadata?.model;
   return {
     engine: typeof engine === "string" && engine ? (engine as EngineId) : "claude",
     ...(typeof model === "string" ? { model } : {}),
+    ...(engine === "agy" && typeof task.metadata?.effort === "string" ? { effort: task.metadata.effort } : {}),
+    ...(engine === "agy" && validAgyBinding(task.metadata?.sessionBinding) ? { sessionBinding: task.metadata.sessionBinding } : {}),
   };
+}
+
+/** Neue Rückfragen erben ausschließlich die Bindung ihres Laufs, nie die eines früheren Motors. */
+export function taskSessionMetadata(meta: TurnSessionMeta, previous: Record<string, unknown> = {}): Record<string, unknown> {
+  const rest = { ...previous };
+  delete rest.sessionBinding;
+  delete rest.effort;
+  return { ...rest, engine: meta.engine, model: meta.model,
+    ...(meta.engine === "agy" && meta.effort ? { effort: meta.effort } : {}),
+    ...(meta.engine === "agy" && validAgyBinding(meta.sessionBinding) ? { sessionBinding: meta.sessionBinding } : {}) };
 }
 
 /** Chat, Topic, Session-Schlüssel und Agent einer Rückfrage */
@@ -148,11 +166,11 @@ export type MacResumeOutcome =
   /** Weder Task noch Topic haben eine Session: nur bestätigen */
   | { status: "no-session" }
   /** /stop oder Neustart, auch schon in der Warteschlange: nichts speichern */
-  | { status: "aborted" }
+  | { status: "aborted"; budgetReport?: string }
   /** Alte Übersetzer und Attrappen ohne via gelten weiterhin als Resume. */
-  | { status: "done"; via?: "resume"; result: EngineResult; resumeId: string; agent: string; engine: EngineId; model: string }
+  | { status: "done"; via?: "resume"; result: EngineResult; resumeId: string; agent: string; engine: EngineId; model: string; effort?: string }
   | { status: "done"; via: "handover"; result: EngineResult; resumeId: string; agent: string;
-      engine?: EngineId; model?: string; followUp?: Pick<FoundQuestion, "question" | "options">; notices?: string[] };
+      engine?: EngineId; model?: string; effort?: string; followUp?: Pick<FoundQuestion, "question" | "options">; notices?: string[] };
 
 /**
  * Setzt die Session der Rückfrage mit der Knopf-Antwort über ihren Motor fort.
@@ -177,6 +195,7 @@ export async function resumeMacTask(
   const { sessionKey, agent, chatId, topicId } = taskTarget(task, fallbackChatId);
   const allowedTools = d.allowedTools(agent);
   let claudeRan = false;
+  let claudeWindows: readonly UsageWindow[] = [];
   try {
     return await d.runExecution(
       sessionKey,
@@ -185,25 +204,37 @@ export async function resumeMacTask(
         // Erst in der Sperre: ein Turn davor kann die Session gerade weitergeschrieben haben
         const stored = taskEngine(task);
         const engineId = stored.engine;
+        // Alte agy-Fragen ohne aufgelöste Auswahl lassen sich nicht sicher rekonstruieren.
+        if (engineId === "agy" && (!stored.model?.trim() || !stored.effort?.trim())) return { status: "no-session" };
         // Modell und Effort des Motors der Rückfrage; nie ein Claude-Modell für Codex (Issue #125).
         // Ein gespeichertes "" bleibt Standard des Motors, auch wenn engine.codex.model inzwischen gesetzt ist
         const model = stored.model !== undefined ? stored.model : d.resolveModel(agent, engineId);
-        const effort = d.resolveEffort(agent, engineId);
+        const effort = engineId === "agy" ? stored.effort : d.resolveEffort(agent, engineId);
         const epoch = d.sessionEpoch(sessionKey);
         const topicSession = d.isSessionModeEnabled()
-          ? await d.getResumableSession(sessionKey, agent, sessionModel(model), engineId)
+          ? await d.getResumableSession(sessionKey, agent, sessionModel(model), engineId,
+            engineId === "agy" ? currentAgySessionBinding(d.cwd) : undefined)
           : undefined;
         const resumeId = task.session_id || topicSession?.engineSessionId;
         if (!resumeId) return { status: "no-session" };
+        // Die eigene Kennung der Frage geht vor. Eine fremde Bindung darf auch
+        // nicht ersatzweise die inzwischen aktuelle Topic-Session übernehmen.
+        const resumeBinding = stored.sessionBinding;
+        if (engineId === "agy" && (!validAgySessionId(resumeId) || !validAgyBinding(resumeBinding)
+          || resumeBinding !== currentAgySessionBinding(d.cwd)
+          || (!task.session_id && resumeBinding !== topicSession?.sessionBinding))) return { status: "no-session" };
 
         // Unbekannte Motoren bleiben Fehler; bekannte, nicht verfügbare dürfen übergeben.
         if (!ENGINE_IDS.includes(engineId)) throw new EngineNotAvailableError(engineId);
-        const settings = handover ? d.getSettings() : {};
+        const settings = d.getSettings();
         const useHandover = !!handover && engineBackups(settings).length > 0;
+        let blockNotice = false;
         const transfer = async (priorAttempts?: PriorAttempt[]): Promise<MacResumeOutcome> => {
           checkAborted();
           let info: TurnInfo | undefined;
           let sessionId: string | undefined;
+          let sessionBinding: string | undefined;
+          let sessionEffort: string | undefined;
           let tools: EngineResult["tools"];
           let followUp: Pick<FoundQuestion, "question" | "options"> | undefined;
           const notices: string[] = [];
@@ -214,26 +245,44 @@ export async function resumeMacTask(
             sink: { progress() {}, notice: text => { notices.push(text); } },
             onInfo: value => { info = value; },
             onTools: value => { tools = value; },
-            onSessionId: id => { sessionId = id; },
+            onSessionId: (id, meta) => { sessionId = id; sessionBinding = meta.sessionBinding; sessionEffort = meta.effort; },
             onQuestion: question => { followUp = { question: question.question, options: question.options }; },
           });
+          if (info?.budgetStopped) return { status: "aborted", budgetReport: text };
           checkAborted();
           if (text === ABORT_REPLY) return { status: "aborted" };
+          if (blockNotice) notices.unshift(agyBlockedNotice(info?.engine ? { engine: info.engine, model: info.model } : null));
           // Eine Session des gescheiterten Motors gehört nie zu einem Ersatzmodell.
           const answeredSession = info?.engine ? sessionId : undefined;
           return { status: "done", via: "handover", agent, engine: info?.engine, model: info?.engine ? sessionModel(info.model) : info?.model,
+            ...(info?.engine === "agy" && sessionEffort ? { effort: sessionEffort } : {}),
             notices, ...(info?.engine && followUp ? { followUp } : {}),
             resumeId: answeredSession ?? "", result: { engine: info?.engine ?? engineId, text, tools,
+              ...(info?.accounting ? { accounting: info.accounting } : {}),
+              ...(info?.usage ? { usage: info.usage } : {}),
+              ...(info?.costUsd !== undefined ? { costUsd: info.costUsd } : {}),
               isError: !info?.engine && !info?.model, ...(info?.timedOut ? { timedOut: true } : {}),
-              ...(answeredSession ? { sessionId: answeredSession } : {}) } };
+              ...(answeredSession ? { sessionId: answeredSession, ...(sessionBinding ? { sessionBinding } : {}) } : {}) } };
         };
-        if (useHandover) {
-          let ready = false;
-          if (!stageBlock({ engine: engineId }, model || undefined, d.readSwitchState(), d.now())) {
-            try { ready = engineIsReady(engineId, await d.checkEngine(engineId)); } catch { /* Nicht bereit. */ }
+        const blocked = sessionRunBlock(engineId, model, { ...d, getSettings: () => settings });
+        if (blocked) {
+          if (useHandover) {
+            if (blocked.errorDetail === "account_blocked") blockNotice = await claimCurrentAgyBlockNotice();
+            return transfer();
           }
+          return { status: "done", via: "resume", resumeId, agent, engine: engineId, model: sessionModel(model),
+            result: { engine: engineId, text: blocked.text, isError: true, modelStarted: false,
+              ...(blocked.errorDetail ? { errorDetail: blocked.errorDetail } : {}) } };
+        }
+        if (engineBackups(settings).length) {
+          let ready = false;
+          try { ready = engineIsReady(engineId, await d.checkEngine(engineId)); } catch { /* Nicht bereit. */ }
           checkAborted();
-          if (!ready) return transfer();
+          if (!ready) {
+            if (useHandover) return transfer();
+            return { status: "done", via: "resume", resumeId, agent, engine: engineId, model: sessionModel(model),
+              result: { engine: engineId, text: "Der Motor der Rückfrage ist nicht bereit. Bitte den Zugang prüfen.", isError: true, modelStarted: false } };
+          }
         }
         let engine;
         try { engine = d.getEngine(engineId); } catch (error) {
@@ -241,10 +290,12 @@ export async function resumeMacTask(
           throw error;
         }
         await observeConversation(sessionKey, false, epoch, true);
+        if (engineId === "agy" && resumeBinding !== currentAgySessionBinding(d.cwd)) return { status: "no-session" };
         const result = await engine.run({
           prompt: taskResumePrompt(choice, channel),
           streaming: false,
           resumeSessionId: resumeId,
+          ...(engineId === "agy" ? { resumeSessionBinding: resumeBinding } : {}),
           // Antwort auf genau diese Rückfrage: ist sie schon beantwortet, setzt der Motor nichts fort (Motor api)
           answersQuestion: true,
           timeoutMs: TASK_RESUME_TIMEOUT_MS,
@@ -259,6 +310,7 @@ export async function resumeMacTask(
         void bookRunOutcome("task-resume", result.engine, model || undefined, result);
         const aborted = result.aborted || currentExecution()?.controller.signal.aborted;
         claudeRan = result.engine === "claude" && !aborted;
+        if (claudeRan) claudeWindows = result.rateLimit?.windows ?? [];
         if (useHandover) {
           // Eine verlorene Session sperrt nicht den ganzen Motor. Messwerte gelten trotzdem.
           const noted = d.noteStageRun({ engine: engineId }, model || undefined, aborted ? { ...result, aborted: true } : result,
@@ -267,16 +319,19 @@ export async function resumeMacTask(
           if (!aborted && stageFailureOf(result)) {
             await noted;
             checkAborted();
+            if (result.errorDetail === "account_blocked") blockNotice = await claimAgyRunBlockNotice(result);
             return transfer([{ stage: { engine: engineId, ...(model ? { model } : {}) }, result }]);
           }
         }
+        if (result.budgetStopped) return { status: "aborted", budgetReport: formatBudgetStopReport(result, d.reportSecrets) };
         if (aborted) return { status: "aborted" };
 
         if (topicSession && topicSession.engine === result.engine && topicSession.engineSessionId === resumeId) {
           await d.finalizeClaudeSession(sessionKey, agent, result, undefined, sessionModel(model), undefined, epoch);
         }
         // Immer mit Modell ("" = Standard des Motors): eine Folgefrage am Task erbt es so, statt als alt zu gelten
-        return { status: "done", via: "resume", result, resumeId, agent, engine: engineId, model: sessionModel(model) };
+        return { status: "done", via: "resume", result, resumeId, agent, engine: engineId, model: sessionModel(model),
+          ...(engineId === "agy" ? { effort } : {}) };
       },
       allowedTools
     );
@@ -284,7 +339,7 @@ export async function resumeMacTask(
     if (isAbortError(error)) return { status: "aborted" };
     throw error;
   } finally {
-    if (claudeRan) d.scheduleClaudeUsageAfterChat();
+    if (claudeRan) d.scheduleClaudeUsageAfterChat(claudeWindows);
   }
 }
 

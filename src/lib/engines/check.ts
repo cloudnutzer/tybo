@@ -42,6 +42,8 @@
  * Aufruf unter dem älteren Namen.
  */
 
+import { agyReadiness, agyAccessForStatus, checkAgyVersion, forgetAgyVersion } from "./agy";
+import type { AgyAccessStatus } from "./agy-access";
 import { CLAUDE_NOT_INSTALLED } from "../claude-availability";
 import { OPENCODE_PROVIDER_KEYS, subprocessEnv } from "../subprocess-env";
 import { API_KEY_MISSING, apiKey } from "./api";
@@ -79,8 +81,12 @@ export interface EngineStatus {
   version?: string;
   /** Verständliche Meldung, wenn der Motor nicht bereit ist */
   message?: string;
-  /** Installiert, aber ob angemeldet, ließ sich nicht feststellen (loggedIn ist dann false) */
+  /** Anbieterbestätigung unbekannt. Bei apiKey kann loggedIn dennoch lokale Startbereitschaft bedeuten. */
   loginUnknown?: true;
+  /** agy-Kontopfad: keine automatische CLI-Probe, deshalb auch die Installation ungeprüft. */
+  installationUnknown?: true;
+  /** agy: lokale Anmeldeart, Quelle, Identitätsgrenze und Zahlweg; keine Geheimnisse. */
+  agy?: AgyAccessStatus;
   /** Nur OpenCode: Anbieter mit gespeicherter Anmeldung laut `opencode auth list` (etwa „OpenRouter") */
   providers?: string[];
 }
@@ -309,6 +315,7 @@ export function resetEngineCheckCacheForTests(): void {
   cache = undefined;
   claudeCache = undefined;
   opencodeCache = undefined;
+  forgetAgyVersion();
 }
 
 /**
@@ -322,10 +329,12 @@ export function forgetEngineCheck(): void {
   cache = undefined;
   opencodeCache = undefined;
   forgetOpenCodeVersion();
+  forgetAgyVersion();
 }
 
 /** Gezielte frische Prüfung von Hand, einschließlich Claude Code (M14-05). */
 export function forgetEngineCheckFor(id: EngineId): void {
+  if (id === "agy") forgetAgyVersion();
   if (id === "claude") claudeCache = undefined;
   if (id === "codex") cache = undefined;
   if (id === "opencode") {
@@ -341,12 +350,31 @@ function checkApi(): EngineStatus {
 }
 
 /**
- * Ist der Motor installiert und angemeldet? Alle vier Motoren werden geprüft
+ * Ist der Motor installiert und angemeldet? Alle Motoren werden geprüft
  * (siehe oben), Claude Code seit Issue #567 ebenfalls.
  */
 export async function checkEngine(id: EngineId): Promise<EngineStatus> {
   if (id === "claude") return checkClaudeCached();
   if (id === "api") return checkApi();
+  if (id === "agy") {
+    const agy = agyAccessForStatus();
+    // Ungültige Anmeldeart: kein CLI-Aufruf. Im Kontomodus zeigt erst der Lauf,
+    // ob agy angemeldet ist (loginUnknown); ohne Anmeldung springt die nächste Stufe ein.
+    if (agy.auth.mode === null) return {
+      engine: "agy", checked: true, installed: false, installationUnknown: true,
+      loggedIn: false, loginUnknown: true, agy, message: agy.message,
+    };
+    const version = await checkAgyVersion();
+    const current = agyAccessForStatus();
+    const readiness = current.cacheKey !== agy.cacheKey
+      ? { ready: false, message: "agy: Anmeldung während der Prüfung geändert. Bitte erneut prüfen." }
+      : agyReadiness(version.ok, current);
+    const message = version.ok ? readiness.message : version.message;
+    const effective = Object.freeze({ ...current, ready: readiness.ready, ...(message ? { message } : {}) });
+    return { engine: "agy", checked: true, installed: version.ok, loggedIn: readiness.ready, agy: effective,
+      ...(current.keyState === "set" || current.auth.mode === "account" ? { loginUnknown: true as const } : {}),
+      ...(version.version ? { version: version.version } : {}), ...(message ? { message } : {}) };
+  }
   if (id === "opencode") {
     const now = opencodeRuntime().now();
     const key = `${opencodePath()}\0${process.env.XDG_DATA_HOME ?? ""}\0${process.env.TYBO_SUBPROCESS_ENV_ALLOW ?? ""}`;

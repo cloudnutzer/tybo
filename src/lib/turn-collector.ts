@@ -40,7 +40,7 @@ export function turnInfoCollector() {
     // Ohne Meldung (Abbruch) bleiben die Metadaten wie bisher
     metadata: (): Record<string, unknown> =>
       info
-        ? { ...(info.model ? { model: info.model } : {}), ...(info.engine ? { engine: info.engine } : {}), durationMs: info.durationMs }
+        ? { ...(info.model ? { model: info.model } : {}), ...(info.engine ? { engine: info.engine } : {}), durationMs: info.durationMs, ...(info.accounting ? { accounting: info.accounting.billing } : {}) }
         : {},
   };
 }

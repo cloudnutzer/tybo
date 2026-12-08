@@ -112,7 +112,7 @@ test("Attrappen einzeln: Einstellungen prüfen grob wie das Schema, geerbte Wert
 test("Demo-Motoren, Codex-Stufen und Rechte stimmen mit src/lib/settings.ts überein", async () => {
   const { DEMO_ENGINE_OPTIONS } = await import("../src/web/demo");
   const { botSettings } = await import("../src/web/bot-settings");
-  expect(JSON.parse(JSON.stringify(DEMO_ENGINE_OPTIONS))).toEqual(JSON.parse(JSON.stringify(botSettings.engineOptions)));
+  expect(JSON.parse(JSON.stringify(DEMO_ENGINE_OPTIONS))).toEqual(JSON.parse(JSON.stringify({ ...botSettings.engineOptions, agy: { auth: "apiKey", released: true } })));
 });
 
 test("Demo mit OpenCode: aktuell nicht bereit, Modell-Liste und frühere Antwort aus der Attrappe", async () => {

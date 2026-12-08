@@ -31,10 +31,14 @@ steht in der [Architektur](architecture.md), Betrieb und Störungen in der
   Typprüfung; Änderung an `src/web/public/theme.js`: 66,84 s gesamt,
   davon 38,15 s Typprüfung. Beide Läufe waren grün.
 - `bun run check` führt zuerst `check:quality` (Produktcode, Tests,
-  Browser-Typen und Linter), dann alle Testbereiche mit höchstens zwei
-  gleichzeitigen Prozessen aus. Gemessener CI-Median aus drei Läufen auf
-  demselben Linux-Runner (8 Kerne, 16 Threads, Bun 1.3.10): 11,65 Minuten,
-  vor den zusätzlichen Prüfungen 11,3 Minuten. Die CI am Pull Request liefert den vollen Nachweis;
+  Browser-Typen und Linter), dann alle Testbereiche mit höchstens vier
+  gleichzeitigen Prozessen aus (höchstens so viele wie verfügbare Kerne).
+  Ablauftests laufen einzeln, PostgreSQL-Nutzer bleiben zusammen. Der Kern
+  und die Ablauftests starten zuerst. Der parallele CI-Job `quick` prüft Qualität
+  und öffentliche Wächter ohne Datenbank. Nur ein belegter identischer Tree
+  eines grünen vollen PR-Laufs lässt den Job `test` beim master-Push als
+  `skipped` entfallen; bei Unsicherheit wird voll geprüft.
+  Die CI am Pull Request liefert immer den vollen Nachweis;
   er muss vor der Übernahme grün sein. Auswahlregeln und Messweg stehen in
   [CONTRIBUTING.md](../CONTRIBUTING.md#lokal-prüfen-und-ci).
 - Einzelne Tests: `bun test --timeout 30000 --preload ./tests/preload-env.ts tests/<datei>.test.ts`,
@@ -153,6 +157,7 @@ beim Entwickeln am häufigsten zählen:
 | `SESSION_MODE` | aus | `resume` behält eine Session je Gespräch |
 | `MEMORY_SEARCH_SCOPE` | `chat` | `own` erweitert die Prompt-Suche auf eigene Chats; nur `.env`, keine WebUI-Einstellung. [Grenzen und Einrichtung](einrichtung.md#frühere-nachrichten-in-eigenen-chats) |
 | `SESSION_IDLE_HOURS` | 18 | Verfall einer Session ohne Nachricht |
+| `SESSION_MAX_CONTEXT_TOKENS` | 200000 | Letzte Claude-Hauptanfrage einschließlich Cache; darüber vor dem nächsten Turn frische Session mit Verlauf. Ganze Zahl ab 0, `0` aus, fehlend oder ungültig verwendet die Vorgabe; ungültig warnt einmal ohne Wert. Nach Zeitlimit ein Fortsetzungsversuch. [Details](topic-sessions.md#kontextgrenze-und-übergabe-gr1-03) |
 | `SESSION_IDLE_DISTILL` | an bei `SESSION_MODE=resume` | `false` schaltet den stündlichen Rückblick ab; bis drei Sessions nacheinander, nach Leerlauf und bis sieben Tage, 08:00 bis vor 22:00 in `USER_TIMEZONE` (sonst UTC) |
 | `SESSION_DISTILL_MIN_TURNS` | 6 | Mindestzahl gespeicherter Turns; mit `refutedPathSeen` reichen zwei, ohne Merker gilt die eingestellte Grenze |
 | `DISTILL_AUTO_APPLY` | aus | `true` übernimmt Vorschläge ohne Knopf |

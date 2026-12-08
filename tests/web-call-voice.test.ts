@@ -16,7 +16,7 @@ import type { CallModelResolution } from "../src/lib/voice-brain/call-model";
 import type { BrainBackend } from "../src/lib/voice-brain/types";
 import { createBotCall } from "../src/web/bot-call";
 import type { CallTurnEvent } from "../src/web/call";
-import type { CallSpeakEvent } from "../src/web/call-protocol";
+import { callGreeting, type CallSpeakEvent } from "../src/web/call-protocol";
 import { CallSession, PLAYED_GRACE_MS } from "../src/web/call-session";
 import { CALL_VOICE_MAX_FAILURES, createCallVoice } from "../src/web/call-voice";
 import { fakeClock, fakeLine, fakePort, fakeSocket, flush, pcmFrame } from "./call-fixture";
@@ -405,7 +405,7 @@ describe("Anschluss bot-call.ts mit ElevenLabs", () => {
     source: "code",
   };
 
-  function botWith(plans: Plan[], settings: Settings, o: { pocket?: boolean } = {}) {
+  function botWith(plans: Plan[], settings: Settings, o: { pocket?: boolean; pocketWarm?: () => Promise<void>; elevenWarmFails?: boolean } = {}) {
     const w = elevenWorld(plans);
     const pocket = fakePocket();
     const parakeet: SttProvider = {
@@ -418,8 +418,15 @@ describe("Anschluss bot-call.ts mit ElevenLabs", () => {
       warm: async (): Promise<WarmStt> => ({ transcribe: async () => "Hallo?", close: () => {} }),
     };
     const browser: TtsProvider = { id: "browser", label: "Browser", local: true, where: "browser", available: () => ({ ok: true }), synthesize: async () => ({ audio: Buffer.alloc(0), mime: "audio/wav" }) };
-    const pocketP: TtsProvider = { ...pocket.p, available: () => (o.pocket === false ? { ok: false, reason: "fehlt" } : { ok: true }) };
-    const speech = createSpeech({ stt: [parakeet], tts: [browser, w.eleven, pocketP], getSettings: () => settings, env: () => ({ ELEVENLABS_API_KEY: KEY }), log: () => {}, readFile: async () => Buffer.alloc(0) });
+    const pocketP: TtsProvider = { ...pocket.p, available: () => (o.pocket === false ? { ok: false, reason: "fehlt" } : { ok: true }), ...(o.pocketWarm ? { warm: o.pocketWarm } : {}) };
+    const eleven: TtsProvider = o.elevenWarmFails
+      ? Object.assign(Object.create(w.eleven) as TtsProvider, {
+          warm: async () => {
+            throw new SpeechError("http", 503);
+          },
+        })
+      : w.eleven;
+    const speech = createSpeech({ stt: [parakeet], tts: [browser, eleven, pocketP], getSettings: () => settings, env: () => ({ ELEVENLABS_API_KEY: KEY }), log: () => {}, readFile: async () => Buffer.alloc(0) });
     const logs: string[] = [];
     const bot = createBotCall({
       userId: "123456789",
@@ -435,6 +442,7 @@ describe("Anschluss bot-call.ts mit ElevenLabs", () => {
       isIntakeClosed: () => false,
       env: {},
       log: l => logs.push(l),
+      userName: async () => "Testperson",
     });
     return { bot, w, pocket, logs };
   }
@@ -470,6 +478,49 @@ describe("Anschluss bot-call.ts mit ElevenLabs", () => {
     // Der Name der Stimme kam beim Vorwärmen
     expect(await collect(line.speak!("Satz.", sig()))).toEqual([{ type: "notice", text: "Testa ist nicht erreichbar, weiter mit der Browser-Stimme." }, { type: "browser" }]);
     line.close();
+  });
+
+  test("Öffnen wartet nicht auf den Rückfall: Pocket lädt weiter, startet er nicht, spricht bei einem Ausfall der Browser", async () => {
+    let failWarm: (e: Error) => void = () => {};
+    const b = botWith([{ status: 429 }], { speech: { call: { tts: "elevenlabs" } } }, { pocketWarm: () => new Promise<void>((_, reject) => (failWarm = reject)) });
+    // Pocket hängt beim Start: das Gespräch öffnet trotzdem, sobald ElevenLabs bereit ist
+    const line = await b.bot.open({ conversationId: "abc", agent: "research", tts: "server", signal: sig() });
+    expect(line.info.tts).toBe("server");
+    expect(b.logs.some(l => l.startsWith("Gespräch offen nach"))).toBe(true);
+    failWarm(new SpeechError("exit", 1));
+    await new Promise(r => setTimeout(r, 0));
+    expect(b.logs.join("\n")).toContain("Rückfall pocket ließ sich nicht starten");
+    expect(await collect(line.speak!("Satz.", sig()))).toEqual([{ type: "notice", text: "Testa ist nicht erreichbar, weiter mit der Browser-Stimme." }, { type: "browser" }]);
+    line.close();
+  });
+
+  test("Stimme startet nicht: dann wartet das Öffnen auf den Rückfall, und der spricht", async () => {
+    let warmed: () => void = () => {};
+    const b = botWith([], { speech: { call: { tts: "elevenlabs" } } }, { elevenWarmFails: true, pocketWarm: () => new Promise<void>(r => (warmed = r)) });
+    let opened = false;
+    const opening = b.bot.open({ conversationId: "abc", agent: "research", tts: "server", signal: sig() }).then(l => {
+      opened = true;
+      return l;
+    });
+    await new Promise(r => setTimeout(r, 0));
+    expect(opened).toBe(false);
+    warmed();
+    const line = await opening;
+    expect(line.info.tts).toBe("server");
+    expect(b.logs).toContain("Es spricht pocket");
+    expect(await collect(line.speak!("Satz.", sig()))).toEqual([[9, 9], [8, 8]]);
+    line.close();
+  });
+
+  test("Begrüßung beim Abheben mit dem Namen aus dem Profil, ohne Namen ohne Anrede", async () => {
+    const b = botWith([], { speech: { call: { tts: "elevenlabs" } } });
+    const line = await b.bot.open({ conversationId: "abc", agent: "research", tts: "server", signal: sig() });
+    expect(line.greeting).toBe("Hallo Testperson, ich höre.");
+    line.close();
+    expect(callGreeting("Alex")).toBe("Hallo Alex, ich höre.");
+    expect(callGreeting("User")).toBe("Hallo, ich höre.");
+    expect(callGreeting("")).toBe("Hallo, ich höre.");
+    expect(callGreeting("Alex", "en")).toBe("Hi Alex, I'm listening.");
   });
 
   test("Browser gewählt im Browser (tts browser beim Start): keine Server-Stimme, kein Aufruf bei ElevenLabs", async () => {

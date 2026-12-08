@@ -24,6 +24,7 @@ import { acquireFileLock, releaseFileLock } from "./file-lock";
 import { CLOCK_TIME_PATTERN } from "./proactive/clock";
 import { CALL_STT_CHOICES, CALL_TTS_CHOICES, CLONE_ENGINE_IDS, CLONE_VOICE_ID_PATTERN, ELEVENLABS_MODELS, SPEECH_LANGUAGE_PATTERN, STT_IDS, TELEGRAM_TTS_CHOICES, TTS_IDS } from "./speech/ids";
 import { VOICE_PATTERN } from "./speech/types";
+import { AGY_EFFORT_LEVELS, AGY_MODEL_IDS } from "./engines/agy-model-ids";
 
 // max seit 15.11.2026 (Fable 5.2 Max als Standard), die Claude CLI kennt --effort max
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -73,6 +74,10 @@ const codexMcpSchema = z.object({
 }).strict();
 export type CodexMcpSettings = z.infer<typeof codexMcpSchema>;
 
+// Eigene Freigabe für agy. HTTP bleibt gesperrt, deshalb bewusst kein public-Feld.
+const agyMcpSchema = codexMcpSchema.omit({ public: true }).strict();
+export type AgyMcpSettings = z.infer<typeof agyMcpSchema>;
+
 /**
  * Rechte von OpenCode (Entscheidung 0019, Issue #128): auto = `--auto`,
  * Fragen werden bestätigt, was die OpenCode-Konfiguration ausdrücklich
@@ -91,6 +96,10 @@ export const DEFAULT_OPENCODE_PERMISSION: OpenCodePermission = "auto";
 export const SELECTABLE_ENGINES = ["claude", "codex", "opencode", "api"] as const;
 export type SelectableEngine = (typeof SELECTABLE_ENGINES)[number];
 
+/** Gespeicherte Auswahl ist noch keine Startfreigabe (M15-14/20). */
+const CONFIGURED_ENGINES = [...SELECTABLE_ENGINES, "agy"] as const;
+export type ConfiguredEngine = (typeof CONFIGURED_ENGINES)[number];
+
 /** Automatische Ersatzstufen (M14-03): api bleibt ausschließlich eine Wahl von Hand. */
 export const AUTO_STAGE_ENGINES = ["claude", "codex", "opencode"] as const;
 export type AutoStageEngine = (typeof AUTO_STAGE_ENGINES)[number];
@@ -105,6 +114,7 @@ const backupStage = z.discriminatedUnion("engine", [
   }).strict(),
   z.object({ engine: z.literal("codex") }).strict(),
   z.object({ engine: z.literal("opencode") }).strict(),
+  z.object({ engine: z.literal("agy") }).strict(),
 ]);
 const engineAutoSchema = z.object({
   enabled: z.boolean().optional(),
@@ -165,6 +175,10 @@ export const CALL_CLAUDE_VIA = ["api", "cli"] as const;
 export const CONVERSATION_KEY_PATTERN = /^(topic:-?\d{1,20}:\d{1,12}|group:-\d{1,20}|dm:(?:-?\d{1,20}|web)|web:[A-Za-z0-9-]{1,64})$/;
 
 export const settingsSchema = z.object({
+  memoryReview: z.object({
+    trustedGithubOwners: z.array(z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/, "GitHub-Kontoname, ohne /*")).max(100).optional(),
+    dailyAt: clockTime.optional(),
+  }).strict().optional(),
   // Aufbewahrung (Issue #579): nur die Wartung löscht, ohne Wahl unbegrenzt.
   retention: z.object({ history: z.enum(["unlimited", "365d", "90d"]).optional() }).strict().optional(),
   defaults: modelAndEffort.optional(),
@@ -173,7 +187,7 @@ export const settingsSchema = z.object({
   // geloeschten Agenten bleiben stehen und werden ignoriert, kein Fehler.
   // So haengt das Lesen der Datei nicht vom Agenten-Katalog ab.
   agents: z.record(z.string().regex(AGENT_ID_PATTERN, "ungültige Agenten-Kennung"),
-    modelAndEffort.extend({ engine: z.enum(SELECTABLE_ENGINES).optional() })).optional(),
+    modelAndEffort.extend({ engine: z.enum(CONFIGURED_ENGINES).optional() }).strict()).optional(),
   aux: z
     .object({
       judge: auxSpec.optional(),
@@ -199,13 +213,24 @@ export const settingsSchema = z.object({
   // Codex, Modell/Variante/Rechte für OpenCode (leer = OpenCode-Konfiguration)
   engine: z
     .object({
-      default: z.enum(SELECTABLE_ENGINES).optional(),
+      default: z.enum(CONFIGURED_ENGINES).optional(),
       backups: z.array(backupStage).max(4, "höchstens 4 Ersatzstufen").refine(stages => {
         const ids = stages.map(stage => `${stage.engine}:${stage.engine === "claude" ? stage.model ?? "" : ""}`);
         return new Set(ids).size === ids.length;
       }, "Ersatzstufen dürfen nicht doppelt vorkommen").optional(),
       auto: engineAutoSchema.optional(),
-      topics: z.record(z.string().regex(CONVERSATION_KEY_PATTERN, "ungültiger Gesprächsschlüssel"), z.enum(SELECTABLE_ENGINES)).optional(),
+      topics: z.record(z.string().regex(CONVERSATION_KEY_PATTERN, "ungültiger Gesprächsschlüssel"), z.enum(CONFIGURED_ENGINES)).optional(),
+      agy: z.object({
+        model: z.enum(AGY_MODEL_IDS).optional(),
+        effort: z.enum(AGY_EFFORT_LEVELS).optional(),
+        sandbox: z.literal("full").optional(),
+        mcp: agyMcpSchema.optional(),
+        claudeNotes: z.boolean().optional(),
+        budget: z.object({
+          dailyUsd: z.number().finite().positive().optional(),
+          runUsd: z.number().finite().positive().optional(),
+        }).strict().optional(),
+      }).strict().optional(),
       codex: z
         .object({
           model: codexModelName.optional(),
@@ -344,6 +369,20 @@ export function setSettingsPath(path?: string): void {
 
 export function getSettingsPath(): string {
   return settingsPath;
+}
+
+/** Kostenschutz verwendet niemals den letzten gültigen Stand einer defekten Datei. */
+export function agyBudgetSettings(file = settingsPath): Readonly<{ dailyUsd: number; runUsd: number }> {
+  let text: string;
+  try { text = readFileSync(file, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return Object.freeze({ dailyUsd: 5, runUsd: 0.5 });
+    throw new Error("agy: Budgeteinstellungen nicht lesbar.");
+  }
+  try {
+    const budget = settingsSchema.parse(JSON.parse(text)).engine?.agy?.budget;
+    return Object.freeze({ dailyUsd: budget?.dailyUsd ?? 5, runUsd: budget?.runUsd ?? 0.5 });
+  } catch { throw new Error("agy: Budgeteinstellungen ungültig."); }
 }
 
 /** Aktuelle Einstellungen; liest die Datei nur neu, wenn sie sich geaendert hat. */

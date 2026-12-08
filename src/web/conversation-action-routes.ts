@@ -4,7 +4,7 @@ import { GOAL_CARD_TEXT, isGoalCardAction, type GoalPort } from "./goals";
 import { CHOICE_TEXT, type ChoicePort } from "./choices";
 import { isChoiceId, isConversationId, type ConversationStore } from "./store";
 import { parseTelegramConversationId, type TelegramSource } from "./telegram";
-import { errorName, json, methodNotAllowed, parseObject, type RouteRequest } from "./route-http";
+import { errorName, json, messageSource, methodNotAllowed, parseObject, type RouteRequest } from "./route-http";
 import type { ConversationHub } from "./conversation-route-types";
 
 /** Höchstzahl Fragen je Stand-Abfrage */
@@ -153,7 +153,7 @@ export function createConversationActionRoutes({ deps, store, log }: {
     let result;
     try {
       // Kanal aus der Anmeldung: Browser web, lokaler Schlüssel terminal
-      result = await port.decide(conversationId, choiceId, option, auth.source);
+      result = await port.decide(conversationId, choiceId, option, messageSource(auth));
     } catch (e) {
       log(`Rückfrage in ${conversationId} nicht entschieden (${errorName(e)})`);
       return json({ error: CHOICE_TEXT.failed }, 500);

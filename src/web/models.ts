@@ -43,7 +43,10 @@ export const OPENCODE_MODELS_TEXT = {
 /** Ergebnis von `opencode models` (OpenCodeModelsResult in src/lib/engines/opencode.ts); error nur mit festen Texten */
 export type OpenCodeModelsPort = () => Promise<{ ok: true; models: string[] } | { ok: false; error: string }>;
 
+export type AgyModelsPort = () => { auth: "apiKey" | "account" | null; models: { id: string; efforts: readonly string[] }[] };
+
 export interface ModelLists {
+  agy?: ReturnType<AgyModelsPort>;
   claude: { models: string[]; custom: true };
   openrouter: { models: { id: string; name: string }[]; error?: string };
   ollama: { models: string[]; error?: string };
@@ -52,6 +55,7 @@ export interface ModelLists {
 }
 
 export interface ModelCatalogOptions {
+  agy?: AgyModelsPort;
   fetch?: (url: string, init: { signal: AbortSignal; headers: Record<string, string> }) => Promise<Response>;
   now?: () => number;
   timeoutMs?: number;
@@ -226,7 +230,14 @@ export function createModelCatalog(options: ModelCatalogOptions = {}): ModelCata
   return {
     async list() {
       const [or, ol, oc] = await Promise.all([openrouter(), ollama(), opencode()]);
-      return { claude: { models: [...CLAUDE_MODELS], custom: true }, openrouter: or, ollama: ol, opencode: oc };
+      let agy: ReturnType<AgyModelsPort> = { auth: null, models: [] };
+      try {
+        const result = options.agy?.();
+        if (result) agy = { auth: result.auth === "apiKey" || result.auth === "account" ? result.auth : null,
+          models: result.models.filter(m => /^[a-z0-9][a-z0-9._-]{0,99}$/.test(m.id)).map(m => ({ id: m.id,
+            efforts: m.efforts.filter(e => ["low", "medium", "high", "xhigh"].includes(e)) })) };
+      } catch { /* Ohne Katalog bleibt die Auswahl leer. */ }
+      return { agy, claude: { models: [...CLAUDE_MODELS], custom: true }, openrouter: or, ollama: ol, opencode: oc };
     },
   };
 }

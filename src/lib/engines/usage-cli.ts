@@ -1,9 +1,10 @@
 /** Kurzer Prozess für externe Messungen, ohne Bot, Netz oder eigenen Meldeweg. */
-import { readUsage, recordUsage } from "./usage";
+import { agyUsageBindingSchema, readUsage, recordUsage } from "./usage";
 import { parseExternalUsageArgs } from "./usage-input";
-import { applyMeasurement, formatSwitchTime, type SwitchAuto, type SwitchBlock } from "../engine-switch";
+import { applyMeasurement, formatSwitchTime, sameAgyBinding, type SwitchAuto, type SwitchBlock } from "../engine-switch";
 import { readSwitchState, updateSwitchState, type SwitchStateResult } from "../engine-switch-state";
 import { engineAuto } from "../settings";
+import { currentAgyUsageBinding } from "./agy-auth";
 
 export interface UsageCliOptions {
   now?: () => number;
@@ -14,6 +15,7 @@ export interface UsageCliOptions {
   wait?: (ms: number) => Promise<unknown>;
   timeZone?: string;
   updateState?: typeof updateSwitchState;
+  agyBinding?: typeof currentAgyUsageBinding;
 }
 
 /** Nur Änderungen an einem eingelieferten Fenster beschreiben. */
@@ -45,6 +47,11 @@ export async function runUsageCli(args: readonly string[], options: UsageCliOpti
           ? await (options.stdin ?? (() => Bun.stdin.text()))() : undefined;
         const now = (options.now ?? Date.now)();
         const { engine, windows } = parseExternalUsageArgs(flags, stdin, now);
+        const agy = (options.agyBinding ?? currentAgyUsageBinding)();
+        if (engine === "agy") {
+          if (agy?.auth !== "account" || !agyUsageBindingSchema.safeParse(agy).success) throw new Error("agy: limits set verlangt eine gültige aktuelle Kontobindung; apiKey hat kein Abo-Kontingent");
+          for (const window of windows) window.agy = { ...agy };
+        }
         const active = windows.filter(window => window.resetsAt === undefined || Date.parse(window.resetsAt) > now);
         const result = await recordUsage(engine, active);
         const failed = result.rejected.some(entry => entry.reason !== "older");
@@ -55,7 +62,7 @@ export async function runUsageCli(args: readonly string[], options: UsageCliOpti
           const auto = (options.auto ?? engineAuto)();
           before = readSwitchState().blocks;
           // Die Mutation bleibt synchron und rein, auch beim Nachholen nach einer Sperre.
-          const mutate = (state: Parameters<typeof applyMeasurement>[0]) => applyMeasurement(state, usage, now, auto);
+          const mutate = (state: Parameters<typeof applyMeasurement>[0]) => applyMeasurement(state, usage, now, auto, agy);
           for (let attempt = 0; attempt < 3; attempt++) {
             if (attempt > 0) await (options.wait ?? Bun.sleep)(1_000);
             applied = await (options.updateState ?? updateSwitchState)(mutate);
@@ -71,6 +78,7 @@ export async function runUsageCli(args: readonly string[], options: UsageCliOpti
           out(`${engine} ${window.id}: ${window.percent} %, ${status}`);
           if (applied?.persisted && active.includes(window)) {
             const matching = (block: SwitchBlock) => block.engine === engine && block.window === window.id
+              && (engine !== "agy" || sameAgyBinding(block.agy, agy))
               && Date.parse(block.until) > now;
             const change = blockChange(before.filter(matching), applied.state.blocks.filter(matching), timeZone);
             if (change) out(change);

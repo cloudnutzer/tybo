@@ -44,6 +44,8 @@ function setup(overrides: Partial<BackgroundServices> = {}, env: Record<string, 
     installCodexUsageReader: () => {},
     syncCodexSkills: () => ({ linked: [], foreign: [], skipped: [] }),
     getSettings: () => ({}),
+    toolParity: () => ({ inventory: () => ({ mcp: [], skills: [], notes: "none", state: "ok" }),
+      gaps: () => ({ mcp: [], skills: [], hints: [], notes: false, plugins: null, fixed: [] }) }),
     checkEmbedding: async () => (events.push("checkEmbedding"), { ok: false, message: "Anbieter weicht ab" }) as never,
     drainEmbeddings: async () => (events.push("drain"), { state: "fertig", written: 2, rejected: 0 }) as never,
     syncChunks: async () => null,
@@ -53,11 +55,14 @@ function setup(overrides: Partial<BackgroundServices> = {}, env: Record<string, 
     startRoutineWatch: (deps => ((watchArgs = deps), events.push("routineWatch"), { id: "watch" })) as never,
     startThreadReminders: (deps => ((threadDeps = deps), events.push("threadReminders"), { id: "threads" })) as never,
     startIdleSessionDistiller: () => ({ stop() {}, idle: async () => {} }),
+    startReviewBatchScheduler: () => ({ stop() {}, idle: async () => {} }),
     startReminderPlanner: () => (events.push("planner"), { owner: "planner", stop() {}, idle: async () => {} }),
     setSwitchNotifier: () => {},
     startSwitchWatch: () => () => {},
     installClaudeUsageMeasurement: () => () => {},
     startClaudeUsageWatch: () => () => {},
+    installAgyUsageMeasurement: () => () => {},
+    startAgyUsageWatch: () => () => {},
     webConversationExists: async id => (events.push(`exists ${id}`), false),
     topicDeleted: async () => false,
     every: (ms, run) => void timers.push({ ms, run }),
@@ -161,6 +166,38 @@ describe("startBackground: lokale Übernahme", () => {
 });
 
 describe("startBackground", () => {
+  test("agy-Bestand beim Start nur lesend, mit Projektumgebung und ohne privaten Inhalt", async () => {
+    let reads = 0;
+    const env = { HOME: "/synthetisch/heim", PATH: "/synthetisch/bin", AGY_AUTH: "account" };
+    const s = setup({ toolParity: input => {
+      reads++;
+      expect(input!.skills.root).toBe("/srv/tybo");
+      expect(input!.agyMcpInput!().parentEnv).toMatchObject(env);
+      return { inventory: engine => {
+        expect(engine).toBe("agy");
+        return { mcp: [{ name: "privater-name", origin: "native" }], skills: [], notes: "none", state: "unknown" };
+      }, gaps: () => { throw new Error("Keine Modellprüfung"); } };
+    } }, env);
+    await s.background.firstSweep;
+    expect(reads).toBe(1);
+    expect(s.lines).toContain("[agy] Werkzeugbestand: 1 MCP-Server, 0 Skills; unvollständig lesbar. Keine Verfügbarkeitszusage.");
+    expect(s.lines.join("\n")).not.toContain("privater-name");
+    const failed = setup({ toolParity: () => { throw new Error("privater Rohfehler"); } });
+    await failed.background.firstSweep;
+    expect(failed.lines).toContain("WARN [agy] Werkzeugbestand nicht ermittelbar; Start läuft weiter.");
+    expect(failed.lines.join("\n")).not.toContain("privater Rohfehler");
+  });
+  test("Sammelfragen starten im Bot mit seiner Zeitzone und enden beim Beenden", async () => {
+    let deps!: Parameters<BackgroundServices["startReviewBatchScheduler"]>[0];
+    let stopped = false;
+    const env = { USER_TIMEZONE: "Europe/Berlin" };
+    const s = setup({ startReviewBatchScheduler: d => { deps = d; return { stop() { stopped = true; }, idle: async () => {} }; } }, env);
+    expect(deps.env()).toBe(env);
+    expect(deps.now()).toBeGreaterThan(0);
+    s.background.stopSwitchNotices();
+    expect(stopped).toBe(true);
+    await s.background.firstSweep;
+  });
   test("stiller Rückblick nutzt dieselbe Umgebung und Zielprüfung, Beenden stoppt den Zeitgeber", async () => {
     let deps!: Parameters<BackgroundServices["startIdleSessionDistiller"]>[0];
     let stopped = false;
@@ -205,6 +242,17 @@ describe("startBackground", () => {
     const s = setup({ installCodexUsageReader: (read, record) => { installed.push(read, record); } });
     await s.background.firstSweep;
     expect(installed).toEqual([readCodexUsage, recordUsage]);
+  });
+  test("agy-Messung und Zeitgeber gehören nur zum Bot-Lebenszyklus", async () => {
+    const events: string[] = [];
+    const s = setup({
+      installAgyUsageMeasurement: () => { events.push("Quelle"); return () => { events.push("Quelle entfernt"); }; },
+      startAgyUsageWatch: () => { events.push("Zeitgeber"); return () => { events.push("Zeitgeber beendet"); }; },
+    });
+    await s.background.firstSweep;
+    expect(events).toEqual(["Quelle", "Zeitgeber"]);
+    s.background.stopSwitchNotices();
+    expect(events).toEqual(["Quelle", "Zeitgeber", "Zeitgeber beendet", "Quelle entfernt"]);
   });
 
   test("Skill-Abgleich: installiert genügt, PROJECT_ROOT statt Dienstordner, Einstellung und Verdrahtung", async () => {
@@ -334,6 +382,13 @@ describe("startBackground", () => {
     const gone = await deps.conversationGone({ type: "web", conversationId: "11111111-2222-4333-8444-555555555555" } as never);
     expect(s.events).toContain("exists 11111111-2222-4333-8444-555555555555");
     expect(gone).toBe(true);
+  });
+
+  test("Fäden: die Prüfung vor einer Erinnerung ist verdrahtet (anderswo erledigt)", async () => {
+    const recheck = async () => "done" as const;
+    expect(setup({ threadRecheck: recheck }).thread().recheck).toBe(recheck);
+    const { BACKGROUND_SERVICES } = await import("../src/app/bot-start");
+    expect(typeof BACKGROUND_SERVICES.threadRecheck).toBe("function");
   });
 
   test("Fehler beim Aufräumen der Jobs landen nur im Log", async () => {

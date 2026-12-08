@@ -7,16 +7,21 @@ import {
   isPublicOrigin,
   isRemoteRequest,
   isSameOrigin,
-  passwordMatches,
   requestOrigin,
-  SESSION_TTL_MS,
 } from "./auth";
 import { BRAND_SCRIPT_PATH, brandScriptResponse } from "./brand-asset";
 import { CALL_PATH, CALL_TEXT, type CallManager, type CallSocketData } from "./call";
 import { ChatHub } from "./chat";
 import { parseBearer } from "./cli-token";
+import { loginRoute } from "./login-route";
+import { sessionRoutes } from "./session-routes";
+import { deviceSession } from "./devices";
+import { DEMO_HOST } from "./server-http";
+import { authenticateDeviceBearer, closeDeviceConnections, deviceRoutes } from "./device-routes";
 import type { WebConfig } from "./config";
 import { createFileRoutes } from "./file-routes";
+import { INBOX_PATH, type createInboxRoute } from "./inbox";
+import { ASK_PATH } from "./ask";
 import { MANIFEST_PATH, manifestResponse, SHARE_TARGET_PATH } from "./manifest";
 import { PresenceTracker } from "./presence";
 import {
@@ -67,7 +72,7 @@ import type { WebServerDeps } from "./server-types";
 
 export interface ServerRequestContext {
   config: WebConfig;
-  deps: Pick<WebServerDeps, "voiceAgentSessions" | "voiceAgentSdkScript">;
+  deps: Pick<WebServerDeps, "voiceAgentSessions" | "voiceAgentSdkScript" | "demo" | "review" | "demoApns" | "notifyLoginLock">;
   accessState: ServerAccess;
   callManager: Pick<CallManager, "endSession"> | null;
   hubs: Pick<ChatHub, "closeSession">[];
@@ -75,6 +80,7 @@ export interface ServerRequestContext {
   publicDir: string;
   uiVersion: string;
   fileRoutes: Pick<ReturnType<typeof createFileRoutes>, "uploadAttachment">;
+  inboxRoute: ReturnType<typeof createInboxRoute>;
   speechRoutes: Pick<ReturnType<typeof createSpeechRoutes>, "status" | "upload">;
   voiceRoutes: Pick<ReturnType<typeof createVoiceRoutes>, "create">;
   voiceWizardRoutes: ReturnType<typeof createVoiceWizardRoutes>;
@@ -92,10 +98,14 @@ export async function route({ req, peerIp, keepOpen, upgrade, context }: {
 }): Promise<Response | typeof UPGRADED> {
   const { config, deps, accessState, callManager, hubs, presence, publicDir, uiVersion,
     fileRoutes, speechRoutes, voiceRoutes, voiceWizardRoutes, voiceAgentRoutes, apiRoutes, log } = context;
-  const { remote, hostCheck, accessVerifier, logAccess, sessions, demoToken, limiter } = accessState;
+  const { remote, hostCheck, accessVerifier, logAccess, sessions, devices, demoToken, limiter } = accessState;
   const url = new URL(req.url);
   const path = url.pathname;
   const method = req.method.toUpperCase();
+  const rejectInbox = async (res: Response) => {
+    if (path === INBOX_PATH) await discardBody(req);
+    return res;
+  };
 
   // Getunnelt (Issue #98, Tailscale seit #231): nur der öffentliche Host, nur
   // der öffentliche Origin; sonst alles wie im Heimnetz
@@ -104,7 +114,7 @@ export async function route({ req, peerIp, keepOpen, upgrade, context }: {
   const hostOk = publicOrigin
     ? isPublicHost(req.headers.get("host"), publicOrigin)
     : isAllowedHost(req.headers.get("host"), hostCheck);
-  if (!hostOk) return text("Misdirected Request", 421);
+  if (!hostOk) return rejectInbox(text("Misdirected Request", 421));
   // Für Log und Login-Bremse; getunnelte Besucher zählen getrennt von lokalen Adressen
   const who = origin.via === "tailscale" ? `${origin.clientIp} (Tailscale)` : origin.tunneled ? `${origin.clientIp} (Tunnel)` : origin.clientIp;
   const limiterKey = origin.tunneled ? `tunnel:${origin.clientIp}` : origin.clientIp;
@@ -112,13 +122,16 @@ export async function route({ req, peerIp, keepOpen, upgrade, context }: {
   // Access-Nachweis (Issue #99) vor Anmeldung, Body und Routing: gilt für
   // Login, statische Dateien, Downloads, Uploads und Live-Verbindungen.
   // Über Tailscale gibt es kein Access; dort schützen Tailnet und Passwort
-  if (origin.tunneled && origin.via === "cloudflare") {
+  if (origin.tunneled && origin.via === "cloudflare" && !deps.review) {
     const access: AccessResult = accessVerifier
       ? await accessVerifier.verify(req.headers.get(ACCESS_JWT_HEADER))
       : { ok: false, reason: "nicht-eingerichtet" };
     logAccess(who, access);
     if (!access.ok) {
-      return path === "/api" || path.startsWith("/api/") ? json({ error: ACCESS_DENIED_TEXT }, 403) : text(ACCESS_DENIED_TEXT, 403);
+      // Der feste AccessReason enthält keine Zugangsdaten oder Teile des Nachweises.
+      return rejectInbox(path === "/api" || path.startsWith("/api/")
+        ? json({ error: ACCESS_DENIED_TEXT, reason: access.reason }, 403)
+        : text(ACCESS_DENIED_TEXT, 403));
     }
   }
 
@@ -138,20 +151,35 @@ export async function route({ req, peerIp, keepOpen, upgrade, context }: {
   const bearer = parseBearer(req.headers.get("authorization"));
   const terminal = accessState.cliToken;
   const viaTerminal = bearer?.token != null && origin.local && !!terminal?.matches(bearer.token);
+  // Die Werkzeug-Anmeldung darf mit falschem Schlüssel nie auf Cookie oder Passwort zurückfallen.
+  if (path === "/api/login" && bearer !== null && !viaTerminal) {
+    limiter.recordFailure(limiterKey);
+    log(`Werkzeug-Anmeldung abgelehnt von ${who}`);
+    return rejectInbox(json({ error: "Nicht angemeldet" }, 401));
+  }
+  const deviceId = await authenticateDeviceBearer({ authorization: req.headers.get("authorization"), bearer, devices, limiter, limiterKey, who, log });
+  if (deviceId instanceof Response) return rejectInbox(deviceId);
   // Auch fehlerhafte Bearer-Kopfzeilen („Bearer", „Bearer a b") enden hier mit 401, nicht erst an der Origin-Prüfung
-  if (bearer !== null && !viaTerminal && !sessions.isValid(cookieToken)) {
+  if (bearer !== null && !deviceId && !viaTerminal && !sessions.isValid(cookieToken)) {
     log(`Terminal-Anmeldung abgelehnt von ${who}`);
+    return rejectInbox(json({ error: "Nicht angemeldet" }, 401));
+  }
+  // Native Kurzbefehle ohne Anmeldung erhalten auch ohne Browser-Origin eindeutig 401.
+  if (path === ASK_PATH && !deviceId && !viaTerminal && !sessions.isValid(cookieToken) && !(demoToken && origin.local)) {
+    await discardBody(req);
     return json({ error: "Nicht angemeldet" }, 401);
   }
   // Keine Browser-Anfrage: Origin nur mit gültigem Schlüssel entbehrlich
   const originOk = publicOrigin ? isPublicOrigin(req, publicOrigin) : isSameOrigin(req);
-  if (WRITE_METHODS.has(method) && !viaTerminal && !originOk) return json({ error: "Fremder Origin" }, 403);
+  if (WRITE_METHODS.has(method) && !viaTerminal && !deviceId && !originOk) return rejectInbox(json({ error: "Fremder Origin" }, 403));
 
   // Die Demo-Session ist ein lokales Sonderrecht und gilt nie über den Tunnel
   // oder eine andere Weiterleitung (Tailscale, Issue #231)
   const token = demoToken && origin.local && !sessions.isValid(cookieToken) ? demoToken : cookieToken;
-  const loggedIn = viaTerminal || sessions.isValid(token);
-  const auth: RequestAuth = viaTerminal
+  const loggedIn = !!deviceId || viaTerminal || sessions.isValid(token);
+  const auth: RequestAuth = deviceId
+    ? { session: deviceSession(deviceId), isAuthorized: () => devices.has(deviceId), source: "device", tunneled: true }
+    : viaTerminal
     ? { session: terminal!.sessionId, isAuthorized: () => terminal!.isActive(), source: "terminal", tunneled: false }
     : {
         session: token ? hashToken(token) : "",
@@ -161,6 +189,12 @@ export async function route({ req, peerIp, keepOpen, upgrade, context }: {
         tunneled: isRemoteRequest(req, peerIp, origin),
       };
 
+  if (path === INBOX_PATH) {
+    // Eine angemeldete Wiederholung wartet auf die erste Annahme, gegebenenfalls noch während deren Upload.
+    if (loggedIn) keepOpen();
+    return context.inboxRoute(req, auth);
+  }
+
   // Telefonhörer (Issue #257): WebSocket-Upgrade nur angemeldet, nur im Browser
   // und mit passendem Origin. Der Handshake ist ein GET, die Origin-Prüfung
   // für schreibende Methoden oben träfe ihn nicht, deshalb hier ausdrücklich.
@@ -168,7 +202,7 @@ export async function route({ req, peerIp, keepOpen, upgrade, context }: {
     await discardBody(req);
     if (method !== "GET") return methodNotAllowed("GET");
     if (!loggedIn) return json({ error: "Nicht angemeldet" }, 401);
-    if (viaTerminal) return json({ error: CALL_TEXT.browserOnly }, 403);
+    if (auth.source !== "web") return json({ error: CALL_TEXT.browserOnly }, 403);
     if (!originOk) return json({ error: "Fremder Origin" }, 403);
     if (!callManager) return json({ error: CALL_TEXT.notConfigured }, 503);
     if ((req.headers.get("upgrade") ?? "").toLowerCase() !== "websocket") return json({ error: CALL_TEXT.upgradeRequired }, 426);
@@ -235,30 +269,7 @@ export async function route({ req, peerIp, keepOpen, upgrade, context }: {
     throw e;
   }
 
-  if (path === "/api/login") {
-    if (method !== "POST") return json({ error: "Methode nicht erlaubt" }, 405, { Allow: "POST" });
-    if (limiter.isBlocked(limiterKey)) {
-      log(`Login gesperrt für ${who} (zu viele Fehlversuche)`);
-      return json({ error: "Zu viele Fehlversuche, bitte später erneut versuchen" }, 429, {
-        "Retry-After": "900",
-      });
-    }
-    let password: unknown;
-    try {
-      password = JSON.parse(body)?.password;
-    } catch {
-      return json({ error: "Ungültige Anfrage" }, 400);
-    }
-    if (typeof password !== "string") return json({ error: "Ungültige Anfrage" }, 400);
-    if (!passwordMatches(password, config.password)) {
-      limiter.recordFailure(limiterKey);
-      log(`Fehlgeschlagener Login von ${who}`);
-      return json({ error: "Falsches Passwort" }, 401);
-    }
-    const newToken = await sessions.create();
-    log(`Login von ${who}`);
-    return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(newToken, SESSION_TTL_MS / 1000, origin.tunneled) });
-  }
+  if (path === "/api/login") return loginRoute({ method, body, limiter, limiterKey, who, origin, password: config.password, sessions, log, viaTerminal, notifyLoginLock: deps.notifyLoginLock });
 
   if (path === BRAND_SCRIPT_PATH && (method === "GET" || method === "HEAD")) return brandScriptResponse();
   if (path === MANIFEST_PATH && (method === "GET" || method === "HEAD")) return manifestResponse();
@@ -270,10 +281,18 @@ export async function route({ req, peerIp, keepOpen, upgrade, context }: {
 
   if (path === "/api" || path.startsWith("/api/")) {
     if (!loggedIn) return json({ error: "Nicht angemeldet" }, 401);
+    if (path === "/api/demo/apns" && deps.demo && !deps.review && config.host === DEMO_HOST && deps.demoApns) {
+      if (method !== "GET") return methodNotAllowed("GET");
+      return json({ messages: deps.demoApns() });
+    }
     if (path === "/api/me") {
       if (method !== "GET") return json({ error: "Methode nicht erlaubt" }, 405, { Allow: "GET" });
       return json({ authenticated: true });
     }
+    const deviceResponse = await deviceRoutes({ path, method, body, auth, deviceId, devices, hubs, presence, callManager });
+    if (deviceResponse) return deviceResponse;
+    const sessionResponse = await sessionRoutes({ path, method, auth, sessions, hubs, presence, callManager, secure: origin.tunneled });
+    if (sessionResponse) return sessionResponse;
     // Oberflächen-Version (Issue #111): nur die Prüfsumme, nach Access-Nachweis und Anmeldung
     if (path === UI_VERSION_PATH) {
       if (method !== "GET") return methodNotAllowed("GET");
@@ -281,6 +300,7 @@ export async function route({ req, peerIp, keepOpen, upgrade, context }: {
     }
     if (path === "/api/logout") {
       if (method !== "POST") return json({ error: "Methode nicht erlaubt" }, 405, { Allow: "POST" });
+      if (auth.source === "device") return json({ error: "Gerätetoken mit DELETE /api/devices/<eigene id> widerrufen" }, 403);
       // Die Demo-Session bleibt, sonst wäre die Demo nach einem Klick weg
       if (token !== demoToken) {
         await sessions.revoke(token);
@@ -293,6 +313,7 @@ export async function route({ req, peerIp, keepOpen, upgrade, context }: {
     }
     if (path === "/api/logout-all") {
       if (method !== "POST") return methodNotAllowed("POST");
+      if (auth.source === "device") return json({ error: "Nur mit Browser-Sitzung oder lokalem Terminal-Schlüssel" }, 403);
       if (!auth.isAuthorized()) return json({ error: "Nicht angemeldet" }, 401);
       let options: unknown;
       try { options = body ? JSON.parse(body) : {}; }
@@ -311,8 +332,12 @@ export async function route({ req, peerIp, keepOpen, upgrade, context }: {
         callManager?.endSession(hash);
         presence.clearSession(hash);
       }
+      const revokedDevices = await devices.revokeAll();
+      for (const id of revokedDevices) {
+        closeDeviceConnections({ id, hubs, presence, callManager });
+      }
       const loggedOut = !viaTerminal && !sessions.isValid(token);
-      return json({ ok: true, revoked: revoked.length, loggedOut }, 200,
+      return json({ ok: true, revoked: revoked.length, revokedDevices: revokedDevices.length, loggedOut }, 200,
         loggedOut ? { "Set-Cookie": sessionCookie("", 0, origin.tunneled) } : {});
     }
     const wizard = matchWizardPath(path);

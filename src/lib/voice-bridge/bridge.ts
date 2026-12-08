@@ -6,16 +6,20 @@
  *   -> claude-opus-5 mit output_config.effort (pro Turn gewaehlt)
  *   -> OpenAI-Chunks zurueck an ElevenLabs
  *
- * Der Kern ist laufzeitneutral und ohne Abhaengigkeiten; alles tybo-Spezifische
+ * Der Kern nutzt die gemeinsame HTTP-Tokenprüfung; alles tybo-Spezifische
  * kommt ueber BridgeHooks aus src/voice-bridge.ts (damit die Tests ohne
  * Supabase und ohne laufenden Bot auskommen).
  *
  * Mit Kopf x-tybo-rezept bestimmt das Rezept, was ein Gespräch bekommt
- * (hooks.resolveRecipe, src/lib/voice-bridge/recipes.ts); ohne Kopf gilt der
- * Betrieb von vor den Rezepten unverändert.
+ * (hooks.resolveRecipe, src/lib/voice-bridge/recipes.ts). Ohne Kopf: persönlich
+ * nur mit Nummer und Gesprächs-PIN oder bei einem ausgehenden Anruf an eine
+ * freigeschaltete Nummer. Bis SA3-2 ist keine PIN-Prüfung angeschlossen, daher
+ * bleiben eingehende Anrufe neutral. Meldungen über Ablehnungen laufen über
+ * einen eigenen Hook mit dauerhafter Stundengrenze (denied-access.ts).
  */
 
 import { BRAND } from "../../brand";
+import { authorizeBearer } from "../http-security";
 import { voiceAgentName } from "../voice-agent-name";
 import type { ToolUse, TurnTools } from "../turn-tools";
 import { classifyTurn, EFFORTS, type Effort } from "../voice-brain/plan";
@@ -23,6 +27,8 @@ import { isolatedVoiceStyle, voiceStyle } from "../voice-brain/style";
 import { TagFilter } from "../voice-brain/tags";
 import { callIdsFrom, type CallIds } from "../phone/bridge-note";
 import { streamAnthropic, type AContent, type AnthropicToolDef, type AnthropicTurn, type Sinks } from "../voice-brain/backends/anthropic";
+import { isPinConfirmed, NOT_VERIFIED_NOTE, PROVIDER_TOOLS, type PinConfirmed } from "./access";
+import { reportDeniedAccess, type DeniedAccessNotifier } from "./denied-access";
 
 export type { AContent, AnthropicToolDef, AnthropicTurn } from "../voice-brain/backends/anthropic";
 export type { Effort, TurnPlan } from "../voice-brain/plan";
@@ -39,7 +45,7 @@ export interface BridgeEnv {
   VOICE_AGENT_NAME?: string;
   /** Freigeschaltete Rufnummern, kommagetrennt (Default in voice-bridge.ts: USER_PHONE_NUMBER) */
   VOICE_ALLOWED_CALLERS?: string;
-  /** "true": Gespraeche ohne Rufnummer (Web, Widget, fehlende Header) zulassen. Default: abweisen */
+  /** "true": ohne Rufnummer nur neutrale Gespräche zulassen. Default: abweisen. Nie ein persönlicher Nachweis. */
   VOICE_ALLOW_UNIDENTIFIED?: string;
   /** Laendervorwahl fuer nationale Nummern wie 0151..., Default 49 */
   VOICE_DEFAULT_COUNTRY_CODE?: string;
@@ -69,9 +75,15 @@ export interface RecipeScope {
   saveTurn?: (userText: string, assistantText: string, conversationId?: string) => Promise<void>;
   /** Zusatz für die Zeile im Log, ohne Inhalte */
   logNote?: string;
+  /** Persönliche Stufe angefragt, aber mangels Nachweis nicht erteilt. */
+  personalDenied?: boolean;
 }
 
 export interface BridgeHooks {
+  /** Wie im Rezeptweg: bestätigte PIN je Gespräch. Produktiv erst mit SA3-2. */
+  pinConfirmed?: PinConfirmed;
+  /** Maskierte Meldung; der Anschluss begrenzt den Versand über alle Gespräche. */
+  personalAccessDenied?: DeniedAccessNotifier;
   /** Rezept zur Kennung aus x-tybo-rezept. null: unbekannt, das Gespräch bekommt die Absage. */
   resolveRecipe?: (kennung: string, caller: RecipeCaller) => Promise<RecipeScope | null>;
   reserveRequest?: () => (actualUsd?: number) => void;
@@ -242,6 +254,8 @@ export interface CallerVerdict {
   ok: boolean;
   /** Eine gemeldete Nummer steht auf der Freigabeliste (anders als ok nie durch VOICE_ALLOW_UNIDENTIFIED) */
   numberAllowed: boolean;
+  /** Nur das angerufene Ziel zählt auf dem Altweg als ausgehender Anruf. */
+  calledNumberAllowed: boolean;
   /** Fuers Log: welche Nummern ElevenLabs gemeldet hat */
   caller: string;
   called: string;
@@ -249,9 +263,10 @@ export interface CallerVerdict {
 }
 
 /**
- * Freigabe, wenn eine Seite des Gespraechs eine freigeschaltete Nummer ist: eingehend
- * ruft der Nutzer an (caller), ausgehend ruft tybo ihn an (called). Ohne jede Rufnummer
- * (Web, Widget, Header nicht eingerichtet) nur mit VOICE_ALLOW_UNIDENTIFIED=true.
+ * Zulassung zum Gespräch, noch kein persönlicher Nachweis: Eine Seite muss auf
+ * der Liste stehen. Ohne jede Nummer nur mit VOICE_ALLOW_UNIDENTIFIED=true.
+ * numberAllowed bleibt für Rezepte unverändert; calledNumberAllowed trennt auf
+ * dem Altweg das ausgehende Ziel von der fälschbaren Absendernummer.
  */
 export function checkCaller(headers: Headers, env: BridgeEnv): CallerVerdict {
   const cc = env.VOICE_DEFAULT_COUNTRY_CODE || "49";
@@ -267,7 +282,7 @@ export function checkCaller(headers: Headers, env: BridgeEnv): CallerVerdict {
   const numbers = [caller, called].filter(Boolean);
   const numberAllowed = numbers.some((n) => allowed.has(n));
   const ok = numbers.length ? numberAllowed : env.VOICE_ALLOW_UNIDENTIFIED === "true";
-  return { ok, numberAllowed, caller, called, channel };
+  return { ok, numberAllowed, calledNumberAllowed: allowed.has(called), caller, called, channel };
 }
 
 /** Kopf, den tybo beim Anlegen eines Agenten aus einem Rezept setzt (src/lib/voice-agents/elevenlabs.ts) */
@@ -324,10 +339,8 @@ export async function handleBridge(
   if (req.method !== "POST" || !url.pathname.endsWith("/chat/completions")) {
     return new Response("not found", { status: 404 });
   }
-  const auth = req.headers.get("authorization") ?? "";
-  if (!env.VOICE_BRIDGE_TOKEN || auth !== `Bearer ${env.VOICE_BRIDGE_TOKEN}`) {
-    return new Response("unauthorized", { status: 401 });
-  }
+  const denied = authorizeBearer(req, env.VOICE_BRIDGE_TOKEN);
+  if (denied) return denied;
 
   const body = (await req.json()) as OARequest;
   const envModel = env.VOICE_MODEL || "claude-opus-5";
@@ -353,16 +366,18 @@ export async function handleBridge(
       return rejectResponse(body, envModel, "Unbekanntes Rezept");
     }
   } else if (!verdict.ok) {
-    console.warn(
-      `[bridge] Abgewiesen: kanal=${verdict.channel} anrufer=${verdict.caller || "-"} angerufen=${verdict.called || "-"}` +
-        (verdict.caller || verdict.called ? "" : " (keine Rufnummer: Header fehlen oder Web-Gespraech)")
-    );
+    background(reportDeniedAccess(verdict, verdict.caller || verdict.called ? "number" : "unidentified", hooks.personalAccessDenied));
     return rejectResponse(body, envModel);
   }
   const model = scope?.model ?? envModel;
-  // Ohne Rezept und mit Stufe voll: der ganze tybo-Kontext. Sonst weder Kontext noch Verlauf noch Merk-Tags.
-  const personal = !scope || scope.level === "voll";
-  const deepAllowed = scope ? scope.deepThink : true;
+  // Auf dem Altweg beweist nur das angerufene Ziel oder Nummer plus Gesprächs-PIN den Nutzer.
+  // Sind beide Nummern freigeschaltet, zählt das angerufene Ziel weiterhin als ausgehend.
+  const personal = scope ? scope.level === "voll" : verdict.calledNumberAllowed ||
+    (verdict.numberAllowed && isPinConfirmed(callIds.conversationId, hooks.pinConfirmed));
+  const deepAllowed = scope ? scope.deepThink : personal;
+  if ((!scope && !personal) || scope?.personalDenied) {
+    background(reportDeniedAccess(verdict, verdict.caller || verdict.called ? "proof" : "unidentified", hooks.personalAccessDenied));
+  }
   const logTag = scope ? ` rezept=${scope.kennung} stufe=${scope.level}${scope.logNote ? ` ${scope.logNote}` : ""}` : "";
   const fallback = (EFFORTS.includes(env.VOICE_DEFAULT_EFFORT as Effort) ? env.VOICE_DEFAULT_EFFORT : "medium") as Effort;
   const lastUser = [...body.messages].reverse().find((m) => m.role === "user");
@@ -386,12 +401,13 @@ export async function handleBridge(
   // Hat der Nutzer ausdruecklich um Nachdenken gebeten (high), will er die Antwort jetzt hoeren:
   // dann kein deep_think anbieten, sonst vertagt Opus nach 20 s Denkzeit auf Telegram.
   const thinkNow = plan.effort !== "medium" && plan.effort !== "low";
-  // Die Anfrage kommt von aussen: Mit Rezept zählt nur, was das Rezept nennt
-  const requestTools = toAnthropicTools(body.tools).filter((t) => !scope || scope.tools.includes(t.name));
+  // Die Anfrage kommt von außen: neutral sind nur Auflegen und Sprachwechsel erlaubt.
+  const allowedTools = scope ? scope.tools : personal ? null : PROVIDER_TOOLS;
+  const requestTools = toAnthropicTools(body.tools).filter((t) => !allowedTools || allowedTools.includes(t.name));
   // Was das Modell an ElevenLabs weitergeben darf. Ruft es trotzdem etwas anderes auf
   // (frei erfunden oder aus dem Verlauf), geht weder Name noch Argument hinaus.
-  // null: ohne Rezept wie vor den Rezepten.
-  const externalAllowed = scope ? new Set(requestTools.map((t) => t.name)) : null;
+  // null: nachgewiesenes persönliches Gespräch ohne Rezept.
+  const externalAllowed = allowedTools ? new Set(requestTools.map((t) => t.name)) : null;
   const tools: AnthropicToolDef[] = [...requestTools, ...localTools, ...(thinkNow || !deepAllowed ? [] : [DEEP_THINK_TOOL])];
   const thinkNowHint = thinkNow ? (personal ? THINK_NOW_HINT : THINK_NOW_HINT_ISOLATED) : "";
 
@@ -505,7 +521,7 @@ export async function handleBridge(
         const system = (
           scope
             ? [context, callNote, personal ? voiceStyle({ agentName: scope.name, channel: "phone" }) : isolatedVoiceStyle(), thinkNowHint, scope.prompt]
-            : [context, callNote, agentSystem, voiceStyle({ agentName: voiceAgentName(env), channel: "phone" }), thinkNowHint]
+            : [context, callNote, agentSystem, personal ? voiceStyle({ agentName: voiceAgentName(env), channel: "phone" }) : isolatedVoiceStyle(), thinkNowHint, personal ? "" : NOT_VERIFIED_NOTE]
         )
           .filter(Boolean)
           .join("\n\n");

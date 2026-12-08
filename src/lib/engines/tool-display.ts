@@ -1,5 +1,5 @@
 /** Reine Darstellung der bereinigten Bestandsdaten, gemeinsam für Chat und Prüfbericht. */
-import { toolGapsResponse, type EngineTools, type ToolGapId, type ToolGaps, type ToolItem } from "../../web/tool-parity-types";
+import { agyInventoryLines, SKILL_STATUS_TEXT, TOOL_ORIGIN_TEXT, toolGapText, toolGapsResponse, type EngineTools, type ToolGapId, type ToolGaps, type SkillItem } from "../../web/tool-parity-types";
 import { safeMcpName } from "./codex-mcp";
 import { safeSkillName } from "./tool-parity";
 import type { EngineId } from "./types";
@@ -24,26 +24,35 @@ export function hasToolGaps(gaps: ToolGaps): boolean {
   return !!(gaps.mcp.length || gaps.skills.length || gaps.hints.length || gaps.fixed.length || gaps.notes);
 }
 
-export interface MotorToolsEntry { engine: EngineId; label: string; tools?: EngineTools }
+export interface MotorToolsEntry { engine: EngineId; label: string; tools?: EngineTools; ready?: boolean; message?: string }
 
 const NOTES_TEXT = { self: "im Motor", passed: "von tybo", none: "keine vorhanden", off: "nicht mitgegeben" } as const;
-const originText = (origin: ToolItem["origin"]) => origin === "tybo" ? "von tybo" : "im Motor";
+const originText = (origin: SkillItem["origin"]) => TOOL_ORIGIN_TEXT[origin];
 
-function toolDetails(entry: MotorToolsEntry, skillNames: boolean, otherNames: boolean): string {
-  if (!entry.tools) return `${entry.label}\n${MOTOR_TOOL_TEXT.toolsUnknown}`;
-  const { inventory, gaps } = entry.tools;
+export function toolDetails(entry: MotorToolsEntry, skillNames = true, otherNames = true, separateItems = false): string {
   const lines = [entry.label];
+  if (entry.ready === false) lines.push(`Nicht bereit${entry.message ? `: ${entry.message}` : ""}`);
+  if (!entry.tools) return [...lines, MOTOR_TOOL_TEXT.toolsUnknown].join("\n");
+  const { inventory, gaps } = entry.tools;
   if (inventory.state === "unknown") lines.push(MOTOR_TOOL_TEXT.inventoryUnknown);
-  const items = (label: string, values: ToolItem[], names: boolean, safe: (name: string) => string) => {
-    if (names) lines.push(`${label}: ${values.map(item => `${safe(item.name)} (${originText(item.origin)})`).join(", ") || "keine"}`);
-    else lines.push(`${label}: ${values.filter(v => v.origin === "tybo").length} von tybo, ${values.filter(v => v.origin === "engine").length} im Motor`);
+  const items = (label: string, values: SkillItem[], names: boolean, safe: (name: string) => string) => {
+    if (names) {
+      const descriptions = values.map(item => `${safe(item.name)} (${originText(item.origin)}${item.status ? `, ${SKILL_STATUS_TEXT[item.status]}` : ""}${item.reason ? `: ${toolGapText(item.reason, entry.engine)}` : ""})`);
+      lines.push(...(separateItems && descriptions.length ? descriptions : [descriptions.join(", ") || "keine"]).map(text => `${label}: ${text}`));
+    }
+    else lines.push(`${label}: ${Object.entries(TOOL_ORIGIN_TEXT).map(([origin, text]) => `${values.filter(v => v.origin === origin).length} ${text}`).filter((_, i) => i < 2 || values.some(v => v.origin === Object.keys(TOOL_ORIGIN_TEXT)[i])).join(", ")}`);
   };
   items("MCP-Server", inventory.mcp, otherNames, safeMcpName);
   items("Skills", inventory.skills, skillNames, safeSkillName);
   lines.push(`Notizen: ${NOTES_TEXT[inventory.notes]}`);
+  if (entry.engine === "agy") lines.push(...agyInventoryLines(inventory));
   if (entry.engine === "claude") return [...lines, MOTOR_TOOL_TEXT.baseline].join("\n");
-  const response = toolGapsResponse(gaps);
+  const response = toolGapsResponse(gaps, entry.engine);
   const grouped = (label: string, values: { name: string; reason: string; text: string }[], names: boolean, safe: (name: string) => string) => {
+    if (separateItems) {
+      lines.push(...values.map(value => `${label} (${safe(value.name)}): ${value.text}`));
+      return;
+    }
     const groups = new Map<string, { text: string; names: string[] }>();
     for (const value of values) {
       const group = groups.get(value.reason) ?? { text: value.text, names: [] };
@@ -53,11 +62,11 @@ function toolDetails(entry: MotorToolsEntry, skillNames: boolean, otherNames: bo
     for (const group of groups.values()) lines.push(`${label} (${names ? group.names.join(", ") : group.names.length}): ${group.text}`);
   };
   grouped("Fehlende MCP-Server", response.mcp, otherNames, safeMcpName);
-  grouped("Fehlende Skills", response.skills, skillNames, safeSkillName);
+  grouped(entry.engine === "agy" ? "Skill-Hinweise" : "Fehlende Skills", response.skills, skillNames, safeSkillName);
   grouped("Hinweise", response.hints, otherNames, safeMcpName);
   if (gaps.notes) lines.push(MOTOR_TOOL_TEXT.notesMissing);
   lines.push(...response.fixed.map(gap => gap.text));
-  lines.push(gaps.plugins === null ? MOTOR_TOOL_TEXT.pluginsUnknown : `Plugins von Claude Code: ${gaps.plugins}`);
+  if (entry.engine !== "agy") lines.push(gaps.plugins === null ? MOTOR_TOOL_TEXT.pluginsUnknown : `Plugins von Claude Code: ${gaps.plugins}`);
   return lines.join("\n");
 }
 

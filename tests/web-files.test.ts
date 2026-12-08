@@ -1,6 +1,6 @@
 // Download von Dateien aus Meldungen (Issue #47, Schritt 2): GET /api/files/<id>
 // nur angemeldet, nur mit festgehaltenem Eintrag, nur aus der Ablage, immer als
-// Anhang; inline mit ?inline=1 nur Bilder, Audio, Video und HTML in der Sandbox.
+// Anhang; inline mit ?inline=1 nur Bilder, Audio, Video, HTML und PDF in der Sandbox.
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { reads } from "./supabase-direct";
 
 import type { DisplayOnlyPageOptions } from "../src/lib/store/types";
-import { contentDisposition, type FileSource } from "../src/web/files";
+import { contentDisposition, SANDBOXED_PDF_CSP, type FileSource } from "../src/web/files";
 import { createFileSource } from "../src/web/bot-files";
 import type { NoticeFile } from "../src/web/notice";
 import { createWebServer, SECURITY_HEADERS, type WebServer } from "../src/web/server";
@@ -253,6 +253,46 @@ describe("GET /api/files/<id>", () => {
       const res = await ctx.get(`/api/files/${id}?inline=1`);
       expect(res.headers.get("content-disposition")).toStartWith("attachment;");
       expect(res.headers.get("content-type")).toBe("application/octet-stream");
+    }
+  });
+
+  test("PDF mit ?inline=1 im Betrachter, in strenger Sandbox, ohne inline als Anhang (Issue #1013)", async () => {
+    const ctx = await start();
+    const id = await ctx.add("bericht über.pdf", "%PDF-1.7\nInhalt", "application/pdf");
+    const inline = await ctx.get(`/api/files/${id}?inline=1`);
+    expect(inline.status).toBe(200);
+    expect(await inline.text()).toBe("%PDF-1.7\nInhalt");
+    expect(inline.headers.get("content-type")).toBe("application/pdf");
+    expect(inline.headers.get("content-disposition")).toBe(contentDisposition("inline", "bericht über.pdf"));
+    expect(inline.headers.get("x-content-type-options")).toBe("nosniff");
+    const csp = inline.headers.get("content-security-policy")!;
+    expect(csp).toBe(SANDBOXED_PDF_CSP);
+    // sandbox ohne jede Freigabe: kein Ursprung, keine Skripte, keine Navigation
+    expect(csp).toStartWith("sandbox;");
+    expect(csp).not.toContain("allow-");
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(inline.headers.get("x-frame-options")).toBe("DENY");
+    expect(inline.headers.get("cache-control")).toBe("no-store");
+    const plain = await ctx.get(`/api/files/${id}`);
+    expect(plain.headers.get("content-disposition")).toStartWith("attachment;");
+    expect(plain.headers.get("content-type")).toBe("application/octet-stream");
+    expect(plain.headers.get("content-security-policy")).toBe(SECURITY_HEADERS["Content-Security-Policy"]!);
+  });
+
+  test("PDF-Endung mit fremdem Inhalt, abweichendem Typ oder anderer Endung: kein inline (Issue #1013)", async () => {
+    const ctx = await start();
+    const fake = await ctx.add("tarn.pdf", "<html><script>alert(1)</script></html>", "application/pdf");
+    const almost = await ctx.add("fast.pdf", " %PDF-1.4 mit Leerzeichen davor", "application/pdf");
+    const short = await ctx.add("kurz.pdf", "%PDF", "application/pdf");
+    const wrongMime = await ctx.add("echt.pdf", "%PDF-1.4", "application/octet-stream");
+    const wrongName = await ctx.add("echt.txt", "%PDF-1.4", "application/pdf");
+    for (const id of [fake, almost, short, wrongMime, wrongName]) {
+      const res = await ctx.get(`/api/files/${id}?inline=1`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-disposition")).toStartWith("attachment;");
+      expect(res.headers.get("content-type")).toBe("application/octet-stream");
+      expect(res.headers.get("content-security-policy")).toBe(SECURITY_HEADERS["Content-Security-Policy"]!);
     }
   });
 

@@ -9,7 +9,7 @@
  *
  * Entfernt werden alle Namen aus .env.example (auch auskommentierte), dazu
  * TYBO_*, WEB_*, die Variablen der Claude-CLI (CLAUDECODE, CLAUDE_*) und
- * die entfallenen CONVEX_* und USE_AGENT_SDK.
+ * AGY_* sowie die entfallenen CONVEX_* und USE_AGENT_SDK.
  * PATH, HOME und die übrige Umgebung bleiben.
  *
  * Außerdem gilt für die Grenze gleichzeitiger Aufträge ein fester
@@ -54,10 +54,12 @@ import { resetClaudeAvailabilityForTests } from "../src/lib/claude-availability"
 import { resetEngineShutdownForTests } from "../src/lib/engines/calls";
 import { resetCodexMcpLogForTests } from "../src/lib/engines/codex";
 import { setCodexMcpInputsForTests, setCodexMcpReaderForTests } from "../src/lib/engines/codex-mcp";
+import { setAgyMcpInputsForTests, setAgyMcpReaderForTests } from "../src/lib/engines/agy-mcp";
+import { setAgySkillReadersForTests } from "../src/lib/engines/agy-skills";
 import { setToolParityReadersForTests } from "../src/lib/engines/tool-parity";
 import { PROJECT_ROOT } from "../src/lib/env";
 import { resetAgentCapacity } from "../src/lib/execution-context";
-import { setClaudeNotesSourceForTests } from "../src/lib/prompt-builder";
+import { setAgyRulesSourceForTests, setClaudeNotesSourceForTests } from "../src/lib/prompt-builder";
 import { resetStore } from "../src/lib/store";
 import { resetSupabaseClient } from "../src/lib/supabase";
 import { resetSupabaseAvailability } from "../src/lib/supabase-request";
@@ -68,8 +70,8 @@ export const TEST_TOTALMEM = () => 8 * GIB;
 
 // CONVEX_* und USE_AGENT_SDK stehen seit Issue #380 nicht mehr in .env.example,
 // eine alte .env kann sie aber noch vererben
-const PREFIXES = ["TYBO_", "WEB_", "CLAUDE_", "CONVEX_"];
-const EXTRA = ["CLAUDECODE", "USE_AGENT_SDK"];
+const PREFIXES = ["TYBO_", "WEB_", "CLAUDE_", "CONVEX_", "AGY_"];
+const EXTRA = ["CLAUDECODE", "USE_AGENT_SDK", "GH_REPO", "GH_HOST"];
 
 export function inheritedNames(example: string, env: Record<string, string | undefined>): string[] {
   const names = new Set<string>(EXTRA);
@@ -118,16 +120,25 @@ beforeEach(() => {
   process.env.TYBO_MESSAGE_QUEUE_PATH = join(messageQueueDir, `queue-${switchTestNo}.sqlite`);
   // Auch Codex-Turns mit nur teilweise ersetzten Prompt-Quellen bleiben vom echten ~/.claude fern.
   setClaudeNotesSourceForTests(() => "");
+  setAgyRulesSourceForTests(() => "");
   // MCP-Anbindung: weder private MCP-Dateien noch Credentials oder .env lesen.
   // Jeder Test beginnt leer; nur gezielte MCP-Tests setzen eigene Quellen ein.
   const missingFile = () => { throw Object.assign(new Error("Testdatei fehlt"), { code: "ENOENT" }); };
+  setAgySkillReadersForTests({ text: missingFile, children: missingFile, stat: missingFile,
+    lstat: missingFile, realpath: missingFile, head: () => undefined });
   // Eine leere Projektdatei unterdrückt auch den eingebauten MCP-Standard.
   const projectMcpFiles = [join("/test-projekt", "config", "mcp-servers.json"), join(PROJECT_ROOT, "config", "mcp-servers.json")];
   const mcpText = (path: string) => projectMcpFiles.includes(path) ? '{"servers":{}}' : missingFile();
   setCodexMcpReaderForTests(mcpText);
+  setAgyMcpReaderForTests(mcpText);
+  setAgyMcpInputsForTests({ parentEnv: () => ({}), projectRoot: () => "/test-projekt",
+    settings: () => ({}), lookup: () => undefined, secrets: () => [] });
   // Der Werkzeugbestand ersetzt auch seine Plan-Umgebung, ohne den globalen MCP-Leser zu ändern (Issue #665).
   setToolParityReadersForTests({ text: mcpText, children: missingFile, stat: missingFile,
-    inspectSkills: missingFile, planEnv: () => ({}) });
+    agySkills: () => ({ state: "ok", skills: [], links: [], limits: [] }),
+    agyRules: () => ({ section: "", inventory: { sources: [], claude: "none", conflict: false, truncated: false }, state: "ok" }),
+    agyNotes: () => ({ text: "", status: "missing", truncated: false }), contextSecrets: () => [],
+    inspectSkills: missingFile, planEnv: () => ({}), agyPlanEnv: () => ({}) });
   setCodexMcpInputsForTests({ parentEnv: () => ({}), projectRoot: () => "/test-projekt",
     settings: () => ({}), lookup: () => undefined, secrets: () => [] });
   resetCodexMcpLogForTests();

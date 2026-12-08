@@ -201,6 +201,48 @@ describe("Erkennung", () => {
     expect(prompt).toContain("Angebote ohne Entscheidung des Nutzers");
   });
 
+  test("der Prompt schließt Statuslisten, Rückfragen zum eigenen Ablauf und schon Erledigtes aus; echte Entscheidungen bleiben", () => {
+    const prompt = buildThreadsPrompt({ reply: REPLY, userText: "x", now: NOW, timeZone: "Europe/Berlin" });
+    expect(prompt).toContain("Statuslisten, Zusammenfassungen und Aufzählungen offener Punkte");
+    expect(prompt).toContain("eine Liste ist keine Frage");
+    expect(prompt).toContain("Rückfragen zum eigenen Gedächtnis, zu eigenen Einstellungen oder zum eigenen Ablauf");
+    expect(prompt).toContain("Soll ich mir das merken?");
+    expect(prompt).toContain("Fragen zu etwas, das der Assistent in derselben Antwort schon erledigt hat oder ohnehin weiterführt");
+    expect(prompt).toContain("Im Zweifel nicht offen");
+    // Echte Entscheidungen zählen weiter
+    expect(prompt).toContain("Variante A oder B?");
+    expect(prompt).toContain("Soll ich den Job starten?");
+  });
+
+  // Fälle aus data/threads.json vom 29.11.2026: beide wurden zu Fäden und erinnerten an Erledigtes
+  test("Fall Nr. 18 (Rückfrage zum eigenen Gedächtnis): Antwort im Prompt, Attrappe sagt open false, kein Faden", async () => {
+    const reply = "Erledigt: tybo läuft ab sofort mit Opus 5.5 high, in config/settings.json eingetragen und als Fakt gespeichert.\n\nSoll die Umstellung auf Opus 5.5 high später erneut angesagt werden, damit sie im Gedächtnis festgehalten wird?";
+    expect(passesPrefilter(reply)).toBe(true);
+    const r = await detectThread(input(reply), deps(JSON.stringify({ open: false })));
+    expect(r).toEqual({ status: "none" });
+    expect(calls[0].prompt).toContain("Soll die Umstellung auf Opus 5.5 high später erneut angesagt werden");
+    expect(calls[0].prompt).toContain("Rückfragen zum eigenen Gedächtnis");
+    expect(await listOpenThreads()).toEqual([]);
+  });
+
+  test("Fall Nr. 15 (Statusliste): Antwort im Prompt, Attrappe sagt open false, kein Faden", async () => {
+    const reply = "Stand heute:\n\n- nota.win und audio.win: fertig gebaut\n- Regelzeit: drei Entscheidungen offen\n\nEntscheidungen bei Alex: Ja zur Live-Schaltung von nota.win und audio.win, Entscheidungen #247, #248, #249 in Regelzeit, App in App Store Connect anlegen. Sag Bescheid, wenn du so weit bist.";
+    expect(passesPrefilter(reply)).toBe(true);
+    const r = await detectThread(input(reply), deps(JSON.stringify({ open: false })));
+    expect(r).toEqual({ status: "none" });
+    expect(calls[0].prompt).toContain("Entscheidungen bei Alex: Ja zur Live-Schaltung");
+    expect(calls[0].prompt).toContain("eine Liste ist keine Frage");
+    expect(await listOpenThreads()).toEqual([]);
+  });
+
+  test("echte Entscheidung („Soll ich den Job starten?“) wird weiter zum Faden", async () => {
+    const reply = "Der Auftrag ist geschrieben und dauert etwa eine Stunde. Soll ich den Job starten?";
+    const json = JSON.stringify({ open: true, topic: "Job starten", context: "Auftrag liegt bereit.", question: "Soll ich den Job starten?", deadline: null });
+    const r = await detectThread(input(reply), deps(json));
+    expect(r.status).toBe("created");
+    expect((await listOpenThreads()).map(t => t.question)).toEqual(["Soll ich den Job starten?"]);
+  });
+
   test("Prompt bekommt höchstens 1.500 Zeichen Antwort und 500 Zeichen Nutzer-Nachricht", () => {
     const prompt = buildThreadsPrompt({ reply: `${"A".repeat(3000)}Ende?`, userText: `${"U".repeat(900)}Schluss`, now: NOW, timeZone: "UTC" });
     expect(prompt).not.toContain("A".repeat(1500));
@@ -356,6 +398,14 @@ describe("Zeitüberschreitung über den echten callAux-Weg", () => {
     const savedAux = process.env.AUX_MODEL_THREADS;
     delete process.env.AUX_MODEL_THREADS;
     setSpawnForTests(((options: { cmd: string[] }) => {
+      if (options.cmd.includes("--help")) return {
+        pid: 0, stdin: { write() {}, end() {} }, kill() {}, exited: Promise.resolve(0),
+        stdout: new ReadableStream<Uint8Array>({ start(c) {
+          c.enqueue(new TextEncoder().encode("--safe-mode --strict-mcp-config --tools --disable-slash-commands --setting-sources --no-session-persistence"));
+          c.close();
+        } }),
+        stderr: new ReadableStream<Uint8Array>({ start: c => c.close() }),
+      };
       spawned.push(options.cmd);
       let close!: () => void;
       let exit!: (code: number) => void;

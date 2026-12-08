@@ -10,13 +10,17 @@
  * - src/app/bot-web.ts: WebUI
  * - src/app/bot-start.ts: Startbanner und Hintergrunddienste
  * - src/app/hybrid.ts: Weiterleitung zwischen Server und eigenem Rechner
- * - src/lib/telegram-token-mask.ts: kein Bot-Token in der Ausgabe
+ * - src/lib/telegram-token-mask.ts: kein Bot-Token und kein Geheimnis in der Ausgabe
  *
  * Start: bun run start, auf einem Server bun run vps (--profile server,
  * Issue #352). Fehlt ein Kanal, startet nur der Einrichtungsmodus
  * im Browser (Entscheidung 0011); ohne Telegram läuft nur die WebUI
  * (Entscheidung 0021).
  */
+// Zuerst: Maske vor jeder Ausgabe (Issue #948), dann Zeitstempel an jeder
+// Logzeile (Issue #933), beides vor allen anderen Modulen
+import "./app/log-mask-install";
+import "./app/log-timestamps-install";
 import { join } from "node:path";
 import { loadEnv } from "./lib/env";
 import { logLegacyDatabaseNotice } from "./lib/legacy-database-notice";
@@ -72,9 +76,13 @@ import { botGroupId } from "./web/bot-telegram";
 import type { WebServer } from "./web/server";
 import type { LogLevel } from "./lib/store/types";
 import { installLogMask } from "./lib/telegram-token-mask";
+import { installLogTimestamps } from "./lib/log-timestamps";
 
-// Vor jeder Ausgabe (Issue #526): kein Bot-Token in console, stdout oder stderr
+// Vor jeder Ausgabe (Issue #526, #948): schon über log-mask-install.ts
+// eingeschaltet, hier ohne weitere Wirkung
 installLogMask();
+// Die Maske ersetzt die Konsole: Zeitstempel danach erneut davorsetzen (Issue #933)
+installLogTimestamps();
 
 const root = process.cwd();
 const env = process.env;

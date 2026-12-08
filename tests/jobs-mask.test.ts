@@ -1,7 +1,8 @@
 /**
  * Issue #103, Checkbox 4: Werte aus der .env erscheinen nie in einer
- * Job-Meldung (Log-Auszug, Bericht, Titel, Grund). Nur synthetische Werte
- * in einer Temp-.env, nie echte.
+ * Job-Meldung (Log-Auszug, Bericht, Titel, Grund). Seit Issue #919 gilt das
+ * für geheim benannte Variablen in jeder Länge, für die übrigen ab acht
+ * Zeichen. Nur synthetische Werte in einer Temp-.env, nie echte.
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
@@ -10,7 +11,7 @@ import { join } from "node:path";
 import { Parser, parseDocument } from "htmlparser2";
 import { textContent } from "domutils";
 import { createJobDeps, pumpMasked } from "../src/lib/jobs/default-deps";
-import { createStreamMasker, MASK, maskSecrets, projectSecrets, secretValues } from "../src/lib/jobs/mask";
+import { createStreamMasker, MASK, maskSecrets, MIN_PLAIN_LENGTH, projectSecrets, secretValues } from "../src/lib/jobs/mask";
 import { composeNotice, logTail } from "../src/lib/jobs/notice";
 import { sendAndRecord, type OutboxDeps } from "../src/lib/outbox";
 import { stripHtmlTags } from "../src/lib/telegram";
@@ -44,9 +45,10 @@ const secrets = () => projectSecrets(root, {});
 const allSecrets = Object.values(SYNTH);
 
 describe("secretValues und maskSecrets", () => {
-  test(".env: jeder Wert in jeder Länge", () => {
+  test(".env: geheim benannte Werte in jeder Länge, kurze übrige Werte nicht", () => {
     const values = secrets();
-    for (const v of [...allSecrets, ...Object.values(PLAIN)]) expect(values).toContain(v);
+    for (const v of allSecrets) expect(values).toContain(v);
+    for (const v of Object.values(PLAIN)) expect(values).not.toContain(v);
   });
 
   test("ein- und zweistellige Geheimnisse werden überall ersetzt, auch mitten im Wort", () => {
@@ -54,15 +56,39 @@ describe("secretValues und maskSecrets", () => {
     expect(maskSecrets("Q und xZjx und 1789", values)).toBe(`${MASK} und x${MASK}x und 1${MASK}89`);
   });
 
-  test("kurze übrige .env-Werte: auch innerhalb längerer Zeichenfolgen ersetzt", () => {
-    const values = secretValues({ WEB_ENABLED: "true", WEB_PORT: "3100", USER_LANG: "de", ACCESS_CODE: "Zj" });
-    expect(maskSecrets("läuft: true, Port 3100, Sprache de; oder 31000 und untrue, code=xZjx", values)).toBe(
-      `läuft: ${MASK}, Port ${MASK}, Sprache ${MASK}; o${MASK}r ${MASK}0 und un${MASK}, co${MASK}=x${MASK}x`,
-    );
+  test("Issue #919: eine einstellige Zahl aus der .env zerstört keine Preise mehr", () => {
+    const values = secretValues({ MAX_AGENT_PROCESSES: "1", SESSION_IDLE_HOURS: "5" });
+    expect(values).toEqual([]);
+    const text = "Preis 4.095 €, Länge 1:42, Modell claude-opus-5-5";
+    expect(maskSecrets(text, values)).toBe(text);
+  });
+
+  test("kurze übrige .env-Werte (Schalter, Port, Vorname, Sprache) bleiben stehen", () => {
+    const values = secretValues({ WEB_ENABLED: "true", WEB_PORT: "3100", USER_NAME: "Synthi", USER_LANG: "de", ACCESS_CODE: "Zj" });
+    const text = "läuft: true, Port 3100, Synthi, Sprache de; oder 31000 und untrue, code=xZjx";
+    expect(maskSecrets(text, values)).toBe(text);
+  });
+
+  test("kurzer Wert unter geheimem Namen bleibt maskiert, auch mitten im Wort", () => {
+    const values = secretValues({ X_TOKEN: "abc", WEB_PORT: "3100" });
+    expect(maskSecrets("abc und xabcx, Port 3100", values)).toBe(`${MASK} und x${MASK}x, Port 3100`);
+  });
+
+  test("lange übrige .env-Werte (Telefonnummer, Adresse) bleiben maskiert", () => {
+    const values = secretValues({ OWNER_PHONE: "+49 170 0000001", HOME_ADDRESS: "Musterweg 1, 99999 Synthstadt" });
+    expect(maskSecrets("Ruf +49 170 0000001 an, Musterweg 1, 99999 Synthstadt", values)).toBe(`Ruf ${MASK} an, ${MASK}`);
+  });
+
+  test(`Grenze: übrige Werte ab ${MIN_PLAIN_LENGTH} Zeichen, Leerraum am Rand zählt nicht`, () => {
+    const values = secretValues({ SEVEN: "abcdefg", EIGHT: "abcdefgh", PADDED: "  wxyz12  " });
+    expect(values).not.toContain("abcdefg");
+    expect(values).toContain("abcdefgh");
+    expect(values).not.toContain("wxyz12");
+    expect(maskSecrets("abcdefg abcdefgh", values)).toBe(`abcdefg ${MASK}`);
   });
 
   test("unsichtbare Zeichen fallen vor dem Maskieren weg: ein durch U+200B und Co. getrennter Wert bleibt verborgen", () => {
-    const values = secretValues({ SOME_TOKEN: "synth-token-123456", ACCESS_CODE: "Zj" });
+    const values = secretValues({ SOME_TOKEN: "synth-token-123456", ACCESS_TOKEN: "Zj" });
     const text = "a synth-token-\u200b123456 b Z\u2060j c s\uFEFFynth-token-12345\u{E0100}6";
     expect(maskSecrets(text, values)).toBe(`a ${MASK} b ${MASK} c ${MASK}`);
   });
@@ -94,7 +120,7 @@ describe("secretValues und maskSecrets", () => {
 });
 
 describe("Maskierung in Stücken (job.log)", () => {
-  const values = secretValues({ LONG_TOKEN: "synth-geheim-0123456789", ONE_KEY: "Q", WEB_PORT: "3100" });
+  const values = secretValues({ LONG_TOKEN: "synth-geheim-0123456789", ONE_KEY: "Q", PORT_SECRET: "3100" });
   const text = "Start Q\nToken synth-geheim-0123456789 und Port 3100, nicht 31000\nsynth-geheim-0123456789Q3100\nEnde 3100";
 
   test("jede Aufteilung ergibt dasselbe wie maskSecrets am Stück", () => {
@@ -131,7 +157,7 @@ describe("Gespeicherte Logs ohne Werte aus .env", () => {
     const scripts: [string, string[]][] = [
       [
         "printf 'A 111111:SYNTH-bot'; sleep 0.2; printf '%s ende\\n' '-token-Abc'; echo 'Nutzer 987654321 Port 3100'",
-        [`A ${MASK} ende\nNutzer ${MASK} Port ${MASK}\n`],
+        [`A ${MASK} ende\nNutzer ${MASK} Port 3100\n`],
       ],
       ["printf 'fehler sk-or-synth-01' >&2; sleep 0.2; printf '23456789 und Q und Zj\\n' >&2", [`fehler ${MASK} und ${MASK} und ${MASK}\n`]],
     ];
@@ -329,7 +355,7 @@ describe("Tatsächlich versendeter Text (echtes sendAndRecord, HTTP abgefangen)"
   afterAll(done);
   const TOKEN = "synth-token-123456";
   const SIGN = "synth+key/123=456";
-  writeFileSync(join(r, ".env"), `SOME_TOKEN=${TOKEN}\nACCESS_CODE=Zj\nWEB_PORT=3100\nSIGN_KEY=${SIGN}\n`);
+  writeFileSync(join(r, ".env"), `SOME_TOKEN=${TOKEN}\nACCESS_TOKEN=Zj\nPORT_SECRET=3100\nSIGN_KEY=${SIGN}\n`);
   const values = () => projectSecrets(r, {});
   const shown = [TOKEN, "Zj", "3100", SIGN];
 

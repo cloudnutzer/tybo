@@ -5,6 +5,8 @@
  * 1. Fakten und Ziele kamen mit select=* aus der Tabelle memory, also samt
  *    embedding (1.536 Zahlen, rund 19 KB je Fakt). Bei 945 Fakten wog eine
  *    Faktenliste rund 19 MB, und jeder Prompt lädt sie.
+ *    Issue #807 ergänzt Lesen per ID für die Auswahl bei /forget, /done und
+ *    /cancel: auch dabei nur die benötigten Spalten, ohne Vektor.
  * 2. Die Jobs-Ansicht schlug je Job den Titel des Gesprächs nach und baute
  *    dafür jedes Mal die ganze Telegram-Liste samt letzter Aktivität aus der
  *    Datenbank. Der Browser lädt die Ansicht bei jeder neuen Telegram-Nachricht
@@ -98,8 +100,28 @@ describe("Fakten und Ziele kommen ohne Vektor", () => {
     expect(JSON.stringify(goals)).not.toContain("embedding");
   });
 
-  test("Datenbank vor der Archiv-Migration: Fakten kommen weiter, mit den Spalten von damals", async () => {
+  test.each([
+    ["fact", "2", FACT_COLUMNS],
+    ["goal", "4", GOAL_COLUMNS],
+  ] as const)("Lesen per ID (%s): nur die benötigten Spalten, ohne Vektor", async (type, id, columns) => {
+    const fake = table();
+    const entry = await freshMemory().entryById(type, id);
+    expectLean(fake, columns);
+    const row = fake.table.find(row => row.id === id)!;
+    expect(entry).toMatchObject({ id, type, content: row.content, created_at: row.created_at });
+    expect(entry).not.toHaveProperty("embedding");
+    expect(Object.keys(entry!).sort()).toEqual(sent(columns).split(",").sort());
+    expect(fake.tableRequests()).toHaveLength(1);
+    const params = fake.tableRequests()[0].url.searchParams;
+    expect(params.get("id")).toBe(`eq.${id}`);
+    expect(params.get("type")).toBe(`eq.${type}`);
+    expect(params.get("limit")).toBe("1");
+    expect(params.get("archived_at")).toBe(type === "fact" ? "is.null" : null);
+  });
+
+  test.each(["Faktenliste", "Lesen per ID"])("Datenbank vor der Archiv-Migration: %s mit den Spalten von damals", async mode => {
     const selects: string[] = [];
+    const fact = { id: "7", type: "fact", content: "wohnt in Köln", created_at: "2026-09-01T08:00:00.000Z" } as const;
     const fake = useFakeSupabase({
       respond(request) {
         if (request.url.origin !== FAKE_SUPABASE_URL || request.url.pathname !== "/rest/v1/memory") return undefined;
@@ -110,12 +132,23 @@ describe("Fakten und Ziele kommen ohne Vektor", () => {
         if (params.has("archived_at") || /archived_at|revised_at/.test(select)) {
           return new Response(JSON.stringify({ code: "42703", message: "column does not exist" }), { status: 400, headers: { "Content-Type": "application/json" } });
         }
-        return new Response(JSON.stringify([{ id: 7, type: "fact", content: "wohnt in Köln", created_at: "2026-09-01T08:00:00.000Z" }]), { status: 200, headers: { "Content-Type": "application/json" } });
+        return new Response(JSON.stringify([fact]), { status: 200, headers: { "Content-Type": "application/json" } });
       },
     });
     cleanups.push(() => fake.restore());
-    expect((await freshMemory().facts()).map(f => f.content)).toEqual(["wohnt in Köln"]);
+    const memory = freshMemory();
+    if (mode === "Lesen per ID") expect(await memory.entryById("fact", "7")).toEqual(fact);
+    else expect(await memory.facts()).toEqual([fact]);
     expect(selects).toEqual([sent(FACT_COLUMNS), "id,type,content,created_at"]);
+    const requests = fake.requests.filter(r => r.url.pathname === "/rest/v1/memory");
+    expect(requests.map(r => r.url.searchParams.get("archived_at"))).toEqual(["is.null", null]);
+    for (const { url } of requests) {
+      expect(url.searchParams.get("type")).toBe("eq.fact");
+      if (mode === "Lesen per ID") {
+        expect(url.searchParams.get("id")).toBe("eq.7");
+        expect(url.searchParams.get("limit")).toBe("1");
+      }
+    }
   });
 });
 

@@ -47,7 +47,7 @@ describe("eigene Repos: keine Nachfrage", () => {
     "gh issue list -R cloudnutzer/tybo 2>/dev/null > /tmp/liste.txt",
     "gh issue view 3 -R cloudnutzer/tybo # alter Kommentar: gh api repos/fremd/x",
     "/opt/homebrew/bin/gh issue list -R cloudnutzer/tybo",
-    "gh auth status && gh run list && gh repo clone cloudnutzer/tybo",
+    "gh issue close 1 -R cloudnutzer/y --comment -Rfremd/x",
     // Werte bekannter Optionen und das Optionsende verdecken kein echtes -R
     "gh issue view 3 --comments -R cloudnutzer/tybo",
     'gh issue list --search "-Rfremd/x" -R cloudnutzer/tybo',
@@ -88,6 +88,7 @@ describe("fremde oder unklare Repos: Nachfrage", () => {
     "gh api repos/fremd/x",
     "gh issue list",
     "gh pr view 12",
+    "gh auth status && gh run list && gh repo clone cloudnutzer/tybo",
     "gh issue list -R fremd/tybo",
     // genaue Besitzergrenzen
     "gh issue list -R cloudnutzer-evil/tybo",

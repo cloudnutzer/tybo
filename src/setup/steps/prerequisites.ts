@@ -29,7 +29,7 @@ import { stateFromCount, type SetupStep, type StatusItem } from "../model";
 import { versionOnly, type ClaudeRunContext } from "../providers";
 import { envValues, writeEnv } from "./common";
 import { engineItem, SETUP_ENGINE_LABELS, setupEngine, withoutClaudeText } from "../engine";
-import type { SelectableEngine } from "../../lib/settings";
+import type { ConfiguredEngine } from "../../lib/settings";
 
 /** Mindestversion wie in package.json (engines.bun) */
 export const MIN_BUN_VERSION = "1.3.10";
@@ -186,7 +186,7 @@ async function repoLink(ctx: SetupContext): Promise<RepoLink> {
 }
 
 interface Checks {
-  engine: SelectableEngine;
+  engine: ConfiguredEngine;
   items: StatusItem[];
   canConfirm: boolean;
 }
@@ -230,12 +230,12 @@ function required(items: StatusItem[]): StatusItem[] {
 }
 
 /** Was da ist, als Satz: „Bun, Claude CLI und Git“ bzw. mit dem eingestellten Motor */
-function presentText(engine: SelectableEngine): string {
+function presentText(engine: ConfiguredEngine): string {
   return engine === "claude" ? "Bun, Claude CLI und Git" : `Bun, ${SETUP_ENGINE_LABELS[engine]} und Git`;
 }
 
 /** Fehlt Claude Code als Motor, den Weg ohne Claude-Konto anhängen */
-function failedText(engine: SelectableEngine, failed: StatusItem[]): string {
+function failedText(engine: ConfiguredEngine, failed: StatusItem[]): string {
   const text = failed.map(i => i.detail).join(" ");
   const claudeFailed = failed.some(i => i.label === "Claude CLI" || i.label === "Claude-Anmeldung");
   return engine === "claude" && claudeFailed ? `${text} ${OTHER_ENGINE_HINT}` : text;

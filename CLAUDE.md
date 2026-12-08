@@ -1,19 +1,15 @@
 # tybo
 
-tybo ([tybo.ai](https://tybo.ai), Befehl `tybo`) ist ein Assistent, der rund um
-die Uhr läuft. Er nimmt Nachrichten aus Telegram, dem Browser (WebUI) und dem
-Terminal an, lässt sie von Claude Code beantworten und merkt sich Fakten, Ziele
-und Verlauf. Dazu gehören acht Agenten, Erinnerungen, Routinen, Check-ins, ein
-Morgenbriefing und Sprache. Name, Befehl, Domain und Repo stehen in
-`src/brand.ts` (`BRAND`); Variablen heißen `TYBO_*`, Dienste `ai.tybo.*`
-(launchd) bzw. `tybo-*` (PM2, systemd).
+tybo ([tybo.ai](https://tybo.ai), Befehl `tybo`) läuft rund um die Uhr für
+Telegram, WebUI und Terminal: acht Agenten mit Claude Code, Fakten, Zielen,
+Verlauf, Erinnerungen, Routinen, Check-ins, Briefing und Sprache.
+Name, Befehl, Domain und Repo: `src/brand.ts` (`BRAND`); Variablen `TYBO_*`,
+Dienste `ai.tybo.*` (launchd) bzw. `tybo-*` (PM2, systemd).
 
-Überblick und Betrieb: [`README.md`](README.md). Einrichtung Schritt für
-Schritt: [`docs/einrichtung.md`](docs/einrichtung.md). Was danach von Hand
-dazukommt: [`docs/erweiterungen.md`](docs/erweiterungen.md).
+[Überblick](README.md), [Einrichtung](docs/einrichtung.md),
+[Erweiterungen](docs/erweiterungen.md).
 
-Die Abschnitte bis „Erinnerungen“ gelten nur, wenn jemand tybo mit Claude Code
-einrichten will. Im laufenden Bot ist dafür nichts zu tun.
+Bis „Erinnerungen“: nur Einrichtung mit Claude Code, nichts für den laufenden Bot.
 
 ## Anmeldung von Claude Code
 
@@ -140,8 +136,7 @@ dem nächsten Start und ist als verspätet markiert. `/erinnerungen` listet,
 
 ## Regeln im Betrieb
 
-Diese Datei liest auch der laufende Bot: Jeder Claude-Subprozess startet im
-Projektordner. Für ihn gilt:
+Auch der laufende Bot liest diese Datei in jedem Claude-Subprozess:
 
 - **Neustart:** nie `launchctl kickstart`, `launchctl unload/load` oder
   `kill` gegen den Bot. Beim Beenden fallen alle Subprozesse, auch der, der
@@ -154,10 +149,11 @@ Projektordner. Für ihn gilt:
   `TYBO_TOPIC_ID` und `TYBO_CHAT_ID`, ohne sie der Direktchat. Über die
   Outbox (`src/lib/outbox.ts`) erscheint alles auch in der WebUI, ohne
   Telegram nur dort.
-- **Lange Aufträge** laufen als Hintergrund-Job (`bun run job start`, auch
-  `--engine codex`), nie per `setsid` oder `claude -p` im Hintergrund; der Bot
-  bietet sie nur mit Claude Code an ([Server](docs/server.md)). Ein Job meldet sich
-  immer, auch nach Absturz. `--full-access` nur für selbst formulierte Aufträge ([mehr](docs/hintergrund-jobs.md)).
+- **Lange Aufträge:** `bun run job start` (auch `--engine codex`), nie
+  `setsid`/`claude -p` im Hintergrund. Meldet immer.
+  Bot-Angebot nur mit [Claude](docs/server.md). Simulator: `--platz simulator`.
+  `--sofort` nur ausdrücklich dringend, nie am Simulator-Platz vorbei.
+  `--full-access` nur für selbst formulierte Aufträge ([Doku](docs/hintergrund-jobs.md)).
 - **Hooks:** Subprozesse tragen `TYBO_SUBPROCESS=1`. Liefert ein `Stop`-Hook
   `additionalContext`, antwortet Claude ein zweites Mal und nur das Letzte
   kommt an. Solche Hooks in `.claude/settings.local.json` mit
@@ -169,21 +165,22 @@ Projektordner. Für ihn gilt:
   richtet sich bei Claude allein nach `CLAUDE_AUTH`; für Codex und OpenCode
   gelten eigene Regeln (`src/lib/subprocess-env.ts`,
   [mehr](docs/troubleshooting.md#subprozess-vermisst-eine-variable)).
+- **WebUI-Prüfungen:** nie mit Passwort an der laufenden WebUI anmelden; API mit Terminal-Bearer,
+  Browserproben auf eigenem Prüfserver ([mehr](docs/webui/README.md#anmeldung-lokaler-werkzeuge-und-passwortsperre)).
 - **Daten für Hintergrundskripte** (Mail, Kalender) kommen über REST, nie über
   einen Claude-Subprozess: der startet erst minutenlang alle MCP-Server.
 - **launchd-Plists** führen `~/.local/bin` als absoluten Pfad im `PATH`, sonst
   fehlt die Claude CLI und der Bot weicht still auf Ersatzmodelle aus.
 - **Neue Routinen** rufen den Wrapper `src/routine-run.ts` auf und halten
   die Regel „keine alten Daten“ ein
-  ([Muster](docs/routinen.md#neue-routine-anlegen)).
+  ([Muster](docs/routinen.md#neue-routine-anlegen)). Vor „liegt bei dir“ dem Nutzer gegenüber immer `bun run offen` ausführen; alte Listen sind kein Nachweis.
 
 ## Arbeit am Code
 
-`src/bot.ts` nie starten oder importieren: Sein Polling stört den laufenden
-Bot mit demselben Telegram-Token. `restart:request` und `launchctl` sind verboten.
-Ausprobieren mit `bun run web:dev`. [Prüfregeln](CONTRIBUTING.md):
-kleine Änderungen mit `bun run check:schnell`, voller Nachweis mit
-`bun run check` in der CI. Die folgenden Befehle dienen dem Betrieb.
+`src/bot.ts` nie starten/importieren: konkurrierendes Telegram-Polling.
+`restart:request` und `launchctl` verboten. Probe: `bun run web:dev`.
+[Prüfregeln](CONTRIBUTING.md): `bun run check:schnell` für kleine Änderungen,
+voller Nachweis mit `bun run check` in der CI.
 
 ## Befehle
 
@@ -191,7 +188,7 @@ kleine Änderungen mit `bun run check:schnell`, voller Nachweis mit
 |---|---|
 | `tybo` | Chat im Terminal; `tybo help` zeigt alle Unterbefehle |
 | `tybo routinen` | Routinen wie `/routinen`; `einbinden`, `ausbinden` je Label (macOS) |
-| `tybo dienste` | Dienste einrichten; `software-update`, `wartung` und `datenbank-sicherung` nur, wenn genannt |
+| `tybo dienste` | Dienste einrichten; `software-update`, `wartung`, `datenbank-sicherung` und `handarbeit` nur ausdrücklich |
 | `tybo pruefen` | Prüfbericht über die Einrichtung, mit Exit-Code |
 | `tybo deinstallieren` | Dienste entfernen; Ordner, `.env` und Daten bleiben |
 | `bun run start` | Bot im Profil `local` (Polling); `bun run vps` im Profil `server` |
@@ -199,6 +196,7 @@ kleine Änderungen mit `bun run check:schnell`, voller Nachweis mit
 | `bun run check`, `bun run check:schnell` | voller bzw. gezielter Check |
 | `bun run notify` | `--source <name>` mit `--text` oder `--file`, dazu `--caption`, `--topic` |
 | `bun run nachschlagen` | `"<suchtext>"` sucht in Fakten, Nachrichten, Wissensbasis und Bildern, Ausgabe als JSON; nur lesend |
+| `bun run offen` | offene Handarbeits-Issues frisch prüfen, nur lesend ([Format](docs/handarbeit.md)) |
 | `bun run job` | `start --title <titel> --brief <datei>`, `list`, `stop <id>`, `resume <id>`, `log <id>` |
 | `bun run limits` | `set --engine <motor> --window <kennung> --percent <zahl>` oder `set --stdin` liefert eigene Messwerte; `show` liest den Stand ([Format](docs/erweiterungen.md#eigene-messwerte-für-limits)) |
 | `bun run restart:request` | Neustart, sobald die laufende Antwort fertig ist |
@@ -214,7 +212,7 @@ Installation und Anmeldung im Reiter „Status“ prüfen. Abhilfe für [Anmeldu
 - Ein Turn: `src/lib/chat-turn.ts`; Merk-Tags, `/goal` und Fäden: `src/lib/turn-finish.ts`
 - Motoren: `src/lib/engines/`; Ersatzmodelle mit eingeschränktem Werkzeugumfang: `src/lib/fallback/`
 - Motorwechsel: `src/lib/engine-switch.ts`; Messwerte: `src/lib/engines/usage.ts`
-- Werkzeuge für Codex: `src/lib/engines/codex-mcp.ts`, `src/lib/engines/codex-skills.ts`, `src/lib/engines/claude-notes.ts`, `src/lib/engines/tool-parity.ts`
+- Werkzeuge für Codex und agy: `src/lib/engines/` (MCP, Skills, Regeln), `src/lib/engines/claude-notes.ts` (Notizen), `src/lib/engines/tool-parity.ts` (Bestand)
 - Sessions pro Topic (`SESSION_MODE=resume`, `/new`):
   `src/lib/session-manager.ts`, [Konzept](docs/topic-sessions.md)
 - Gedächtnis und Tags wie `[REMEMBER:]`: `src/lib/memory/`; Tags nach

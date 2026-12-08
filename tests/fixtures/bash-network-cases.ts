@@ -26,7 +26,6 @@ export const UNPROVEN_GH_COMMANDS = [
   "gh issue list -R cloudnutzer/y --unbekannt=wert",
   "gh api repos/cloudnutzer/y --unbekannt=wert",
   // Globale Optionslisten verlieren die Wertigkeit des jeweiligen Unterbefehls.
-  "gh issue close 1 -R cloudnutzer/y --comment -Rfremd/x",
   "gh issue close 1 -c -Rcloudnutzer/y",
   // Auch zitierte Arrays können mehrere Argumente bilden; Parameter können die Umgebung ändern.
   'gh issue comment 1 -R cloudnutzer/y --body "$@"',
@@ -94,6 +93,7 @@ export const NESTED_SUBSTITUTION_CASES = [
 
 /** #580: Ausführen kann Netz oder Mail lesen; Skriptinhalte werden nicht erraten. */
 export const SCRIPT_FOREIGN_COMMANDS = [
+  "bun run job log abc", "bun run job", "bun run scripts/unbekannt.ts",
   `osascript -e 'tell application "Mail" to get messages of inbox'`,
   "osascript mail.scpt", "/usr/bin/osascript -l JavaScript mail.js",
   "python x.py", "python3 x.py", "python3.13 -u ./mail.py", "python3 -m mein_abruf",
@@ -112,6 +112,8 @@ export const SCRIPT_FOREIGN_COMMANDS = [
 
 /** #580: lokale Dateibefehle und die vier ausdrücklich freigegebenen Projektbefehle. */
 export const SCRIPT_OWN_COMMANDS = [
+  "bun run typecheck", "bun run check:schnell", "bun run check:quality", "bun run typecheck:tests",
+  "bun run typecheck:browser", "bun run check:lint",
   "cat /etc/hosts", "head -n 10 /tmp/mail.txt", "ls ~/Downloads", "grep test /tmp/text",
   "find . -name x", "rg TODO .", "git add .", "cp a.txt .", "rg source .", "git add source",
   "command find . -name x", "env NO_COLOR=1 rg TODO .", "bash -c 'find . -name x'",

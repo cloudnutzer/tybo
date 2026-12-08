@@ -13,6 +13,12 @@
  * - die Werte von TELEGRAM_BOT_TOKEN und allen TELEGRAM_BOT_TOKEN_* (Agenten-
  *   Bots), wörtlich und URL-kodiert, auch wenn sie vom Muster abweichen.
  *
+ * Seit Issue #948 gilt dieselbe Maske für alle Geheimnisse, nicht nur für
+ * Bot-Tokens (logSecretsFromEnv): Werte geheim benannter Variablen
+ * (isSecretName) und die Formate `sk-…`, `sbp_…` und `apify_api_…`. Zahlen,
+ * IDs und Adressen ohne Zugangsdaten bleiben stehen (Issue #919): Ein Wert
+ * ohne Buchstaben wird nie maskiert, auch wenn sein Name geheim klingt.
+ *
  * Maskiert wird immer der fertige Text: formatLogArgs formatiert wie
  * console.log (verschachtelte Fehler, `cause`, zyklische Objekte) und
  * maskiert danach. Der Originalfehler bleibt unverändert, Fehlerklassifikation
@@ -21,13 +27,21 @@
 import { Console } from "node:console";
 import { EventEmitter } from "node:events";
 import { format } from "node:util";
+import { isSecretName } from "./secret-names";
 
 type Env = Record<string, string | undefined>;
 
 export const TOKEN_MASK = "<verborgen>";
 
-/** Bot-Token: Kennung, Doppelpunkt (auch %3A), geheimer Teil */
-export const TOKEN_PATTERN = /(?<![0-9])[0-9]{5,}(?::|%3[Aa])[A-Za-z0-9_-]{30,}/g;
+/**
+ * Geheimnisse, die sich selbst verraten: Bot-Token (Kennung, Doppelpunkt,
+ * auch %3A, geheimer Teil) und seit Issue #948 Schlüssel mit festem Anfang
+ * (`sk-…` wie Anthropic, OpenAI, OpenRouter; `sbp_…` Supabase-Zugangstoken;
+ * `apify_api_…`). Alle Zeichen gehören zu PATTERN_CHAR, sonst teilte
+ * tokenSafeSplit mitten im Treffer.
+ */
+export const TOKEN_PATTERN =
+  /(?<![0-9])[0-9]{5,}(?::|%3[Aa])[A-Za-z0-9_-]{30,}|(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{20,}|sbp_[A-Za-z0-9]{20,}|apify_api_[A-Za-z0-9]{20,})/g;
 
 const TOKEN_NAME = /^TELEGRAM_BOT_TOKEN(?:_[A-Z0-9_]+)?$/;
 
@@ -43,23 +57,68 @@ export function telegramTokensFromEnv(env: Env): string[] {
   return [...out];
 }
 
+/** Geheim klingende Namen, deren Werte trotzdem keine Geheimnisse sind */
+const NOT_SECRET_NAME = /_(?:URL|BUCKET|ID|IDS|MODE|NAME|REGION|SCHEMA|HOST|PORT|ENV|TOPIC|FILE|PATH|DIR)$/i;
+/** kürzere Werte (Platzhalter, Ziffern, true) würden harmlose Stellen treffen */
+const MIN_SECRET_LENGTH = 8;
+
+/** Wert, der im Log als Geheimnis gilt: lang genug, mit Buchstaben, keine Adresse ohne Zugangsdaten */
+function looksSecret(value: string): boolean {
+  if (value.length < MIN_SECRET_LENGTH) return false;
+  // Zahlen, Chat-IDs, Zeiten: nie maskieren (Issue #919)
+  if (!/[A-Za-z]/.test(value)) return false;
+  return !/^https?:\/\/[^@\s]*$/i.test(value);
+}
+
+/**
+ * Alles, was die Log-Maske wörtlich kennt (Issue #948): die Bot-Tokens wie
+ * telegramTokensFromEnv und die Werte geheim benannter Variablen (isSecretName,
+ * dieselbe Regel wie beim Umgebungsfilter für Subprozesse), soweit sie nach
+ * Geheimnis aussehen (looksSecret). Wird bei jeder Ausgabe neu gelesen: die
+ * .env kann nach dem Start der Maske geladen werden.
+ */
+export function logSecretsFromEnv(env: Env = process.env): string[] {
+  const out = new Set(telegramTokensFromEnv(env));
+  for (const [name, raw] of Object.entries(env)) {
+    if (typeof raw !== "string" || !isSecretName(name) || NOT_SECRET_NAME.test(name)) continue;
+    const value = raw.trim();
+    if (looksSecret(value)) out.add(value);
+  }
+  return [...out];
+}
+
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** letzte Eingabe und Ergebnis: die Maske fragt bei jeder Ausgabe, meist mit denselben Werten */
+let variantsCache: { key: string; variants: string[] } | null = null;
+let patternCache: { key: string; pattern: RegExp | null } | null = null;
+
 /** Bekannte Werte wörtlich und URL-kodiert, längste zuerst */
 function knownVariants(tokens: readonly string[]): string[] {
+  const key = tokens.join("\u0000");
+  if (variantsCache?.key === key) return variantsCache.variants;
   const variants = new Set<string>();
   for (const token of tokens) {
     variants.add(token);
+    // in JSON (Werkzeug-Argumente, Fehlertexte) mit maskierten Anführungszeichen und Backslashes
+    variants.add(JSON.stringify(token).slice(1, -1));
     variants.add(encodeURIComponent(token));
     variants.add(encodeURIComponent(token).replace(/%3A/g, "%3a"));
   }
-  return [...variants].filter(v => v.length >= 8).sort((a, b) => b.length - a.length);
+  const out = [...variants].filter(v => v.length >= 8).sort((a, b) => b.length - a.length);
+  variantsCache = { key, variants: out };
+  return out;
 }
 
+/** Ein Ausdruck für alle Werte; replace und matchAll beginnen immer vorne, die Wiederverwendung ist sicher */
 function knownPattern(variants: readonly string[]): RegExp | null {
-  return variants.length ? new RegExp(variants.map(escapeRegExp).join("|"), "g") : null;
+  const key = variants.join("\u0000");
+  if (patternCache?.key === key) return patternCache.pattern;
+  const pattern = variants.length ? new RegExp(variants.map(escapeRegExp).join("|"), "g") : null;
+  patternCache = { key, pattern };
+  return pattern;
 }
 
 /** Text ohne Bot-Tokens; Pfade wie bot<verborgen>/sendMessage bleiben lesbar */
@@ -185,7 +244,7 @@ export function formatLogArgs(args: readonly unknown[], tokens: readonly string[
 }
 
 /** Eine Fehlermeldung für eine Logzeile: message bzw. String(), maskiert */
-export function safeErrorMessage(error: unknown, tokens: readonly string[] = telegramTokensFromEnv(process.env)): string {
+export function safeErrorMessage(error: unknown, tokens: readonly string[] = logSecretsFromEnv(process.env)): string {
   const raw = error instanceof Error ? error.message : String(error);
   return maskTelegramTokens(raw, tokens);
 }
@@ -252,7 +311,7 @@ interface WritableLike {
 }
 
 export interface LogMaskOptions {
-  /** bekannte Tokens, bei jeder Ausgabe neu gelesen (die .env kann später geladen werden) */
+  /** bekannte Geheimnisse, bei jeder Ausgabe neu gelesen (die .env kann später geladen werden); Standard logSecretsFromEnv */
   tokens?: () => readonly string[];
   console?: ConsoleLike;
   /** Standard: process.stdout, process.stderr */
@@ -262,6 +321,18 @@ export interface LogMaskOptions {
 
 const flushers: (() => void)[] = [];
 let exitHookInstalled = false;
+/**
+ * Der Prozess endet (Ereignis exit): Es kommt keine weitere Portion mehr,
+ * auf die ein Rest warten könnte. Was danach geschrieben wird (etwa von einem
+ * später angemeldeten exit-Handler), geht sofort maskiert hinaus, statt im
+ * Puffer zu verfallen (Issue #948).
+ */
+let exiting = false;
+
+function onProcessExit(): void {
+  exiting = true;
+  flushLogMask();
+}
 let crashHooksInstalled = false;
 
 /**
@@ -314,7 +385,7 @@ function maskStream(stream: WritableLike, tokens: () => readonly string[]): void
   function take(text: string, final = false): Buffer {
     pending += text;
     const known = latin1Tokens(tokens());
-    if (final || ended) {
+    if (final || ended || exiting) {
       const ready = maskTelegramTokens(pending, known);
       pending = "";
       return Buffer.from(ready, "latin1");
@@ -409,7 +480,7 @@ function maskConsole(target: ConsoleLike, stdout: WritableLike, stderr: Writable
  * installSignalHandlers übernimmt. Mehrfacher Aufruf wirkt einmal.
  */
 export function installLogMask(options: LogMaskOptions = {}): void {
-  const tokens = options.tokens ?? (() => telegramTokensFromEnv(process.env));
+  const tokens = options.tokens ?? (() => logSecretsFromEnv(process.env));
   const stdout = options.stdout ?? (process.stdout as unknown as WritableLike);
   const stderr = options.stderr ?? (process.stderr as unknown as WritableLike);
   maskStream(stdout, tokens);
@@ -417,7 +488,7 @@ export function installLogMask(options: LogMaskOptions = {}): void {
   maskConsole((options.console ?? console) as unknown as ConsoleLike, stdout, stderr, tokens);
   if (!exitHookInstalled) {
     exitHookInstalled = true;
-    process.once("exit", flushLogMask);
+    process.once("exit", onProcessExit);
   }
   if (!crashHooksInstalled && !options.stdout && !options.stderr) {
     crashHooksInstalled = true;
@@ -428,5 +499,5 @@ export function installLogMask(options: LogMaskOptions = {}): void {
 
 /** console.error(message, error) ohne Token: Standard für logError in Telegram-Modulen */
 export function logErrorMasked(message: string, error: unknown): void {
-  console.error(formatLogArgs([message, error], telegramTokensFromEnv(process.env)));
+  console.error(formatLogArgs([message, error], logSecretsFromEnv(process.env)));
 }

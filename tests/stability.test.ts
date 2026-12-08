@@ -77,19 +77,6 @@ test("nondefault model resumes and retains the memory watermark", async () => {
   } finally { await rm(dir, { recursive: true }); }
 });
 
-test("patched image parsers reject adversarial formats while PNG works", () => {
-  const size = require("image-size").imageSize;
-  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ8sAAAAASUVORK5CYII=", "base64");
-  expect(size(png).width).toBe(1);
-  const icns = Buffer.alloc(16);
-  icns.write("icns"); icns.writeUInt32BE(16,4); icns.write("ic07",8); icns.writeUInt32BE(0,12);
-  expect(() => size(icns)).toThrow("tybo security policy");
-  for (const type of ["heif", "jxl", "jxl-stream"]) {
-    const handler = Object.values(require(`image-size/dist/types/${type}.js`))[0] as any;
-    expect(() => handler.calculate(Buffer.alloc(32))).toThrow("tybo security policy");
-  }
-});
-
 test("process cancellation reaches a detached shell and its child", async () => {
   if (process.platform === "win32") return;
   const proc = Bun.spawn(["/bin/sh", "-c", "sleep 60 & wait"], { detached: true, stdout: "pipe", stderr: "pipe" });

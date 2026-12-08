@@ -107,7 +107,7 @@ function toolsOf(kind: string, raw: any): { tools: ToolUse[]; step?: RunStep } {
   switch (kind) {
     case "web_search": {
       const query = str(raw.query);
-      return { tools: [{ name: "WebSearch" }], step: query ? { name: "WebSearch", input: query } : { name: "WebSearch" } };
+      return { tools: [{ name: "WebSearch", ...(query ? { query } : {}) }], step: query ? { name: "WebSearch", input: query } : { name: "WebSearch" } };
     }
     case "mcp_tool_call": {
       const name = `mcp__${str(raw.server) ?? "unbekannt"}__${str(raw.tool) ?? "unbekannt"}`;

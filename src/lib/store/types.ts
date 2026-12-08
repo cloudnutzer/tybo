@@ -4,7 +4,13 @@
  * und bleiben deshalb in snake_case; sie sind Schnittstelle, kein Stil.
  */
 
-export type { MessageSearchOptions } from "../../../supabase/functions/_shared/message-search";
+import type { MessageSearchOptions as SharedSearchOptions } from "../../../supabase/functions/_shared/message-search";
+import type { ConfiguredEmbedding } from "../embedding";
+
+export interface MessageSearchOptions extends SharedSearchOptions {
+  /** Vektor dieses Turns; ohne ihn bettet die bisherige Edge Function selbst ein. */
+  embedding?: ConfiguredEmbedding | null;
+}
 
 /** Eine Zeile aus messages: was der Nutzer oder tybo gesagt hat */
 export interface Message {
@@ -44,6 +50,16 @@ export interface HistoryOptions {
   limit: number;
   /** Nur Nachrichten vor diesem ISO-Zeitpunkt (ältere nachladen) */
   before?: string;
+  /** Gleicher Zeitpunkt: API-Kennung als zweiter Cursor; stabile Seiten für die Inbox. */
+  beforeId?: string;
+  stable?: boolean;
+}
+
+/** Dateizeilen ohne Nachrichtentext oder Vektoren; Cursor zählt Nachrichten, nicht Anhänge. */
+export type FileRow = Omit<HistoryRow, "content">;
+export interface FilePageOptions {
+  limit: number;
+  before?: { createdAt: string; id: string };
 }
 
 /** Letzte Aktivität je Session-Schlüssel (Topic oder Direktchat) */

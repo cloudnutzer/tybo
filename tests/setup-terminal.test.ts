@@ -18,6 +18,30 @@ import { linuxCtx, runWith, scripted } from "./setup-terminal-fixture";
 
 afterAll(cleanup);
 
+describe("Issue #813: Forum-Gruppe aus topics.json im Terminal", () => {
+  test.each(["", "TELEGRAM_GROUP_ID=ungueltig\n"])("Enter behält die Topic-Gruppe bei .env-Zusatz %j", async extra => {
+    const env = `TELEGRAM_BOT_TOKEN=${FAKE.token}\nTELEGRAM_USER_ID=${FAKE.userId}\n${extra}`;
+    const ctx = await makeCtx({ env });
+    const topics = JSON.stringify({ [FAKE.groupId]: { "1": "general" } });
+    await writeFile(join(ctx.root, "config", "topics.json"), topics);
+    const overview = await runWith({ mode: "list" }, ctx, scripted([]));
+    expect(overview.code).toBe(0);
+    expect(overview.out).toMatch(/Forum-Gruppe \(optional\)\s+erledigt/);
+    expect(overview.out).toContain("aus config/topics.json");
+    const prompt = scripted([""]);
+    const result = await runWith({ mode: "step", step: "gruppe" }, ctx, prompt);
+    expect(result.code).toBe(0);
+    expect(prompt.asked).toHaveLength(1);
+    expect(result.out).toContain("Keine neuen Eingaben, alles bleibt, wie es ist.");
+    expect(result.out).not.toContain("Gruppen-ID der Forum-Gruppe fehlt");
+    expect(overview.out + result.out).not.toContain(FAKE.groupId);
+    expect(ctx.providers.calls.filter(c => c.method === "telegramCheckGroup")).toEqual([{ method: "telegramCheckGroup", args: [FAKE.token, FAKE.groupId] }]);
+    expect(await readFile(ctx.envPath, "utf8")).toBe(env);
+    expect(await readFile(join(ctx.root, "config", "topics.json"), "utf8")).toBe(topics);
+    expect(await backupsOf(ctx)).toEqual([]);
+  });
+});
+
 describe("Autostart-Text im Terminal", () => {
   test("macOS: Beschreibung und Bestätigung nennen Dienst und Anmeldung", async () => {
     const ctx = await makeCtx({ overrides: { run: fakeRun({ "which bun": { stdout: "/opt/bun/bin/bun" } }) } });
@@ -97,7 +121,7 @@ describe("Claude-Pfad im Terminal übernehmen", () => {
 describe("Kimi K3 im Terminal", () => {
   test.each([["", true], ["n", false]] as const)("neuer OpenRouter-Schlüssel: %s speichert k3=%s nach Erklärung", async (answer, k3) => {
     const ctx = await linuxCtx({ env: "SESSION_MODE=off\n" });
-    const prompter = scripted(["", "", "", FAKE.openrouterKey, answer, "", "", "", "", ""]);
+    const prompter = scripted(["", "", "", FAKE.openrouterKey, answer, "", "", "", "", "", "", ""]);
     const result = await runWith({ mode: "step", step: "modelle" }, ctx, prompter);
     expect(result.code).toBe(0);
     expect(prompter.left()).toBe(0);
@@ -116,7 +140,7 @@ describe("Session-Frage im Terminal", () => {
   test.each([["", "resume"], ["n", "off"]])("bestehende .env ohne Wert: Antwort %s speichert %s erst nach Bestätigung", async (answer, mode) => {
     const before = "# bestehende Installation\nUSER_NAME=Alex\n";
     const ctx = await linuxCtx({ env: before });
-    const prompter = scripted(["", "", "", "", "", "", "", answer, () => {
+    const prompter = scripted(["", "", "", "", "", "", "", "", "", answer, () => {
       expect(parseEnvContent(readFileSync(ctx.envPath, "utf8")).SESSION_MODE).toBeUndefined();
       return "";
     }]);
@@ -131,7 +155,7 @@ describe("Session-Frage im Terminal", () => {
   test("Speichern abgelehnt: Vorschlag Ja ändert die bestehende .env nicht", async () => {
     const before = "# bestehende Installation\nUSER_NAME=Alex\n";
     const ctx = await linuxCtx({ env: before });
-    const prompter = scripted(["", "", "", "", "", "", "", "", "n"]);
+    const prompter = scripted(["", "", "", "", "", "", "", "", "", "", "n"]);
     expect((await runWith({ mode: "step", step: "modelle" }, ctx, prompter)).code).toBe(0);
     expect(prompter.left()).toBe(0);
     expect(await readFile(ctx.envPath, "utf8")).toBe(before);
@@ -142,7 +166,7 @@ describe("Session-Frage im Terminal", () => {
     const before = `SESSION_MODE=${mode}\n`;
     const ctx = await linuxCtx({ env: before });
     // Ohne Änderung entfällt die Speicherfrage.
-    const prompter = scripted(["", "", "", "", "", "", "", ""]);
+    const prompter = scripted(["", "", "", "", "", "", "", "", "", ""]);
     expect((await runWith({ mode: "step", step: "modelle" }, ctx, prompter)).code).toBe(0);
     expect(prompter.left()).toBe(0);
     expect(await readFile(ctx.envPath, "utf8")).toBe(before);

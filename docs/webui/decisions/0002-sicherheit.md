@@ -39,3 +39,44 @@ Demo-Sitzung bleiben erhalten. Push-Abos sind unabhängig und müssen bei
 einem verlorenen Gerät zusätzlich entfernt werden. Übergang, Rückfall auf
 ältere Fassungen und Bedienung stehen in der
 [WebUI-Anleitung](../README.md#passwort-ändern-und-geräte-abmelden).
+
+
+## Nachtrag: begrenzte Sitzungen und Werkzeug-Zugang (Issue #950)
+
+Datum: 05.12.2026. Entschieden von: Maintainer.
+
+Dieser Nachtrag ersetzt die uneingeschränkte 30-Tage-Laufzeit aus #584:
+Browser-Sitzungen enden nach sieben Tagen ohne Nutzung und spätestens nach
+30 Tagen. Insgesamt höchstens 20; bei einer neuen Browser-Anmeldung werden
+zuerst Werkzeug-Sitzungen, sonst die am längsten unbenutzte Sitzung entfernt.
+Werkzeuge nutzen höchstens fünf freie Plätze innerhalb dieser Grenze und
+verdrängen keine Browser. Sind alle Plätze belegt, wird ihre Anmeldung
+abgelehnt. Die Demo-Sitzung bleibt vor Verdrängung geschützt.
+
+Jede Sitzung trägt eine zufällige öffentliche Kennung, Herkunft, Anlegezeit,
+letzte Nutzung und die absolute Grenze `expires`. Der Token-Hash bleibt
+intern. Die Status-Einstellungen zeigen die Liste mit eigener Markierung
+und Einzelabmeldung; diese beendet auch Hubs, Telefonhörer und Präsenz.
+Gerätetokens dürfen die Liste nicht verwalten. Ihre eigene Laufzeit bleibt
+außerhalb dieses Issues.
+
+Alte Einträge mit nur `hash` und `expires` werden vorsichtig übernommen:
+Anlegen = Ablauf minus 30 Tage, letzte Nutzung = Anlegen, Herkunft unbekannt.
+Abgelaufene Einträge entfallen, beim Laden bleiben die 20 jüngsten.
+`version: 1` und `expires` bleiben für Rückweg und Sicherung erhalten.
+Auch Laden und Speichern ohne Passwort bewahren die neuen Felder.
+Nutzung ist im Speicher sofort genau, Schreibvorgänge dafür sind auf
+höchstens einen pro Stunde gedrosselt; Bestandsänderungen speichern mit.
+
+API-Werkzeuge nutzen den bestehenden Terminal-Bearer ohne Browser-Sitzung.
+`POST /api/login` mit gültigem Terminal-Bearer erzeugt nur auf echtem
+Loopback ohne Weiterleitungskopfzeilen eine Werkzeug-Sitzung für 24 Stunden,
+auch im Cookie. Cloudflare, Tailscale und Heimnetz erhalten keinen solchen
+Zugang. Ein falscher Schlüssel zählt als Fehlversuch je Adresse.
+
+50 Passwort-Fehlversuche über alle Adressen in 15 Minuten sperren den
+Passwort-Login für 15 Minuten. Der Nutzer bekommt einmal je Sperrfenster eine
+Outbox-Meldung; im Entwicklungsserver nur ein Log. Geräte- und Werkzeug-
+Fehlversuche zählen nicht global. Bestehende Sitzungen, Werkzeug-Anmeldung
+und Bearer-Wege bleiben von dieser Gesamtsperre ausgenommen. Der
+Einrichtungsmodus aktiviert die optionale Gesamtsperre nicht.

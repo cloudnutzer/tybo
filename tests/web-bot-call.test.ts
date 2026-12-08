@@ -155,6 +155,8 @@ function world(o: { settings?: Settings; resolution?: CallModelResolution; warm?
     isIntakeClosed: () => false,
     env: {},
     log: () => {},
+    // Begrüßung ohne Namen, unabhängig von config/profile.md
+    userName: async () => "",
   };
   return w;
 }
@@ -419,6 +421,9 @@ function restartWorld() {
   const ready = async () => {
     session.receive(JSON.stringify({ type: "start", conversationId: "dm", tts: "server" }));
     await flush(20);
+    // Begrüßung beim Abheben: abgespielt melden, danach hört das Gespräch zu
+    for (const m of s.json("sentence")) session.receive(JSON.stringify({ type: "played", id: m.id }));
+    await flush(20);
   };
   return { w, port, session, s, order, control, hold, ready };
 }
@@ -450,7 +455,8 @@ describe("Neustart mit offenem Gespräch (createRestartControl)", () => {
     cleared.open();
     expect(await restart).toBe("restarting");
     expect(r.w.backendCalls).toEqual([]);
-    expect(r.s.json("sentence").map(m => m.text)).toEqual([CALL_TEXT.restartBye]);
+    // Erst die Begrüßung beim Abheben, dann der Abschied
+    expect(r.s.json("sentence").map(m => m.text)).toEqual(["Hallo, ich höre.", CALL_TEXT.restartBye]);
     expect(r.s.json("ended")[0]).toMatchObject({ reason: "neustart" });
     expect(r.order).toEqual(["sperre", "aufgelegt", "meldung", "shutdown"]);
     expect(activeCallTurnCount()).toBe(0);
@@ -462,7 +468,8 @@ describe("Neustart mit offenem Gespräch (createRestartControl)", () => {
     expect(r.session.currentState).toBe("hoert-zu");
     r.w.marker = "Update";
     expect(await r.control.maybeRestart("idle")).toBe("restarting");
-    expect(r.s.json("sentence").map(m => m.text)).toEqual([CALL_TEXT.restartBye]);
+    // Erst die Begrüßung beim Abheben, dann der Abschied
+    expect(r.s.json("sentence").map(m => m.text)).toEqual(["Hallo, ich höre.", CALL_TEXT.restartBye]);
     const types = r.s.types();
     // Ton des Abschieds vollständig vor ended
     expect(types.indexOf("audio_end")).toBeGreaterThan(types.indexOf("audio"));

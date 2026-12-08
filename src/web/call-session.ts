@@ -97,6 +97,7 @@ import {
   CALL_TEXT,
   CALL_TOOL_TEXT,
   DEEP_RESULT_CONTEXT_CHARS,
+  formatCallDiag,
   type CallApproval,
   type CallApprovalWatch,
   type CallDeepTaskPort,
@@ -147,6 +148,16 @@ export const AUDIO_CHUNK_BYTES = 16 * 1024;
 export const RESTART_POLL_MS = 2_000;
 /** Zuschlag auf die Tondauer, bis unbestätigte Abschnitte als nicht gesprochen gelten */
 export const PLAYED_GRACE_MS = 3_000;
+/**
+ * Frist für played der Begrüßung (Hotfix #1031): Tondauer plus so viel. Die
+ * iPhone-App fragt bei jedem Gespräch nach dem Mikrofon, erst danach steht
+ * der Spieler und der Browser spielt die wartende Begrüßung
+ */
+export const GREETING_GRACE_MS = 10_000;
+/** Name der Begrüßung im Log; nur sie bekommt GREETING_GRACE_MS */
+const GREETING_LABEL = "Begrüßung";
+/** Höchstens so viele Diagnose-Zeilen je Gespräch im Log */
+export const CALL_DIAG_LOGS = 12;
 /** Ohne Ton (Browser-Stimme): geschätzte Sprechdauer je Zeichen */
 const BROWSER_MS_PER_CHAR = 80;
 
@@ -270,6 +281,7 @@ export class CallSession {
   private readonly closedApprovals = new Set<string>();
   private unwatchApprovals: (() => void) | null = null;
   private drainWaiters: Array<() => void> = [];
+  private diagLogs = 0;
 
   constructor(private readonly o: CallSessionOptions) {}
 
@@ -413,6 +425,14 @@ export class CallSession {
       void this.open(msg.conversationId, msg.tts);
       return;
     }
+    // Diagnose aus dem Browser (Hotfix #1031): nur ins Log, nie ein Protokollfehler
+    if (msg.type === "diag") {
+      if (this.diagLogs >= CALL_DIAG_LOGS) return;
+      this.diagLogs++;
+      const moment = typeof msg.fields.moment === "string" ? msg.fields.moment : "ohne-anlass";
+      this.o.log(`Telefonhörer: Diagnose (${moment}) ${formatCallDiag(msg.fields)}`);
+      return;
+    }
     // Alles andere erst nach ready
     if (!this.line) {
       this.end("protokoll");
@@ -504,7 +524,9 @@ export class CallSession {
       this.timers.restart = this.o.clock.setInterval(() => this.checkRestart(), RESTART_POLL_MS);
       this.unregisterRestart = this.o.port.onRestart(() => this.restartFarewell());
       this.watchApprovals(conversationId);
-      this.toListening();
+      // Begrüßung wie eine Ansage: unterbrechbar, danach „hört zu“; sonst hörte man bis zur ersten Äußerung nichts
+      if (line.greeting) this.speakAnnouncement(line.greeting, GREETING_LABEL).catch(() => this.toListening());
+      else this.toListening();
     } catch (e) {
       if (this.ended) return;
       const reason = typeof (e as { reason?: unknown })?.reason === "string" ? (e as { reason: string }).reason : "start";
@@ -985,7 +1007,7 @@ export class CallSession {
    * Ein Satz außerhalb eines Turns (Fehler, Abschied): Text und, wenn möglich,
    * Ton; keine Bestätigung nötig. false: abgebrochen (interrupt) oder aufgelegt.
    */
-  private async say(text: string, awaitPlayed = false): Promise<boolean> {
+  private async say(text: string, awaitPlayed = false, label?: string): Promise<boolean> {
     if (this.ended || !this.line) return false;
     this.sayController?.abort();
     const controller = new AbortController();
@@ -1027,14 +1049,19 @@ export class CallSession {
           // Stimme aus: der Satz steht als Text da
         }
         if (signal.aborted || this.ended) return false;
-        if (local) this.sendJson({ type: "speak_browser", id, text });
-        else {
+        if (local) {
+          this.sendJson({ type: "speak_browser", id, text });
+          if (label) this.o.log(`Telefonhörer: ${label} an die Browser-Stimme gegeben`);
+        } else {
           this.sendJson({ type: "audio_end", id });
           audioMs = (bytes / 2 / this.line.info.sampleRate) * 1000;
+          if (label) this.o.log(`Telefonhörer: ${label} gesendet (${bytes} Bytes)`);
         }
+      } else if (label) {
+        this.o.log(`Telefonhörer: ${label} als Text gesendet (Browser-Stimme)`);
       }
       if (!awaitPlayed) return true;
-      return await this.waitPlayed(id, audioMs, signal);
+      return await this.waitPlayed(id, audioMs, signal, label);
     } finally {
       if (this.sayController === controller) this.sayController = null;
     }
@@ -1044,19 +1071,26 @@ export class CallSession {
    * Wartet auf played für einen Satz außerhalb eines Turns, höchstens
    * Tondauer plus PLAYED_GRACE_MS. false: abgebrochen (interrupt) oder aufgelegt.
    */
-  private waitPlayed(id: number, audioMs: number, signal: AbortSignal): Promise<boolean> {
+  private waitPlayed(id: number, audioMs: number, signal: AbortSignal, label?: string): Promise<boolean> {
     if (signal.aborted || this.ended) return Promise.resolve(false);
+    const t0 = this.o.clock.now();
+    // Die Begrüßung darf auf die Mikrofon-Frage warten (Hotfix #1031)
+    const grace = label === GREETING_LABEL ? GREETING_GRACE_MS : PLAYED_GRACE_MS;
     return new Promise<boolean>(resolve => {
-      const finish = (ok: boolean) => {
+      const finish = (ok: boolean, how: "played" | "timeout" | "abort") => {
         if (this.sayPlayed?.id === id) this.sayPlayed = null;
         this.o.clock.clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
+        if (label && how !== "abort" && !this.ended) {
+          const ms = this.o.clock.now() - t0;
+          this.o.log(how === "played" ? `Telefonhörer: ${label} abgespielt nach ${ms} ms` : `Telefonhörer: ${label} nicht bestätigt (kein played nach ${ms} ms)`);
+        }
         resolve(ok && !signal.aborted && !this.ended);
       };
-      const onAbort = () => finish(false);
+      const onAbort = () => finish(false, "abort");
       signal.addEventListener("abort", onAbort, { once: true });
-      const timer = this.o.clock.setTimeout(() => finish(true), audioMs + PLAYED_GRACE_MS);
-      this.sayPlayed = { id, done: () => finish(true) };
+      const timer = this.o.clock.setTimeout(() => finish(true, "timeout"), audioMs + grace);
+      this.sayPlayed = { id, done: () => finish(true, "played") };
     });
   }
 
@@ -1168,9 +1202,9 @@ export class CallSession {
    * Einstellung, der Server nimmt keinen Ton an), Ende erst mit played oder
    * nach der Frist, dann wieder „hört zu“. interrupt bricht sie ab und hört zu.
    */
-  private async speakAnnouncement(text: string): Promise<void> {
+  private async speakAnnouncement(text: string, label?: string): Promise<void> {
     this.setState("spricht");
-    const done = await this.say(text, true);
+    const done = await this.say(text, true, label);
     // Abgebrochen: interrupt hört schon zu, Abschied oder Auflegen übernehmen selbst
     if (done && !this.ended && !this.goodbye && this.state === "spricht") this.toListening();
     else this.scheduleAnnounce();

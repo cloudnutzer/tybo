@@ -18,6 +18,7 @@ import { isAbortError } from "../../lib/execution-context";
 import { turnInfoCollector } from "../../lib/turn-collector";
 import type { FinishedTurn } from "../../lib/turn-finish";
 import { logErrorMasked } from "../../lib/telegram-token-mask";
+import { logTurnTiming, startTurnTimer, withTurnTimer, type TurnOutcome, type TurnTimer } from "../../lib/turn-timing";
 
 /**
  * Antwort, wenn der Turn mit einem Fehler endet (Issue #565, Wortlaut nach
@@ -36,6 +37,8 @@ export interface TelegramTurnRun {
   topicId?: number;
   collector: ReturnType<typeof turnInfoCollector>;
   turnHint?: string;
+  /** Fremder Inhalt im Prompt (Issue #949): Merk-Tags werden Vorschläge */
+  foreignInput?: string;
   onQuestion(question: TurnQuestion): void;
 }
 
@@ -54,6 +57,8 @@ export interface TelegramReplyDeps<Ctx> {
   afterTurn(chatId: string, topicId?: number): void;
   now?(): number;
   logError?(message: string, error: unknown): void;
+  /** Zeitnehmer des Turns (Issue #933); Standard startTurnTimer samt Lastprobe */
+  startTimer?(): TurnTimer;
 }
 
 export interface TelegramReplyInput<Ctx> {
@@ -65,6 +70,8 @@ export interface TelegramReplyInput<Ctx> {
   topicId?: number;
   /** Offene Fäden (Issue #290): nur bei Nachrichten, nicht bei Befehlen */
   threads?: boolean;
+  /** Weiterleitung oder fremdes Zitat im Prompt (Issue #949), für Turn und Merk-Tor */
+  foreignInput?: string;
 }
 
 export function createTelegramReply<Ctx>(deps: TelegramReplyDeps<Ctx>): (input: TelegramReplyInput<Ctx>) => Promise<void> {
@@ -73,7 +80,19 @@ export function createTelegramReply<Ctx>(deps: TelegramReplyDeps<Ctx>): (input: 
   const logError = deps.logError ?? logErrorMasked;
   const abortText = () => (deps.isShuttingDown() ? SHUTDOWN_ABORT_REPLY : ABORT_REPLY);
 
-  return async ({ ctx, chatId, userMessage, currentMessageId, agentName, topicId, threads }) => {
+  return async input => {
+    // Phasenzeiten (Issue #933): ab der Annahme, für metadata.timing und die Zeile [timing]
+    const timer = (deps.startTimer ?? startTurnTimer)();
+    let outcome: TurnOutcome = "failed";
+    try {
+      return await withTurnTimer(timer, () => reply(input, timer, value => { outcome = value; }));
+    } finally {
+      logTurnTiming("telegram", timer, outcome);
+    }
+  };
+
+  async function reply({ ctx, chatId, userMessage, currentMessageId, agentName, topicId, threads, foreignInput }: TelegramReplyInput<Ctx>,
+    timer: TurnTimer, settle: (outcome: TurnOutcome) => void): Promise<void> {
     const typing = deps.typing(ctx);
     typing.start();
     const turnStartedAt = now();
@@ -81,7 +100,7 @@ export function createTelegramReply<Ctx>(deps: TelegramReplyDeps<Ctx>): (input: 
     try {
       const collector = turnInfoCollector();
       // Hinweis auf einen offenen Faden (Issue #292): nur bei Nachrichten, einmal je Gespräch
-      const turnHint = threads ? await deps.threadTurnHint(chatId, topicId) : undefined;
+      const turnHint = threads ? await timer.span("threadHint", () => deps.threadTurnHint(chatId, topicId)) : undefined;
       let question: TurnQuestion | undefined;
       const text = await deps.runTurn(ctx, {
         userMessage,
@@ -91,6 +110,7 @@ export function createTelegramReply<Ctx>(deps: TelegramReplyDeps<Ctx>): (input: 
         ...(topicId !== undefined ? { topicId } : {}),
         collector,
         ...(turnHint ? { turnHint } : {}),
+        ...(foreignInput ? { foreignInput } : {}),
         onQuestion: q => {
           question = q;
         },
@@ -98,6 +118,7 @@ export function createTelegramReply<Ctx>(deps: TelegramReplyDeps<Ctx>): (input: 
 
       // /stop oder Neustart: nichts speichern, kein Ersatzmodell, keine Rückfrage
       if (text === ABORT_REPLY) {
+        settle("aborted");
         await deps.reply(ctx, abortText()).catch(() => {});
         return;
       }
@@ -107,15 +128,18 @@ export function createTelegramReply<Ctx>(deps: TelegramReplyDeps<Ctx>): (input: 
         ...(topicId !== undefined ? { topicId } : {}),
         agentName,
         reply: text,
-        metadata: { agent: agentName, topicId, ...collector.metadata() },
+        metadata: { agent: agentName, topicId, ...collector.metadata(), timing: { ...timer.snapshot(), outcome: "ok" } },
         tools: collector.tools(),
+        ...(foreignInput ? { foreignInput } : {}),
         ...(question ? { question } : {}),
         ...(threads ? { threads: { userText: userMessage, startedAt: turnStartedAt } } : {}),
         send: reply => deps.sendAsAgent(agentName, chatId, reply, where),
       });
+      settle("ok");
     } catch (error) {
       // Ein Abbruch, der erst hier ankommt, ist kein Fehler (Issue #188)
       if (isAbortError(error)) {
+        settle("aborted");
         await deps.reply(ctx, abortText()).catch(() => {});
         return;
       }
@@ -125,5 +149,5 @@ export function createTelegramReply<Ctx>(deps: TelegramReplyDeps<Ctx>): (input: 
       typing.stop();
       deps.afterTurn(chatId, topicId);
     }
-  };
+  }
 }

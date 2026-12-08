@@ -85,7 +85,7 @@ describe("tybo setup <schritt>", () => {
     const r = await tyboSetup(["gruppe"], ctx, prompter);
     expect(r.code).toBe(0);
     expect(prompter.asked.map(a => a.question)).toEqual(["Gruppen-ID der Forum-Gruppe: "]);
-    expect(r.out).toContain("Stand: Forum-Gruppe ist eingetragen.");
+    expect(r.out).toContain("Stand: Forum-Gruppe aus der .env ist eingetragen.");
     expect(r.out).toContain("Verbindungstest: bestanden.");
     expect(r.out).toContain("Keine neuen Eingaben, alles bleibt, wie es ist.");
     expect(r.out).toContain("Forum-Gruppe: unverändert.");

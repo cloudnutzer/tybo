@@ -1,23 +1,26 @@
 /**
  * Register der Motoren (Entscheidung 0018): Claude Code, Codex (Issue #123)
  * OpenCode (Entscheidung 0019, Issue #127) und die Anthropic API (Issue
- * #347). Welcher Motor ein Gespräch bekommt, entscheidet
+ * #347), dazu der noch gesperrte agy-Adapter (Issue #845).
+ * Welcher Motor ein Gespräch bekommt, entscheidet
  * src/lib/engine-choice.ts (Issue #125); OpenCode ist dort seit #129
  * wählbar, die Anthropic API seit #347.
  */
 
+import { createAgyEngine } from "./agy";
 import { createApiEngine } from "./api";
 import { createClaudeEngine } from "./claude";
 import { createCodexEngine } from "./codex";
 import { createOpenCodeEngine } from "./opencode";
 import type { Engine, EngineId } from "./types";
 
-export type { Engine, EngineErrorKind, EngineId, EngineRequest, EngineResult, EngineUsage } from "./types";
+export type { Engine, EngineAccounting, EngineErrorKind, EngineId, EngineRequest, EngineResult, EngineUsage } from "./types";
 export { ENGINE_IDS } from "./types";
 export { createClaudeEngine, claudeOptionsFor, type ClaudeEngineDeps } from "./claude";
 export { createCodexEngine } from "./codex";
 export { createOpenCodeEngine } from "./opencode";
 export { createApiEngine } from "./api";
+export { createAgyEngine } from "./agy";
 export { checkEngine, forgetEngineCheck, inspectEngine, type EngineStatus } from "./check";
 export {
   abortEngineCalls,
@@ -42,6 +45,7 @@ const factories: Partial<Record<EngineId, () => Engine>> = {
   codex: () => createCodexEngine(),
   opencode: () => createOpenCodeEngine(),
   api: () => createApiEngine(),
+  agy: () => createAgyEngine(),
 };
 
 /** Ersatz für Tests; "unavailable" spielt einen nicht registrierten Motor */

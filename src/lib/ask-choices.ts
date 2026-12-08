@@ -47,6 +47,16 @@ import { deferMemoryNotices, flushMemoryNotices, type MemoryNotices } from "./me
  * beansprucht. Die Prüfung auf die askId selbst braucht keine Sperre, das
  * Ergebnis kann sich später nicht mehr ändern.
  *
+ * Neue Frage im selben Gespräch (Issue #923): Ist die neue Frage gezeigt,
+ * laufen ältere offene Rückfragen desselben Gesprächs (gleicher Ort wie
+ * askTaskPlace) an anderen Aufträgen ab, ihr Auftrag wird completed
+ * (metadata.superseded_by = choiceId der neuen Frage) und bekommt so keine
+ * Erinnerung mehr. Das läuft nach dem Zeigen und außerhalb der Sperre des
+ * eigenen Auftrags; jeder fremde Auftrag nur unter seiner eigenen Sperre, eine
+ * nach der anderen, so hält nie ein Angebot zwei Sperren zugleich. Erst die
+ * Frage, dann der Auftrag: wurde sie inzwischen entschieden, bleibt der
+ * Auftrag beim Klick. Andere Arten als "ask" bleiben unberührt.
+ *
  * Zustellung wie bei mehrdeutigen Merk-Tags (memory/choices.ts):
  * Telegram-Gespräch per sendChoice, reines Web-Gespräch im Gespräch selbst
  * (Meldung mit choiceId) und als Kopie im Direktchat. Kommt sie nirgends an,
@@ -109,7 +119,8 @@ import type { PostWeb } from "./review-choices";
 import { getStore } from "./store";
 import type { TaskStore } from "./store/ports";
 import type { AsyncTask, TaskChanges } from "./store/types";
-import { resumeMacTask, taskEngine, taskResumeRecord, type MacResumeOutcome, type TaskHandover } from "./task-resume";
+import { resumeMacTask, taskEngine, taskSessionMetadata, taskResumeRecord, type MacResumeOutcome, type TaskHandover } from "./task-resume";
+import { validAgyBinding } from "./engines/agy-auth";
 import type { TurnTools } from "./turn-tools";
 import { processTurnIntents, type IntentTarget } from "./intent-gate";
 import { scanForQuestion } from "./turn-questions";
@@ -140,6 +151,9 @@ export const ASK_TEXT = {
   statusNotSaved: "Der Stand des Auftrags ließ sich nicht speichern.",
   answeredByText: "Diese Rückfrage ist schon mit deiner Nachricht beantwortet, nichts fortgesetzt.",
 } as const;
+
+/** Ergebnis am Auftrag, wenn eine neuere Rückfrage im selben Gespräch die alte abgelöst hat */
+export const ASK_SUPERSEDED = "Von einer neueren Rückfrage abgelöst";
 
 /** Ergebnis am Auftrag, wenn eine getippte Nachricht die Rückfrage beantwortet hat */
 export const ASK_ANSWERED_BY_TEXT = "Per Nachricht beantwortet";
@@ -178,6 +192,18 @@ export function askTaskPlace(conversation: ChoiceConversation): { chatId: string
   return conversation.topicId !== undefined
     ? { chatId: conversation.chatId, threadId: conversation.topicId }
     : { chatId: conversation.chatId };
+}
+
+/** Liegen zwei Rückfragen im selben Gespräch (Ort wie am Auftrag)? */
+export function sameAskPlace(a: ChoiceConversation, b: ChoiceConversation): boolean {
+  const pa = askTaskPlace(a);
+  const pb = askTaskPlace(b);
+  return pa.chatId === pb.chatId && pa.threadId === pb.threadId;
+}
+
+/** Ist a vor b angelegt? Gleiche Zeit entscheidet die Kennung, damit genau eine Frage bleibt */
+export function askOlder(a: Choice, b: Choice): boolean {
+  return a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id);
 }
 
 /** Gehört der Auftrag zu genau diesem Gespräch? */
@@ -260,8 +286,11 @@ export interface AskOffer {
   engine: EngineId;
   /** Modell des Motors; "" heißt Standard des Motors */
   model: string;
+  /** agy: Effort des Laufs, unabhängig von späteren Einstellungen. */
+  effort?: string;
   /** Session, in der die Frage gestellt wurde */
   sessionId?: string;
+  sessionBinding?: string;
   /** Folgefrage an einem bestehenden Auftrag desselben Gesprächs */
   taskId?: string;
 }
@@ -286,6 +315,8 @@ export interface AskOfferDeps {
   tasks?: () => TaskStore;
   createChoice?(input: CreateChoiceInput, options?: CreateChoiceOptions): Promise<Choice>;
   expireChoice?(id: string): Promise<unknown>;
+  /** Standard listChoices aus choices.ts */
+  listChoices?: () => Promise<Choice[]>;
   log?: Log;
 }
 
@@ -325,6 +356,7 @@ export function createAskOffer(deps: AskOfferDeps): (offer: AskOffer) => Promise
   const tasks = deps.tasks ?? (() => getStore().tasks);
   const create = deps.createChoice ?? realCreateChoice;
   const expire = deps.expireChoice ?? realExpireChoice;
+  const list = deps.listChoices ?? listChoices;
 
   async function toWeb(choice: Choice, conversationId: string): Promise<boolean> {
     if (!deps.postWeb) return false;
@@ -359,12 +391,58 @@ export function createAskOffer(deps: AskOfferDeps): (offer: AskOffer) => Promise
     }
   }
 
+  /**
+   * Ältere offene Rückfragen desselben Gesprächs an anderen Aufträgen laufen
+   * ab, ihr Auftrag wird erledigt (Issue #923). Nur außerhalb jeder Sperre
+   * aufrufen: jeder fremde Auftrag wird unter seiner eigenen Sperre geändert,
+   * einer nach dem anderen. Wirft nicht.
+   */
+  async function supersedeOlder(store: TaskStore, newer: Choice, taskId: string): Promise<void> {
+    let older: Choice[];
+    try {
+      older = (await list()).filter(
+        c => c.kind === "ask" && c.state === "open" && c.id !== newer.id && sameAskPlace(c.conversation, newer.conversation) && askOlder(c, newer)
+      );
+    } catch (e) {
+      log(`[Rückfrage] ältere Rückfragen zu ${newer.id} nicht lesbar (${errorName(e)})`);
+      return;
+    }
+    for (const old of older) {
+      const ref = parseAskRef(old.ref);
+      // Folgefragen am selben Auftrag erledigt schon replace beim Anlegen
+      if (!ref || ref.taskId === taskId) continue;
+      try {
+        const done = await withTaskLock(ref.taskId, async () => {
+          const current = await store.byId(ref.taskId);
+          // Nicht lesbar (beim Supabase-Speicher auch ein Lesefehler): nichts ändern
+          if (!current) return false;
+          // Erst die Frage, dann der Auftrag: ein Klick dazwischen trifft eine abgelaufene Frage
+          const expired = (await expire(old.id)) as { status?: string } | undefined;
+          if (expired?.status !== "expired") return false;
+          if (current.status !== "needs_input" || current.metadata?.ask_id !== ref.askId || !samePlace(current, old.conversation)) return true;
+          const saved = await store.update(ref.taskId, {
+            status: "completed",
+            result: ASK_SUPERSEDED,
+            metadata: { ...(current.metadata ?? {}), superseded_by: newer.id },
+          });
+          if (!saved) log(`[Rückfrage] ${old.id}: Auftrag ${ref.taskId} nach Ablösung nicht gespeichert`);
+          return true;
+        });
+        if (done) log(`[Rückfrage] ${old.id}: von ${newer.id} abgelöst`);
+      } catch (e) {
+        log(`[Rückfrage] ${old.id}: nicht abgelöst (${errorName(e)})`);
+      }
+    }
+  }
+
   /** Session-Feld der Folgefrage: eigene Session, geerbte nur beim selben Motor, sonst entfernt */
   function sessionChange(task: AsyncTask, offer: AskOffer): Pick<TaskChanges, "session_id"> {
     const own = typeof offer.sessionId === "string" ? offer.sessionId.trim() : "";
     if (own) return { session_id: own };
     if (!task.session_id) return {};
-    return taskEngine(task).engine === offer.engine ? {} : { session_id: "" };
+    const stored = taskEngine(task);
+    return stored.engine === offer.engine && (offer.engine !== "agy"
+      || (validAgyBinding(offer.sessionBinding) && offer.sessionBinding === stored.sessionBinding)) ? {} : { session_id: "" };
   }
 
   return async offer => {
@@ -421,7 +499,7 @@ export function createAskOffer(deps: AskOfferDeps): (offer: AskOffer) => Promise
             ...sessionChange(current, offer),
             pending_question: offer.question,
             pending_options: built.answers,
-            metadata: { ...(current.metadata ?? {}), agent_name: offer.agent, engine: offer.engine, model: offer.model, ask_id: askId },
+            metadata: { ...taskSessionMetadata(offer, current.metadata), agent_name: offer.agent, ask_id: askId },
           });
         } catch (e) {
           log(`[Rückfrage] Auftrag ${taskId} nicht aktualisiert (${errorName(e)})`);
@@ -447,7 +525,10 @@ export function createAskOffer(deps: AskOfferDeps): (offer: AskOffer) => Promise
     if (locked.status !== "created") return locked;
 
     const choice = locked.choice;
-    if (await show(choice)) return { status: "offered", choice, taskId };
+    if (await show(choice)) {
+      await supersedeOlder(store, choice, taskId);
+      return { status: "offered", choice, taskId };
+    }
     log(`[Rückfrage] ${choice.id} nirgends zugestellt, abgelaufen`);
     await Promise.resolve(expire(choice.id)).catch(() => {});
     await giveUp(store, taskId, askId, "Rückfrage nicht zugestellt");
@@ -762,8 +843,8 @@ export function createAskChoices(deps: AskChoicesDeps): { handler: ChoiceHandler
 
     if (outcome.status === "aborted") {
       if (await lostToText()) return;
-      const stored = await finish(store, choice, task.id, ref.askId, () => ({ status: "failed", result: "Abgebrochen" }));
-      await say(choice, ASK_TEXT.aborted);
+      const stored = await finish(store, choice, task.id, ref.askId, () => ({ status: "failed", result: outcome.budgetReport ? "Kostengrenze erreicht" : "Abgebrochen" }));
+      await say(choice, outcome.budgetReport ?? ASK_TEXT.aborted);
       log(`[Rückfrage] ${choice.id}: Fortsetzen abgebrochen`);
       if (!stored) throw new Error(STATUS_NOT_SAVED);
       return;
@@ -841,7 +922,7 @@ export function createAskChoices(deps: AskChoicesDeps): { handler: ChoiceHandler
       // Ersatzmodelle haben keine Session: alte Angaben bleiben zusammen erhalten.
       ...(done.engine ? {
         session_id: done.result.sessionId || done.resumeId,
-        metadata: { ...(current.metadata ?? {}), engine: done.engine, model: done.model ?? "" },
+        metadata: taskSessionMetadata({ engine: done.engine, model: done.model ?? "", effort: done.effort, sessionBinding: done.result.sessionBinding }, current.metadata),
       } : {}),
     }));
     if (!finished) problems.push(STATUS_NOT_SAVED);
@@ -857,6 +938,8 @@ export function createAskChoices(deps: AskChoicesDeps): { handler: ChoiceHandler
           agent: done.agent,
           engine: done.engine,
           model: done.model ?? "",
+          ...(done.effort ? { effort: done.effort } : {}),
+          ...(done.result.sessionBinding ? { sessionBinding: done.result.sessionBinding } : {}),
           ...(done.result.sessionId || done.resumeId ? { sessionId: done.result.sessionId || done.resumeId } : {}),
         });
         log(`[Rückfrage] ${choice.id}: Folgefrage ${next.status}`);

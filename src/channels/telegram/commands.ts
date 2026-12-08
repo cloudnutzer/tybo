@@ -125,6 +125,7 @@ export function createTelegramBoard<C>(deps: TelegramBoardDeps<C>) {
       if (info?.model) result.model = info.model;
       if (info?.engine) result.engine = info.engine;
       if (info) result.durationMs = info.durationMs;
+      if (info?.accounting) result.accounting = info.accounting;
       return result;
     };
     const output = deps.output(

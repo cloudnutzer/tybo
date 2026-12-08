@@ -16,7 +16,7 @@ import { readSwitchState, setSwitchStateFileForTests } from "../src/lib/engine-s
 import { tmpdir } from "node:os";
 
 test("entfernt Namen aus .env.example, TYBO_*, WEB_*, CLAUDE*; PATH und HOME bleiben", () => {
-  const example = "# Kommentar\nTELEGRAM_BOT_TOKEN=\n# MAX_AGENT_PROCESSES=3\n  # SESSION_MODE=resume\n";
+  const example = "GEMINI_API_KEY=\n# Kommentar\nTELEGRAM_BOT_TOKEN=\n# MAX_AGENT_PROCESSES=3\n  # SESSION_MODE=resume\n";
   const env = {
     PATH: "/usr/bin",
     HOME: "/home/x",
@@ -26,10 +26,13 @@ test("entfernt Namen aus .env.example, TYBO_*, WEB_*, CLAUDE*; PATH und HOME ble
     TYBO_CHAT_ID: "1",
     WEB_ENABLED: "true",
     CLAUDECODE: "1",
+    AGY_AUTH: "account",
+    TYBO_AGY_PATH: "/fake/agy",
+    GEMINI_API_KEY: "fake-key",
     CLAUDE_CODE_ENTRYPOINT: "cli",
   };
   expect(inheritedNames(example, env).sort()).toEqual(
-    ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "MAX_AGENT_PROCESSES", "SESSION_MODE", "TELEGRAM_BOT_TOKEN", "TYBO_CHAT_ID", "WEB_ENABLED"].sort(),
+    ["AGY_AUTH", "GEMINI_API_KEY", "TYBO_AGY_PATH", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "MAX_AGENT_PROCESSES", "SESSION_MODE", "TELEGRAM_BOT_TOKEN", "TYBO_CHAT_ID", "WEB_ENABLED"].sort(),
   );
 });
 

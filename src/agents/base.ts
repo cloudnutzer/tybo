@@ -12,6 +12,7 @@ import { getSettings, type Settings } from "../lib/settings";
 import { DEFAULT_CLAUDE_MODEL } from "../lib/default-model";
 import { getCatalogAgentConfig, resolveAgentName, type AgentConfigOptions } from "./catalog";
 import type { AgentConfig } from "./types";
+import { normalizeTopicEntry, topicConfigsForChat, type TopicMap } from "../lib/topic-config";
 
 export type { AgentConfig } from "./types";
 export { getUserProfile } from "./profile";
@@ -32,11 +33,10 @@ export {
 
 /**
  * config/topics.json: Topic-Nummer zu Agent je Chat (docs/topic-sessions.md F-5),
- *   { "-1001234567890": { "3": "research" }, "*": { "5": "finance" } }
+ *   { "-1001234567890": { "3": { "agent": "research", "purpose": "Recherche" } }, "*": { "5": "finance" } }
  * "*" gilt für jeden Chat. Neu gelesen wird, sobald sich die mtime ändert,
  * Änderungen greifen also ohne Neustart.
  */
-type TopicMap = Record<string, Record<string, string>>;
 const TOPICS_FILE = join(process.cwd(), "config", "topics.json");
 let topicsSeen: { mtimeMs: number; map: TopicMap } | undefined;
 
@@ -44,11 +44,14 @@ function readTopicMap(): TopicMap {
   try {
     const { mtimeMs } = statSync(TOPICS_FILE);
     if (topicsSeen?.mtimeMs !== mtimeMs) {
-      topicsSeen = { mtimeMs, map: JSON.parse(readFileSync(TOPICS_FILE, "utf-8")) };
+      const map = JSON.parse(readFileSync(TOPICS_FILE, "utf-8"));
+      if (!map || typeof map !== "object" || Array.isArray(map)) return {};
+      topicsSeen = { mtimeMs, map };
     }
     return topicsSeen.map;
   } catch {
     // Fehlt die Datei oder ist sie ungültig, gibt es keine Zuordnung
+    topicsSeen = undefined;
     return {};
   }
 }
@@ -58,7 +61,7 @@ export function getAgentByTopicId(topicId: number, chatId?: string): string | un
   const map = readTopicMap();
   const key = String(topicId);
   const own = chatId ? map[chatId]?.[key] : undefined;
-  return own || map["*"]?.[key] || undefined;
+  return normalizeTopicEntry(own)?.agent || normalizeTopicEntry(map["*"]?.[key])?.agent;
 }
 
 /** Chat-IDs mit eigener Zuordnung in config/topics.json (ohne "*"); WebUI sucht darin die Forum-Gruppe. */
@@ -69,7 +72,14 @@ export function getTopicConfigChatIds(): string[] {
 /** Zuordnung für einen Chat, Chat-Eintrag vor "*" (für /topics) */
 export function getTopicMappingForChat(chatId: string): Record<string, string> {
   const map = readTopicMap();
-  return { ...map["*"], ...map[chatId] };
+  return Object.fromEntries(Object.entries(topicConfigsForChat(map, chatId)).map(([id, entry]) => [id, entry.agent]));
+}
+
+/** Zwecke separat von der Agentenliste, damit bestehende Aufrufer weiter Strings erhalten. */
+export function getTopicPurposesForChat(chatId: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(topicConfigsForChat(readTopicMap(), chatId))
+    .filter(([id, entry]) => Number.isSafeInteger(Number(id)) && Number(id) > 1 && entry.purpose)
+    .map(([id, entry]) => [id, entry.purpose!]));
 }
 
 // ---------------------------------------------------------------------------

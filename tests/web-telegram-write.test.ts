@@ -206,7 +206,7 @@ describe("POST in ein Topic", () => {
     expect(history.messages[1]).toMatchObject({ role: "assistant", agent: "finance" });
     expect(ctx.saved.map(m => m.metadata)).toEqual([
       { topicId: 443, channel: "web", msgId: message.id },
-      { topicId: 443, channel: "web", msgId: reply.id, agent: "finance" },
+      { topicId: 443, channel: "web", msgId: reply.id, agent: "finance", timing: expect.any(Object) },
     ]);
   });
 

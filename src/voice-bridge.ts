@@ -6,13 +6,18 @@ import { reserveBudget, settleBudget } from "./lib/daily-budget";
  * ElevenLabs (Custom LLM) -> https://bridge.example.com (eigener Cloudflare Tunnel)
  *   -> dieser Prozess (Port 8013) -> claude-opus-5 via Anthropic Messages API
  *
- * Anschluesse an tybo (siehe docs/voice-agent-bridge-anleitung.html):
- *   - Kontext: general-Agent-Prompt + profile.md + Memory + letzte 20 Nachrichten (10 Min Cache)
+ * Anschlüsse an tybo (siehe docs/sprechen.md, Sprach-Brücke und Gedächtnisstufen):
+ * Nur nach persönlichem Nachweis: am Altweg Nummer plus Gesprächs-PIN oder
+ * angerufene Nummer auf der Liste, bei Rezepten deren Stufe voll. Bis SA3-2
+ * bleibt pinConfirmed produktiv ungesetzt: eingehend ohne Rezept immer neutral.
+ *   - Kontext: general-Agent-Prompt + profile.md + letzte 20 Nachrichten (10 Min Cache), Memory frisch je Anfrage
  *   - Tools:   history_search aus der Built-in-Registry (lokal ausgefuehrt)
- *   - Historie: jeder Turn per saveMessage (type voice_call)
+ *   - Historie: jeder persönliche Turn per saveMessage (type voice_call)
  *   - Denkauftrag: POST /process an den laufenden Bot, Antwort kommt in Telegram
  *   - Anlass:  ausgehende Anrufe aus der Anrufliste des Bots (src/lib/phone/bridge-note.ts)
  *   - Rezepte: Kopf x-tybo-rezept, was ein Gespraech bekommt, bestimmt die Stufe (src/lib/voice-bridge/recipes.ts)
+ *   - Ablehnungen: maskiertes Log je Zug, Outbox-Meldung höchstens stündlich,
+ *     Zustand in data/voice-bridge-denied-access.json übersteht Neustarts
  *
  * Start: bun run src/voice-bridge.ts   (launchd: ai.tybo.voice-bridge)
  */
@@ -25,8 +30,10 @@ await loadEnv(join(process.cwd(), ".env"));
 // Dynamische Imports: erst nach loadEnv, weil die Module process.env beim Laden lesen.
 const { deepThinkText, errorLabel, handleBridge } = await import("./lib/voice-bridge/bridge");
 const { createRecipeResolver } = await import("./lib/voice-bridge/recipes");
+const { createDeniedAccessNotifier } = await import("./lib/voice-bridge/denied-access");
 const { spokenText } = await import("./lib/voice-brain/tags");
 const { createVoiceContext, VOICE_CONTEXT_TTL_MS } = await import("./lib/voice-brain/context");
+const { realRecentJobs } = await import("./lib/voice-brain/jobs");
 const { voiceAgentName } = await import("./lib/voice-agent-name");
 type BridgeEnv = import("./lib/voice-bridge/bridge").BridgeEnv;
 type BridgeHooks = import("./lib/voice-bridge/bridge").BridgeHooks;
@@ -34,7 +41,7 @@ await import("./lib/tools/index");
 const { getBuiltinTool, callBuiltinTool } = await import("./lib/tools/registry");
 const { getUserProfile } = await import("./agents/base");
 const { default: generalAgent } = await import("./agents/general");
-const { getMemoryContext } = await import("./lib/memory");
+const { getFreshMemoryContext } = await import("./lib/memory");
 const { processVoiceIntents } = await import("./lib/intent-gate");
 const { setReviewNotifier } = await import("./lib/session-distill");
 const { createReviewNotifier } = await import("./lib/review-choices");
@@ -83,8 +90,10 @@ const voiceContext = createVoiceContext({
   ttlMs: VOICE_CONTEXT_TTL_MS,
   deps: {
     getUserProfile,
-    getMemoryContext: () => getMemoryContext(),
+    getMemoryContext: getFreshMemoryContext,
     getRecentMessages,
+    // Aufträge aus allen Gesprächen (Issue #914), wie im Telefonhörer
+    getRecentJobs: realRecentJobs(),
     timeZone: process.env.USER_TIMEZONE,
     log: (line) => console.log(`[voice-bridge] ${line}`),
   },
@@ -138,7 +147,7 @@ async function persistTurn(userText: string, assistantRaw: string, tools: TurnTo
     console.error(`[voice-bridge] processIntents: ${errorLabel(err)}`);
     return "none" as const;
   });
-  if (outcome === "applied") voiceContext.invalidate(CHAT_ID); // neue Fakten beim naechsten Gespraech sofort dabei
+  if (outcome === "applied") voiceContext.invalidate(CHAT_ID); // Kontextrahmen beim nächsten Abruf neu aufbauen
 }
 
 // ---------------------------------------------------------------------------
@@ -169,7 +178,12 @@ async function deepThink(question: string): Promise<void> {
 // ---------------------------------------------------------------------------
 
 const hooks: BridgeHooks = { loadContext, localTools, runLocalTool, persistTurn, deepThink,
+  // pinConfirmed bleibt für Altweg und Rezeptweg bis SA3-2 ungesetzt.
   resolveRecipe: createRecipeResolver({ token: env.VOICE_BRIDGE_TOKEN }),
+  personalAccessDenied: createDeniedAccessNotifier({
+    stateFile: join(process.cwd(), "data", "voice-bridge-denied-access.json"),
+    send: sendAndRecord,
+  }),
   callNote: (ids) => callNote(phoneLedger, ids),
   reserveRequest: () => { const id = reserveBudget("voice", Number(process.env.VOICE_REQUEST_RESERVATION_USD || "1")); return (actualUsd?: number) => settleBudget(id, actualUsd); },
 };

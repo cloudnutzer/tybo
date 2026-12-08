@@ -1,7 +1,8 @@
 /**
  * Issue #374: Skripte in package.json geordnet, upgrade und feedback entfernt
- * (E7, E12), sip-zustand seit Issue #511. Jedes Skript zeigt auf eine vorhandene Datei, die Reihenfolge
- * folgt den Gruppen Betrieb, Aufgaben, Einrichtung, Entwicklung.
+ * (E7, E12), sip-zustand seit Issue #511, offen seit Issue #841.
+ * Jedes Skript zeigt auf eine vorhandene Datei, die Reihenfolge folgt den
+ * Gruppen Betrieb, Aufgaben, Einrichtung, Entwicklung.
  */
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
@@ -16,11 +17,11 @@ describe("package.json-Skripte", () => {
       // Betrieb
       "tybo", "start", "vps", "voice",
       // Aufgaben und Routinen
-      "restart:request", "notify", "nachschlagen", "job", "limits", "checkin", "briefing", "health", "sip-zustand", "updates",
+      "restart:request", "notify", "nachschlagen", "offen", "job", "limits", "checkin", "briefing", "health", "sip-zustand", "updates",
       // Einrichtung
       "setup", "setup:launchd", "setup:services", "setup:verify", "setup:google", "uninstall", "test:tools",
       // Entwicklung
-      "web:dev", "typecheck", "typecheck:tests", "typecheck:browser", "test", "test:rauch", "check:lint", "check:quality", "check:schnell", "check",
+      "web:dev", "web:review", "typecheck", "typecheck:tests", "typecheck:browser", "test", "test:rauch", "check:lint", "check:quality", "check:schnell", "check",
     ]);
   });
 

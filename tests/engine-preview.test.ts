@@ -3,11 +3,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { previewEngine, resolveEngine, resetEngineChoiceForTests, shouldNotifyUnavailable, type EngineChoiceDeps } from "../src/lib/engine-choice";
+import { prepareEnginePreview, previewEngine, resolveEngine, resetEngineChoiceForTests, shouldNotifyUnavailable, type EngineChoiceDeps } from "../src/lib/engine-choice";
 import { readSwitchState, setSwitchStateFileForTests, updateSwitchState } from "../src/lib/engine-switch-state";
 import { type SwitchBlock, type SwitchUsage } from "../src/lib/engine-switch";
 import type { Settings } from "../src/lib/settings";
 import type { EngineStatus } from "../src/lib/engines";
+import { motorStatusText } from "../src/lib/motor-text";
 
 const now = Date.parse("2026-11-17T12:00:00Z");
 const at = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
@@ -32,7 +33,7 @@ beforeEach(() => {
   setSwitchStateFileForTests(join(dir, "switch.json"));
   resetEngineChoiceForTests();
   settings = { engine: { backups: [{ engine: "claude", model: "claude-opus-5-5" }, { engine: "codex" }, { engine: "opencode" }], codex: { model: "gpt-6-astra" } } };
-  usage = { claude: [], codex: [], opencode: [], api: [] };
+  usage = { claude: [], codex: [], opencode: [], api: [], agy: [] };
   checks = []; status = {}; writes = notices = 0; logs = [];
 });
 afterEach(() => { setSwitchStateFileForTests(null); rmSync(dir, { recursive: true, force: true }); });
@@ -109,4 +110,27 @@ describe("Vorschau ohne Ersatzstufen", () => {
     await resolveEngine("dm:668", d, { agentName: "general" });
     expect(logs).toHaveLength(1);
   });
+});
+
+
+for (const backups of [false, true]) test(`/motor nennt ungespeichertes agy nicht als verfügbare Wahl, Ersatzstufen=${backups}`, async () => {
+  if (!backups) settings = {};
+  const snapshot = await prepareEnginePreview(deps());
+  const preview = await previewEngine("dm:668", "general", deps(), snapshot);
+  const text = motorStatusText(preview, "UTC", now);
+  expect(text).toContain(backups ? "Außerdem wählbar:" : "Verfügbar:");
+  expect(text).not.toContain("Google Antigravity");
+  expect(preview.available.map(entry => entry.engine)).not.toContain("agy");
+  expect(checks).not.toContain("agy");
+});
+
+test("gespeicherte agy-Sperren und Hinweise machen agy weder bereit noch auswählbar", async () => {
+  await updateSwitchState(state => ({ ...state, blocks: [block({ engine: "agy" })],
+    released: { agy: at(-5) }, notices: { announced: "agy", hinted: { "dm:668": { stage: "agy", at: at(-1) } } } }));
+  expect(readSwitchState().notices?.announced).toBe("agy");
+  const preview = await prepareEnginePreview(deps());
+  expect(preview.ready.agy).toMatchObject({ ready: false });
+  expect(preview.available.map(value => value.engine)).not.toContain("agy");
+  expect(await resolveEngine("dm:668", deps(), { agentName: "general" })).toMatchObject({ kind: "stage", engine: "claude" });
+  expect(checks).not.toContain("agy");
 });

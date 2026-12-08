@@ -203,6 +203,21 @@ export function fileMemory(path: () => string): MemoryStore {
           ...memory.goals.filter(goal => after(goal.createdAt, cutoff)).map(goalItem),
         ];
       }),
+    completedGoalsSince: (since, limit) =>
+      change(memory => {
+        const cutoff = since.getTime();
+        return memory.completedGoals
+          .filter(goal => after(goal.completedAt, cutoff))
+          .sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt))
+          .slice(0, Math.max(0, limit))
+          .map(goal => ({
+            ...(goal.id ? { id: goal.id } : {}),
+            type: "goal" as const,
+            content: goal.text,
+            completed: true,
+            completed_at: goal.completedAt,
+          }));
+      }),
     factVectors: async () => null,
     factSimilarities: async () => "fehlt",
     matchingFacts: (searchText, limit) =>

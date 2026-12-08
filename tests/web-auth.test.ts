@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   LoginLimiter,
+  LOGIN_GLOBAL_MAX_FAILURES,
+  LOGIN_WINDOW_MS,
   SESSION_TTL_MS,
   SessionStore,
   hashToken,
@@ -129,8 +131,15 @@ describe("SessionStore", () => {
     let now = 1_000_000;
     const store = new SessionStore({ file, now: () => now });
     const token = await store.create();
-    now += SESSION_TTL_MS - 1;
+    const created = now;
+    for (let day = 1; day < 30; day++) {
+      now = created + day * 24 * 60 * 60 * 1000;
+      expect(store.isValid(token)).toBe(true);
+      await store.flush();
+    }
+    now = created + SESSION_TTL_MS - 1;
     expect(store.isValid(token)).toBe(true);
+    await store.flush();
     const reloaded = new SessionStore({ file, now: () => now });
     await reloaded.load();
     expect(reloaded.isValid(token)).toBe(true);
@@ -203,6 +212,32 @@ describe("LoginLimiter", () => {
     expect(limiter.isBlocked("10.0.0.1")).toBe(false);
     limiter.recordFailure("10.0.0.1");
     expect(limiter.isBlocked("10.0.0.1")).toBe(true);
+  });
+});
+
+describe("optionale globale Passwortsperre", () => {
+  test("gleitendes Fenster zählt nur frische Passwort-Fehlversuche", () => {
+    let now = 0;
+    const limiter = new LoginLimiter({ now: () => now, globalMaxFailures: LOGIN_GLOBAL_MAX_FAILURES });
+    for (let i = 0; i < 49; i++) expect(limiter.recordPasswordFailure(`alt-${i}`)).toBe(false);
+    now = LOGIN_WINDOW_MS;
+    expect(limiter.recordPasswordFailure("neu")).toBe(false);
+    expect(limiter.isPasswordBlocked("frei")).toBe(false);
+    for (let i = 0; i < 48; i++) expect(limiter.recordPasswordFailure(`neu-${i}`)).toBe(false);
+    expect(limiter.recordPasswordFailure("fuenfzig")).toBe(true);
+    expect(limiter.isPasswordBlocked("frei")).toBe(true);
+    expect(limiter.isBlocked("frei")).toBe(false);
+    expect(limiter.recordPasswordFailure("weiter")).toBe(false);
+    now += LOGIN_WINDOW_MS;
+    expect(limiter.isPasswordBlocked("frei")).toBe(false);
+  });
+
+  test("Einrichtungsmodus bleibt ohne Option bei der bisherigen Grenze je Adresse", () => {
+    const limiter = new LoginLimiter({ now: () => 0 });
+    for (let i = 0; i < 100; i++) expect(limiter.recordPasswordFailure(`adresse-${i}`)).toBe(false);
+    expect(limiter.isPasswordBlocked("frei")).toBe(false);
+    for (let i = 0; i < 10; i++) limiter.recordFailure("gesperrt");
+    expect(limiter.isBlocked("gesperrt")).toBe(true);
   });
 });
 

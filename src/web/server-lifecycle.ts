@@ -15,11 +15,14 @@ import { SERVER_STOP_WAIT_MS } from "./server-http";
 import type { createReplyNotifier, ServerPushState } from "./server-push";
 import type { ServerSubscriptions } from "./server-subscriptions";
 import type { ConversationPost, WebServer } from "./server-types";
+import type { InboxService } from "./inbox-service";
 
 type LifecycleHub = Pick<ChatHub, "postAfterTurn" | "sendJobReport" | "subscriberCount" | "shutdown">;
 
 export function createServerLifecycle({ config, deps, store, hub, telegramHub, hubs, hubFor,
-  presence, push, onReply, subscriptions, accessState, callManager, server, log }: {
+  presence, push, onReply, subscriptions, accessState, callManager, server, inboxService, askRoute, log }: {
+  askRoute?: { close(): void };
+  inboxService?: Pick<InboxService, "stop" | "close">;
   config: Pick<WebConfig, "host">;
   deps: {
     telegram?: Pick<TelegramSource, "getConversation">;
@@ -35,7 +38,7 @@ export function createServerLifecycle({ config, deps, store, hub, telegramHub, h
   push: ServerPushState;
   onReply: ReturnType<typeof createReplyNotifier>;
   subscriptions: ServerSubscriptions;
-  accessState: Pick<ServerAccess, "cliToken">;
+  accessState: Pick<ServerAccess, "cliToken"> & { sessions: Pick<ServerAccess["sessions"], "flush"> };
   callManager: Pick<CallManager, "stopAll"> | null;
   server: Pick<Bun.Server<CallSocketData>, "port" | "stop">;
   log: (message: string) => void;
@@ -91,12 +94,17 @@ export function createServerLifecycle({ config, deps, store, hub, telegramHub, h
     },
     async stop(options?: ChatShutdownOptions) {
       stopped = true;
+      askRoute?.close();
+      if (inboxService) await inboxService.stop();
       // Zuerst: ab jetzt gilt der Schlüssel nicht mehr, die Datei verschwindet
       await accessState.cliToken?.remove();
       subscriptions.stop();
       deps.uploads?.stop();
       callManager?.stopAll();
       await Promise.all(hubs.map(h => h.shutdown(options)));
+      await inboxService?.close();
+      push.notifier = null;
+      push.close?.();
       // Bun 1.3.10: Hat der Server je eine WebSocket-Verbindung selbst geschlossen
       // (Telefonhörer, Issue #257), löst stop(true) nie auf, obwohl der Port frei
       // ist und nichts mehr angenommen wird. Deshalb höchstens 2 s warten, damit
@@ -110,6 +118,7 @@ export function createServerLifecycle({ config, deps, store, hub, telegramHub, h
         }),
       ]);
       clearTimeout(stopTimer);
+      await accessState.sessions.flush();
     },
   };
 }

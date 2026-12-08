@@ -125,7 +125,7 @@ test("Auswahl entschieden, Handler fehlte: Wiederherstellung startet genau einma
   await decideChoice(choice.id, "a2", "web");
   expect((await status()).phase).toBe("waiting");
   await Promise.all([recoverJobs(deps), recoverJobs(deps)]);
-  expect(await status()).toMatchObject({ phase: "starting", run: 2, sessionId, answer: { text: "B", questionNumber: 1 } });
+  expect(await status()).toMatchObject({ phase: "queued", run: 2, sessionId, answer: { text: "B", questionNumber: 1 } });
   expect(starts).toBe(1);
 });
 
@@ -183,7 +183,7 @@ test("nach gewonnenem Laufwechsel verhindert ein Registerfehler den Wächterstar
   deps.expireResumeChoices = async () => { throw new Error("Datei gerade nicht verfügbar"); };
   expect((await answer()).ok).toBe(true);
   expect(starts).toBe(1);
-  expect(await status()).toMatchObject({ phase: "starting", run: 2 });
+  expect(await status()).toMatchObject({ phase: "queued", run: 2 });
   expect((await answerJob(id, { run: 1, number: 1, choiceId: "alt", text: "A", at: now }, deps)).ok).toBe(false);
 });
 
@@ -319,7 +319,7 @@ test("Telegram-Reply: Besitzer, Nachrichten-ID, Chat und Topic müssen stimmen; 
   expect(starts).toBe(0);
   expect(await reply({ text: "a".repeat(2001) })).toContain("2000");
   expect((await getChoice(choice.id))?.state).toBe("open");
-  expect(await reply()).toContain("Lauf 2 startet");
+  expect(await reply()).toContain("Lauf 2 wartet auf Platz, Position 1");
   expect((await getChoice(choice.id))?.state).toBe("expired");
   expect((await status()).answer?.text).toBe("Bitte B verwenden.");
   expect(await reply()).toContain("bereits beantwortet");
@@ -346,7 +346,7 @@ test("gespeicherter Reply nach Absturz: ohne Auswahlregister und nach Frist noch
   now += QUESTION_WAIT_MS + 1;
   await recoverJobs(deps);
   expect(starts).toBe(1);
-  expect(await status()).toMatchObject({ phase: "starting", run: 2, answer: { text: "B nach Neustart" } });
+  expect(await status()).toMatchObject({ phase: "queued", run: 2, answer: { text: "B nach Neustart" } });
 });
 
 test("Stopp und Antwort im Wettlauf: genau ein Statusübergang gewinnt", async () => {

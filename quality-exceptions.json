@@ -606,11 +606,6 @@
         "TS2322": 2
       }
     },
-    "tests/chat-turn-call-recap.test.ts": {
-      "types": {
-        "TS2741": 1
-      }
-    },
     "tests/chat-turn-engine.test.ts": {
       "types": {
         "TS1016": 1,
@@ -621,20 +616,9 @@
         "TS2352": 1
       }
     },
-    "tests/chat-turn-hint.test.ts": {
-      "types": {
-        "TS2741": 1
-      }
-    },
     "tests/chat-turn-question.test.ts": {
       "types": {
-        "TS2741": 1,
         "TS2873": 1
-      }
-    },
-    "tests/chat-turn-speech-model.test.ts": {
-      "types": {
-        "TS2741": 1
       }
     },
     "tests/chat-turn.test.ts": {

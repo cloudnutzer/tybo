@@ -6,7 +6,7 @@
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,7 +63,7 @@ interface World {
   uploads(): string[];
 }
 
-function world(o: { sherpa?: Mode; ffmpeg?: Mode | "fehlt"; files?: boolean; platform?: string; arch?: string } = {}): World {
+function world(o: { sherpa?: Mode; ffmpeg?: Mode | "fehlt"; files?: boolean; platform?: string; arch?: string; syncFiles?: boolean } = {}): World {
   const root = mkdtempSync(join(tmpdir(), "parakeet-"));
   roots.push(root);
   const calls: string[][] = [];
@@ -106,10 +106,14 @@ function world(o: { sherpa?: Mode; ffmpeg?: Mode | "fehlt"; files?: boolean; pla
     exists: existsSync,
     which: cmd => (cmd === "ffmpeg" && o.ffmpeg !== "fehlt" ? "/usr/bin/ffmpeg" : null),
     readFile: async () => Buffer.alloc(0),
-    writeFile: async (p, data) => writeFile(p, data),
+    writeFile: async (p, data) => {
+      if (o.syncFiles) writeFileSync(p, data);
+      else await writeFile(p, data);
+    },
     unlink: p => unlink(p),
     mkdir: async p => {
-      await mkdir(p, { recursive: true });
+      if (o.syncFiles) mkdirSync(p, { recursive: true });
+      else await mkdir(p, { recursive: true });
     },
     cwd: () => root,
     tmpDir: root,
@@ -318,15 +322,23 @@ describe("transcribe", () => {
 describe("Log der Kette: kein Transkript, kein stderr", () => {
   function chainWith(provider: SttProvider) {
     const logs: string[] = [];
+    const transcriptions: Promise<string>[] = [];
     const speech = createSpeech({
-      stt: [provider],
+      stt: [{
+        ...provider,
+        transcribe: (...args) => {
+          const pending = provider.transcribe(...args);
+          transcriptions.push(pending);
+          return pending;
+        },
+      }],
       tts: [],
       getSettings: () => ({ speech: { stt: "parakeet" } }),
       env: () => ({}),
       log: l => logs.push(l),
       readFile: async () => Buffer.alloc(0),
     });
-    return { speech, logs };
+    return { speech, logs, transcriptions };
   }
 
   test("Erfolg und Fehler: Log nennt Anbieter, Dauer, Ergebnis, nie Text oder Diagnose", async () => {
@@ -348,12 +360,15 @@ describe("Log der Kette: kein Transkript, kein stderr", () => {
   });
 
   test("Zeitlimit der Kette (30 s im Sprechmodus) bricht sherpa über das Signal ab", async () => {
-    const w = world({ sherpa: "haengt" });
+    // Echte Temp-Datei ohne Event-Loop-Runde: sherpa startet vor dem Zeitlimit.
+    const w = world({ sherpa: "haengt", syncFiles: true });
     await withFiles(w);
     writeProof(w);
-    const { speech, logs } = chainWith(w.provider);
+    const { speech, logs, transcriptions } = chainWith(w.provider);
     expect(await speech.recognize(WAV16, "audio/wav", { timeoutMs: 20 })).toEqual({ ok: false, reason: "timeout" });
-    await Bun.sleep(20);
+    // recognize kehrt vor dem Aufräumen des Anbieters zurück.
+    await Promise.allSettled(transcriptions);
+    expect(w.calls.length).toBe(1);
     expect(w.opts[0].signal?.aborted).toBe(true);
     expect(w.live()).toBe(0);
     expect(w.uploads()).toEqual([]);

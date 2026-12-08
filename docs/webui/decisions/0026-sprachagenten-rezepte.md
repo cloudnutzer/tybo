@@ -136,10 +136,52 @@ Hash in `state.json`: Ein gescheiterter Abgleich darf keine Version erzeugen.
   sind und ein Neustart des einen die Freigabe nicht kosten soll. Liegt beim Rezept,
   denn jede Kennung ist auch als Ordnername gültig, ein gemeinsamer Ordner könnte mit
   einem Agenten zusammenfallen. Laufzeit höchstens längstes Gespräch plus fünf Minuten.
-- **Ohne Kopf bleibt alles:** Der Betrieb ohne Rezept behält `VOICE_ALLOW_UNIDENTIFIED`
-  und den Nummern-Nachweis allein. Ein ungültiger Kopf fällt nie dorthin zurück.
+- **Ohne Kopf:** Der frühere Nummern-Nachweis allein ist durch den Nachtrag
+  GR1-16 unten ersetzt. Ein ungültiger Kopf fällt nie in den Betrieb ohne Rezept zurück.
 - **Reihenfolge im Prompt:** Die festen Regeln bleiben zuletzt, Wissen und Kontext
   stehen davor.
+
+## Nachtrag GR1-16: persönlicher Nachweis auch ohne Rezept (Issue #947)
+
+Datum: 2.12.2026. Entschieden von: Maintainer.
+
+Dieser Nachtrag ersetzt „Ohne Kopf bleibt alles“. Die Absendernummer allein
+gibt auf dem Altweg weder Profil, Gedächtnis, Nachrichtenverlauf und Jobs noch
+Werkzeuge, Anrufnotiz, Merk-Tags oder einen Denkauftrag frei.
+
+- **Eingehend:** Freigeschaltete Nummer plus bestätigte PIN für genau die
+  `x-voice-conversation-id`. Die injizierbare Prüfung entspricht `pinConfirmed`
+  im Rezeptweg; ohne aufgelöste Gesprächs-ID zählt sie nie. Produktiv bleibt
+  sie bis SA3-2 ungesetzt. Deshalb bleiben bis dahin alle eingehenden Anrufe
+  auf dem Altweg neutral, auch von der eigenen Nummer. Eine PIN-Eingabe oder
+  `pin_pruefen` wird hier nicht gebaut.
+- **Ausgehend:** Die angerufene Nummer auf der Liste gilt als Nachweis,
+  auch wenn beide Nummern auf der Liste stehen. `numberAllowed` für Rezepte
+  bleibt unverändert; ausgehende Rezept-Telefonate brauchen weiterhin die PIN.
+- **Ohne Nummer:** `VOICE_ALLOW_UNIDENTIFIED=true` erlaubt ausschließlich das
+  neutrale Gespräch, auch bei unterdrückter Nummer. Ohne Schalter oder mit
+  unbekannter Nummer bleibt die Absage bestehen.
+- **Neutral:** eigener Sprechstil und Hinweis auf die fehlende Prüfung,
+  keine persönlichen Lese- oder Schreib-Hooks. Von Werkzeugen aus der Anfrage
+  bleiben nur `end_call` und `language_detection`, auch bei einem unerlaubten
+  Aufruf durch das Modell. Der System-Text des Altagenten beim Anbieter bleibt
+  erhalten; dort hinterlegte persönliche Inhalte muss der Maintainer entfernen.
+- **Token:** gemeinsame zeitkonstante Bearer-Prüfung vor dem Lesen des Bodys.
+  Falscher Request-Nachweis ergibt 401, ein nicht eingerichtetes Token 503;
+  `/health` bleibt ohne Token erreichbar.
+- **Ablehnungen:** jeder nicht persönlich freigegebene Zug auf dem Altweg
+  und jedes mangels Nachweis abgesenkte `voll`-Rezept wird protokolliert.
+  Beide Nummern erscheinen höchstens mit den letzten drei Ziffern, nie
+  Gesprächs-ID oder Inhalt. Über alle Gespräche eine Outbox-Meldung je Stunde.
+  Die Reservierung steht vor dem Versand in
+  `data/voice-bridge-denied-access.json` (0600, atomar, mit Dateisperre),
+  übersteht Neustarts und zählt auch fehlgeschlagene Versandversuche.
+  Eine beschädigte Ablage unterdrückt neue Meldungen und erzeugt einen
+  festen Fehlerhinweis im Log; die Zugriffssperre bleibt wirksam.
+
+Der Telefonhörer hinter der WebUI-Anmeldung bleibt unverändert. Ein stärkerer
+Nachweis aus der Anrufliste ist ein möglicher Folgeauftrag, keine Voraussetzung
+für den hier ausdrücklich gewählten Nachweis über die angerufene Nummer.
 
 ## Alternativen
 

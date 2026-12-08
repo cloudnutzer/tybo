@@ -10,6 +10,7 @@ export {
   cancelGoal,
   completeGoal,
   deleteFact,
+  getFreshMemoryContext,
   getMemoryContext,
   getMemorySelection,
   listFacts,

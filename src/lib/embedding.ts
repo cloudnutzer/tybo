@@ -23,6 +23,7 @@
 
 import { drainQueue, ReindexStoreError, restReindexStore, type DrainOutcome } from "./embedding-reindex";
 import { supabaseFetch } from "./supabase-request";
+import { timed } from "./turn-timing";
 import {
   checkProviderSetup,
   embedForDatabase as embedChecked,
@@ -60,7 +61,8 @@ export interface ConfiguredEmbedding {
 }
 
 export async function embedWithConfig(text: string, env: EnvReader = processEnv, fetchFn: FetchLike = embeddingFetch): Promise<ConfiguredEmbedding | null> {
-  const result = await embedChecked(text, env, fetchFn, registryTarget(env));
+  // Phasenzeiten (Issue #933): alle Embeddings eines Turns zusammen
+  const result = await timed("embedding", () => embedChecked(text, env, fetchFn, registryTarget(env)));
   if (result.ok && result.config) return { vector: result.vector, config: result.config };
   if (result.ok) return null;
   // Fehlender Schlüssel ist der Normalfall ohne semantische Suche, kein Fehler

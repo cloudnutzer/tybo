@@ -382,6 +382,7 @@ class SetupRun {
       if (baseField.visible && !baseField.visible({ ...known, ...enteredValues(values) })) continue;
       if (baseField.kind === "confirm") {
         this.out.line(`  ${baseField.help}`);
+        this.printLinks(baseField);
         // Keine Zustimmung vom vorigen Versuch übernehmen. Enter ist Nein.
         if (!(await this.askYesNo(baseField.label, false))) {
           this.out.line("  Nicht bestätigt. Nichts wurde gespeichert.");
@@ -469,7 +470,7 @@ class SetupRun {
     this.out.line();
     this.out.line(`  ${field.label}${field.kind === "secret" ? " (Eingabe bleibt unsichtbar)" : ""}`);
     this.out.line(`  ${field.help}`);
-    if (field.link) this.out.line(`  Link: ${field.link}`);
+    this.printLinks(field);
     if (field.kind === "choice") {
       field.choices?.forEach((c, i) => this.out.line(`    ${i + 1}) ${c.label}`));
     }
@@ -479,6 +480,11 @@ class SetupRun {
     else if (has && mustAnswer) this.out.line("  Ist gesetzt; bitte trotzdem wählen.");
     else if (has) this.out.line("  Ist gesetzt. Enter behält den bisherigen Wert.");
     else if (!field.required) this.out.line("  Enter lässt es leer.");
+  }
+
+  private printLinks(field: SetupField) {
+    if (field.link) this.out.line(`  Link: ${field.link}`);
+    for (const link of field.links ?? []) this.out.line(`  ${link.label}: ${link.url}`);
   }
 
   // -------------------------------------------------------------------------

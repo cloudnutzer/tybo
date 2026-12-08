@@ -29,6 +29,12 @@
 // - Einstellungen pro Gerät liegen nur in localStorage (CALL_DEVICE_KEY),
 //   getrennt von denen des Sprechmodus.
 // - Nutzertext kommt nur über textContent in die Seite.
+// - Wächter (Hotfix #1031): Ton, der vor dem Spieler ankommt (Mikrofon-Frage
+//   der iPhone-App, Worklets laden), wartet, statt still zu verfallen. Steht
+//   die Uhr des AudioContext oder liefert das Mikrofon nur Nullen, setzt der
+//   Hörer ihn fort, baut die Aufnahme einmal neu auf und sagt es dann
+//   sichtbar; die Wiedergabe fällt dann auf die Browser-Stimme zurück.
+//   Eine Diagnose ohne Inhalte geht als diag an den Server ins Log.
 "use strict";
 
 const CALL_SOCKET_PATH = "/api/call";
@@ -63,6 +69,27 @@ const CALL_ECHO_STRIKES_SESSION = 4;
  */
 const CALL_ROUTE_BUFFER_MS = 300;
 const CALL_NOTHING_NOTICE = "nichts verstanden";
+/** Wächter über den Ton (Hotfix #1031): so oft prüfen */
+const CALL_AUDIO_CHECK_MS = 1000;
+/** So lange darf die Uhr des AudioContext stehen (oder das Aufnahme-Worklet schweigen), bevor der Hörer eingreift */
+const CALL_STUCK_MS = 2500;
+/**
+ * So lange kommt vom offenen Mikrofon nichts an (Spur vom System stumm
+ * geschaltet oder kein Kanal am Eingang des Worklets), dann gilt es als stumm.
+ * Reine Stille zählt nicht: die Sprachverarbeitung von iOS darf ein ruhiges
+ * Zimmer auf Null drücken
+ */
+const CALL_SILENT_MS = 5000;
+/** So oft baut der Hörer die Aufnahme von selbst neu auf; danach nur noch per Tipp */
+const CALL_REPAIRS = 1;
+/** Fortsetzen nach einer Zustandsänderung des AudioContext: so bald, höchstens so oft je Aufbau */
+const CALL_RESUME_DELAY_MS = 250;
+const CALL_RESUMES = 5;
+/** Ton vom Server, bevor der Spieler steht: höchstens so viele Bytes warten */
+const CALL_BACKLOG_BYTES = 2000000;
+/** Diagnose an den Server: so lange nach ready die Prüfung, höchstens so viele je Gespräch */
+const CALL_DIAG_MS = 6000;
+const CALL_DIAG_MAX = 10;
 
 /** Schlüssel in localStorage; getrennt von SPEECH_DEVICE_KEY des Sprechmodus */
 const CALL_DEVICE_KEY = "tybo-call-device";
@@ -93,6 +120,10 @@ const CALL_TEXT = {
   reconnecting: "Die Verbindung ist weg. Ein neuer Versuch läuft.",
   reconnected: "Wieder verbunden.",
   micFailed: "Das Mikrofon ließ sich nicht starten.",
+  /** Wächter (Hotfix #1031): Aufnahme stumm bzw. Ton steht */
+  micSilent: "Ich höre dich nicht: Mikrofon prüfen. Tippe hier, um es neu zu starten.",
+  micRestart: "Das Mikrofon startet neu …",
+  get playbackFallback() { return "Der Ton steht. " + window.TYBO_BRAND.name + " spricht mit der Stimme des Browsers weiter."; },
   micLost: "Das Mikrofon ist nicht mehr verfügbar.",
   connectFailed: "Die Verbindung zum Telefonhörer kam nicht zustande.",
   startFailed: "Der Telefonhörer ließ sich nicht starten.",
@@ -136,6 +167,18 @@ const CALL_TEXT = {
 // ---------------------------------------------------------------------------
 
 /** "server" oder "browser": wer laut Status spricht */
+/** Statuszeile des Hörers je Phase */
+const CALL_PHASE_LABELS = {
+  connecting: CALL_TEXT.connecting,
+  listening: CALL_TEXT.listening,
+  understanding: CALL_TEXT.understanding,
+  thinking: CALL_TEXT.thinking,
+  speaking: CALL_TEXT.speaking,
+  lost: CALL_TEXT.lost,
+  ended: CALL_TEXT.ended,
+  error: CALL_TEXT.error,
+};
+
 function callTtsPlace(status) {
   return status && status.tts && status.tts.where === "server" ? "server" : "browser";
 }
@@ -204,6 +247,7 @@ function writeCallDevice(storage, device) {
 
 /** Installierte App auf iPhone oder iPad (Home-Bildschirm). Wirft nie. */
 function callIosApp(win) {
+  if (typeof isIosShell === "function" && isIosShell(win)) return false;
   try {
     const nav = win && win.navigator;
     if (!nav) return false;
@@ -215,6 +259,24 @@ function callIosApp(win) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Wo läuft der Hörer (für die Diagnose, Hotfix #1031): "huelle" (tybo-ios),
+ * "webapp" (installiert auf iPhone/iPad), "safari" (iPhone/iPad im Browser),
+ * sonst "browser". Wirft nie.
+ */
+function callEnvironment(win) {
+  if (typeof isIosShell === "function" && isIosShell(win)) return "huelle";
+  if (callIosApp(win)) return "webapp";
+  try {
+    const nav = win && win.navigator;
+    const ua = String((nav && nav.userAgent) || "");
+    if (/iPad|iPhone|iPod/.test(ua) || (nav && nav.platform === "MacIntel" && Number(nav.maxTouchPoints) > 1)) return "safari";
+  } catch {
+    // keine Angabe
+  }
+  return "browser";
 }
 
 /** mm:ss */
@@ -335,7 +397,27 @@ function createCallMode(deps) {
     wakeTicket: 0,
     wakePending: false,
     timers: new Map(),
+    /** Ton vom Server, bevor der Spieler steht (Hotfix #1031): { message, transfer } in Reihenfolge */
+    backlog: [],
+    backlogBytes: 0,
+    /** Wächter über den laufenden Aufbau (Hotfix #1031), siehe callFreshWatch() */
+    watch: callFreshWatch(0),
+    /** So oft wurde die Aufnahme in diesem Gespräch neu aufgebaut */
+    repairs: 0,
+    /** „Ich höre dich nicht" steht da; ein Tipp baut die Aufnahme neu auf */
+    micProblem: false,
+    /** Der Spieler bleibt stumm: der Ton des Servers fällt weg, die Browser-Stimme spricht die Sätze */
+    playerDead: false,
+    /** Zähler für die Diagnose (nur Zahlen und Zustände, keine Inhalte) */
+    diag: callFreshDiag(),
+    diagCount: 0,
   };
+
+  const io = { win, now, notify, timer, live, routeActive, routeFailed, openCapture, speakNext, postPlayer, synth, arm, sendJson };
+  const { sendDiag } = createCallDiag(s, io);
+  const { onStats, checkAudio, liveStream, resumeContext, repairCapture, dropPending } = createCallWatch(s, io, sendDiag);
+  const { claimAudioSession, releaseAudioSession } = createCallAudioSession(s, win);
+  const { requestWake, acquireWake, releaseWake } = createCallWake(s, win);
 
   function device() {
     return readCallDevice(deps.storage);
@@ -477,7 +559,8 @@ function createCallMode(deps) {
         onSentence(msg.id, typeof msg.text === "string" ? msg.text : "");
         return;
       case "audio_begin":
-        if (s.discarding || typeof msg.id !== "number") return;
+        // Stummer Spieler (Hotfix #1031): den Satz spricht die Browser-Stimme, der Ton fällt weg
+        if (s.discarding || s.playerDead || typeof msg.id !== "number") return;
         s.audioId = msg.id;
         s.audioFed = false;
         s.serverPending.add(msg.id);
@@ -485,14 +568,14 @@ function createCallMode(deps) {
         return;
       case "audio_restart":
         // Rückfall der Stimme (Issue #276): der Abschnitt kommt von vorn, Ungespieltes fällt weg
-        if (s.discarding || typeof msg.id !== "number" || msg.id !== s.audioId) return;
+        if (s.discarding || s.playerDead || typeof msg.id !== "number" || msg.id !== s.audioId) return;
         postPlayer({ type: "restart", id: msg.id });
         return;
       case "speak_browser":
         onSpeakBrowser(msg.id, typeof msg.text === "string" ? msg.text : "");
         return;
       case "audio_end":
-        if (s.discarding || typeof msg.id !== "number") return;
+        if (s.discarding || s.playerDead || typeof msg.id !== "number") return;
         postPlayer({ type: "end", id: msg.id });
         s.audioId = null;
         return;
@@ -550,6 +633,9 @@ function createCallMode(deps) {
     }
     if (again) s.note = CALL_TEXT.reconnected;
     if (s.muted) sendJson({ type: "mute", on: true });
+    // Diagnose (Hotfix #1031): gleich ein Bild, nach CALL_DIAG_MS das zweite mit den Zählern
+    sendDiag("bereit");
+    timer("diag", CALL_DIAG_MS, () => sendDiag("pruefung"));
     notify();
   }
 
@@ -570,6 +656,8 @@ function createCallMode(deps) {
       // Ab hier gehört alles zum nächsten Turn
       s.step = "";
       if (s.phase !== "listening") s.voiceActive = false;
+      // Der Server hat nicht länger auf played gewartet: Ton, der noch auf den Spieler wartet, käme jetzt zu spät
+      if (!s.playerNode) dropPending();
     }
     if (phase === "thinking" && s.phase !== "thinking") s.step = "";
     s.phase = phase;
@@ -592,7 +680,12 @@ function createCallMode(deps) {
   function onSentence(id, text) {
     if (s.discarding || typeof id !== "number" || !text) return;
     s.sentences.set(id, text);
-    if (s.ttsActual === "browser") {
+    // Erster Satz vor jeder Äußerung: die Begrüßung (nur für die Diagnose)
+    if (s.diag.greetingId === null && s.turn === 0) {
+      s.diag.greetingId = id;
+      s.diag.greeting = "erhalten";
+    }
+    if (s.ttsActual === "browser" || s.playerDead) {
       s.synthQueue.push({ id, text });
       speakNext();
     }
@@ -736,7 +829,7 @@ function createCallMode(deps) {
 
   /** Unterbrechen per Stimme ist erlaubt: Einstellung, nicht abgeschaltet, Ton aus dem Server */
   function voiceBarge() {
-    return !s.tapOnly && device().bargeIn === "voice" && s.ttsActual === "server" && !fallbackVoice();
+    return !s.tapOnly && device().bargeIn === "voice" && s.ttsActual === "server" && !s.playerDead && !fallbackVoice();
   }
 
   /** Die Ersatzstimme (speak_browser, Issue #276) spricht oder wartet: sie geht an der Echo-Unterdrückung vorbei */
@@ -813,8 +906,15 @@ function createCallMode(deps) {
         // schon getrennt
       }
     }
+    cancelTimer("audioCheck");
+    cancelTimer("resume");
     if (s.stream) {
-      if (typeof s.stream.getTracks === "function") for (const track of s.stream.getTracks()) track.onended = null;
+      if (typeof s.stream.getTracks === "function") {
+        for (const track of s.stream.getTracks()) {
+          track.onended = null;
+          track.onmute = null;
+        }
+      }
       deps.stopTracks(s.stream);
     }
     if (s.context) {
@@ -940,7 +1040,10 @@ function createCallMode(deps) {
    * Schritt prüft die Laufnummer: Wurde inzwischen aufgelegt, wird ein spät
    * eintreffender Strom sofort gestoppt und nichts gestartet.
    */
-  async function openCapture() {
+  async function openCapture(reuse) {
+    // Neuaufbau (Hotfix #1031): ein lebendes Mikrofon bleibt, sonst fragte die iPhone-App mitten im Gespräch erneut
+    const kept = reuse ? liveStream() : null;
+    if (kept) s.stream = null;
     closeCapture();
     const capture = s.capture;
     const current = () => s.capture === capture;
@@ -954,7 +1057,16 @@ function createCallMode(deps) {
         if (resumed && typeof resumed.catch === "function") resumed.catch(() => {});
       }
       context.onstatechange = () => {
-        if (current()) checkBackground();
+        if (!current()) return;
+        checkBackground();
+        // iOS hält den Kontext an, wenn die Audio-Sitzung umschaltet (Mikrofon-Frage, Anruf, andere App):
+        // sichtbar und mitten im Gespräch gleich fortsetzen, statt still zu bleiben (Hotfix #1031)
+        const state = context.state;
+        if (!live() || s.hidden || (state !== "suspended" && state !== "interrupted") || s.watch.resumes >= CALL_RESUMES) return;
+        s.watch.resumes++;
+        timer("resume", CALL_RESUME_DELAY_MS, () => {
+          if (current() && live() && !s.hidden) resumeContext();
+        });
       };
       openRoute(context, capture);
       modules = Promise.all([
@@ -966,12 +1078,14 @@ function createCallMode(deps) {
       return;
     }
     modules.catch(() => {});
-    let stream;
-    try {
-      stream = await win.navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    } catch (err) {
-      if (current()) fail(deps.microphoneProblem(err));
-      return;
+    let stream = kept;
+    if (!stream) {
+      try {
+        stream = await win.navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      } catch (err) {
+        if (current()) fail(deps.microphoneProblem(err));
+        return;
+      }
     }
     if (!current()) {
       deps.stopTracks(stream);
@@ -1004,6 +1118,11 @@ function createCallMode(deps) {
       if (s.audioSession) playerNode.connect(vadNode, 0, 1);
       // Ein neuer Spieler beginnt mit Laufnummer 0: auf die laufende Nummer bringen, sonst verfielen seine Meldungen
       playerNode.port.postMessage({ type: "flush", epoch: s.playEpoch });
+      // Ton, der vor dem Spieler kam (Begrüßung während der Mikrofon-Frage), jetzt nachreichen
+      const backlog = s.backlog;
+      s.backlog = [];
+      s.backlogBytes = 0;
+      for (const item of backlog) playerNode.port.postMessage(item.message, item.transfer);
       s.source = source;
       s.vadNode = vadNode;
       s.vadSink = sink;
@@ -1017,14 +1136,28 @@ function createCallMode(deps) {
         track.onended = () => {
           if (current()) fail(CALL_TEXT.micLost);
         };
+        // Vom System stumm geschaltet (iOS: Anruf, andere App, Hintergrund): nur zählen, der Wächter sieht die Nullen
+        track.onmute = () => {
+          if (current()) s.diag.trackMutes++;
+        };
       }
     }
     s.captureReady = true;
+    // Nach der Mikrofon-Freigabe kann iOS den Kontext angehalten haben: fortsetzen, dann wacht der Wächter
+    if (context.state === "suspended" || context.state === "interrupted") resumeContext();
+    s.watch = callFreshWatch(now());
+    timer("audioCheck", CALL_AUDIO_CHECK_MS, checkAudio);
+    if (s.repairs > 0) sendDiag("neu-aufgebaut");
     arm();
     notify();
   }
 
   function onWorklet(capture, data) {
+    // Lebenszeichen des Worklets (Hotfix #1031): ohne Laufnummer, unabhängig von der Erkennung
+    if (data && data.type === "stats") {
+      if (capture === s.capture && live()) onStats(data);
+      return;
+    }
     if (capture !== s.capture || !data || data.epoch !== s.epoch || !live()) return;
     if (data.type === "level") {
       s.level = typeof data.level === "number" ? data.level : 0;
@@ -1032,6 +1165,7 @@ function createCallMode(deps) {
       return;
     }
     if (data.type === "speechstart") {
+      s.diag.speechStarts++;
       if (s.phase === "speaking") {
         if (!voiceBarge()) return;
         // Per Stimme ins Wort gefallen: die bestätigte Äußerung läuft weiter, ab jetzt mit normaler Schwelle
@@ -1046,6 +1180,7 @@ function createCallMode(deps) {
     if (data.type === "chunk") {
       // Nur im Zustand „hört zu", nie stumm, nie vor ready
       if (s.phase !== "listening" || s.muted || !s.ready || !data.samples || !s.ws || s.ws.readyState !== 1) return;
+      s.diag.chunks++;
       try {
         s.ws.send(data.samples.buffer);
       } catch {
@@ -1059,6 +1194,7 @@ function createCallMode(deps) {
     }
     if (data.type === "speechend") {
       if (s.phase !== "listening" || !s.voiceActive) return;
+      s.diag.speechEnds++;
       sendJson({ type: "utterance_end" });
       // Bis der Server antwortet: nichts mehr senden
       s.phase = "understanding";
@@ -1078,7 +1214,20 @@ function createCallMode(deps) {
   // --- Wiedergabe ------------------------------------------------------------------
 
   function postPlayer(message, transfer) {
-    if (!s.playerNode) return;
+    if (!s.playerNode) {
+      // Noch kein Spieler (Mikrofon-Frage, Worklets laden): Ton wartet, statt still zu verfallen (Hotfix #1031)
+      if (message.type === "flush") {
+        s.backlog = [];
+        s.backlogBytes = 0;
+        return;
+      }
+      if (!live() || message.type === "close") return;
+      const bytes = message.buffer && typeof message.buffer.byteLength === "number" ? message.buffer.byteLength : 0;
+      if (s.backlogBytes + bytes > CALL_BACKLOG_BYTES) return;
+      s.backlog.push({ message, transfer: transfer || [] });
+      s.backlogBytes += bytes;
+      return;
+    }
     try {
       s.playerNode.port.postMessage(message, transfer || []);
     } catch {
@@ -1097,6 +1246,8 @@ function createCallMode(deps) {
   function onPlayer(capture, data) {
     if (capture !== s.capture || !data || data.epoch !== s.playEpoch || !live()) return;
     if (data.type === "begin") {
+      s.diag.begins++;
+      if (data.id === s.diag.greetingId && s.diag.greeting === "erhalten") s.diag.greeting = "begonnen";
       showSentence(data.id);
       return;
     }
@@ -1136,6 +1287,8 @@ function createCallMode(deps) {
   }
 
   function played(id) {
+    s.diag.played++;
+    if (id === s.diag.greetingId) s.diag.greeting = "gespielt";
     sendJson({ type: "played", id });
     // Ein Satz der Browser-Stimme (Rückfall) wartet, bis der Ton davor gespielt ist
     if (s.serverPending.delete(id)) speakNext();
@@ -1191,7 +1344,10 @@ function createCallMode(deps) {
       cancelTimer("synthGuard");
       s.synthBusy = false;
       s.synthCurrent = null;
-      if (ended) sendJson({ type: "played", id: item.id });
+      if (ended) {
+        if (item.id === s.diag.greetingId) s.diag.greeting = "gespielt";
+        sendJson({ type: "played", id: item.id });
+      }
       speakNext();
       // Ersatzstimme fertig: Ton aus dem Server darf wieder per Stimme unterbrochen werden
       arm();
@@ -1287,8 +1443,12 @@ function createCallMode(deps) {
     return true;
   }
 
-  /** Antippen der Ansicht oder Leertaste: unterbricht immer */
+  /** Antippen der Ansicht oder Leertaste: unterbricht immer; steht „Ich höre dich nicht", baut es im Tipp die Aufnahme neu auf */
   function tap() {
+    if (s.micProblem && live() && s.phase !== "lost") {
+      repairCapture();
+      return;
+    }
     interrupt();
   }
 
@@ -1346,6 +1506,14 @@ function createCallMode(deps) {
       tapOnly: false,
       hidden: false,
       iosHint: !dev.iosHintSeen && callIosApp(win),
+      backlog: [],
+      backlogBytes: 0,
+      watch: callFreshWatch(now()),
+      repairs: 0,
+      micProblem: false,
+      playerDead: false,
+      diag: callFreshDiag(),
+      diagCount: 0,
     });
     s.sentences.clear();
     s.serverPending.clear();
@@ -1363,7 +1531,11 @@ function createCallMode(deps) {
 
   /** Alles freigeben: Verbindung, Mikrofon, Wiedergabe, Zeitgeber, Bildschirm */
   function release(sayGoodbye) {
+    // Letztes Bild für das Log, solange die Verbindung noch steht
+    if (sayGoodbye && s.ready) sendDiag("aufgelegt");
     stopPlayback();
+    s.backlog = [];
+    s.backlogBytes = 0;
     closeSocket(sayGoodbye);
     closeCapture();
     releaseAudioSession();
@@ -1421,45 +1593,6 @@ function createCallMode(deps) {
     start(id, status, agent);
   }
 
-  // --- Audio-Sitzung (Issue #280) ------------------------------------------------------------
-
-  /**
-   * navigator.audioSession (Safari ab iOS 17, W3C Audio Session) auf
-   * "play-and-record": iOS soll Mikrofon und Wiedergabe als Telefonat
-   * behandeln. Der vorige Wert wird gemerkt und bei jedem Ende
-   * zurückgesetzt. Ohne die API (Chrome, Firefox, Android) ändert sich
-   * nichts. Wirft nie.
-   */
-  function claimAudioSession() {
-    releaseAudioSession();
-    let session = null;
-    try {
-      session = win.navigator ? win.navigator.audioSession : null;
-    } catch {
-      session = null;
-    }
-    if (!session || typeof session !== "object") return;
-    try {
-      const previous = session.type;
-      if (typeof previous !== "string") return;
-      session.type = "play-and-record";
-      s.audioSession = { session, previous };
-    } catch {
-      // Die API wehrt sich: wie ohne sie
-    }
-  }
-
-  function releaseAudioSession() {
-    const held = s.audioSession;
-    s.audioSession = null;
-    if (!held) return;
-    try {
-      held.session.type = held.previous;
-    } catch {
-      // nichts mehr zu tun
-    }
-  }
-
   // --- Hintergrund und Bildschirm ---------------------------------------------------------
 
   /** iOS hält den Ton an, wenn die App in den Hintergrund geht: dann auflegen und es sagen */
@@ -1490,6 +1623,432 @@ function createCallMode(deps) {
     checkBackground();
   }
 
+  // --- Anzeige ---------------------------------------------------------------------
+
+  function acknowledgeHint() {
+    writeCallDevice(deps.storage, Object.assign(device(), { hintSeen: true }));
+    notify();
+  }
+
+  function view() {
+    // Bis Mikrofon und Verbindung stehen, heißt es „Verbindet …", auch wenn der Server schon zuhört
+    let phase = s.phase;
+    if (live() && phase !== "lost" && (!s.ready || !s.captureReady)) phase = "connecting";
+    let label = CALL_PHASE_LABELS[phase] || "";
+    if (phase === "listening" && s.muted) label = CALL_TEXT.muted;
+    const running = live() && phase !== "connecting" && phase !== "lost";
+    let note = s.note;
+    if (phase === "connecting" && !note && s.iosHint) note = CALL_TEXT.iosMic;
+    const elapsed = s.phase === "ended" || s.phase === "error" ? s.duration : s.startedAt ? now() - s.startedAt : 0;
+    return {
+      phase,
+      active: s.phase !== "off",
+      conversationId: s.conversationId,
+      title: CALL_TEXT.title,
+      agent: s.agent,
+      label,
+      step: phase === "thinking" || phase === "understanding" ? s.step : "",
+      note,
+      expectation: live() && s.turn === 0 ? s.expectation : "",
+      duration: s.startedAt || s.duration ? callClock(elapsed) : "",
+      lines: s.lines.map(l => ({ who: l.who, text: l.text })),
+      /** Wartende Freigaben mit Knöpfen wie im Verlauf (Issue #259) */
+      approvals: live() ? s.approvals.map(a => ({ id: a.id, options: a.options.slice() })) : [],
+      level: s.level,
+      voiceActive: s.voiceActive,
+      /** Das Mikrofon ist offen (stehender roter Punkt): Strom da, nicht stumm */
+      micOpen: live() && s.captureReady && !s.muted,
+      muted: s.muted,
+      canMute: running,
+      /** Antippen unterbricht */
+      tappable: running && (s.micProblem || ["understanding", "thinking", "speaking"].includes(phase)),
+      canHangup: live(),
+      canRetry: s.phase === "error" || s.phase === "ended",
+      ended: s.phase === "ended" || s.phase === "error",
+      hint: live() && !device().hintSeen,
+      tapOnly: s.tapOnly,
+    };
+  }
+
+  return {
+    start,
+    tap,
+    mute,
+    hangUp,
+    retry,
+    /** Fehler oder „Aufgelegt" gelesen: Ansicht schließen */
+    close: hangUp,
+    acknowledgeHint,
+    visibility,
+    view,
+    active: () => s.phase !== "off",
+    /** Ein Gespräch läuft (nicht: Aufgelegt oder Fehler gezeigt) */
+    engaged: () => live(),
+    state: s,
+  };
+}
+
+// --- Wächter über den Ton (Hotfix #1031) ----------------------------------------
+//
+// Am iPhone kann der AudioContext nach der Mikrofon-Frage oder beim
+// Umschalten der Audio-Sitzung stehen bleiben (suspended, interrupted oder
+// „läuft", rechnet aber nicht). Dann ist der Hörer in beide Richtungen
+// stumm, ohne dass etwas scheitert. Der Wächter prüft jede Sekunde die Uhr
+// des Kontexts und die Lebenszeichen des Aufnahme-Worklets: erst
+// fortsetzen, dann die Aufnahme einmal neu aufbauen (neuer Kontext), dann
+// sichtbar „Ich höre dich nicht" und die Browser-Stimme für die Wiedergabe.
+// Kommt vom offenen Mikrofon nichts an (Spur vom System stumm, kein Kanal
+// am Worklet), ebenso: neu aufbauen, dann der Hinweis. Reine Stille zählt
+// nicht. Ohne Uhr am Kontext (Attrappen) prüft er nichts.
+
+function callFreshWatch(at) {
+  return {
+    /** Letzte gesehene Uhr des AudioContext und wann sie zuletzt lief */
+    clock: null,
+    runAt: at,
+    /** Letztes Lebenszeichen (stats) des Aufnahme-Worklets und zuletzt Eingang vom Mikrofon (Kanal da, Spur nicht stumm) */
+    statsAt: at,
+    inputAt: at,
+    /** Die Uhr ist seit dem Aufbau mindestens einmal weitergelaufen; das Worklet hat sich mindestens einmal gemeldet */
+    moved: false,
+    gotStats: false,
+    resumed: false,
+    resumes: 0,
+    gaveUp: false,
+    silentNoted: false,
+  };
+}
+
+function callFreshDiag() {
+  return { blocks: 0, channels: 0, peak: 0, speechStarts: 0, chunks: 0, speechEnds: 0, begins: 0, played: 0, greetingId: null, greeting: "keine", resumes: 0, rebuilds: 0, trackMutes: 0 };
+}
+
+/**
+ * Der Wächter für einen Hörer: s ist dessen Zustand, io reicht die Teile von
+ * createCallMode herein, die er braucht; sendDiag kommt aus createCallDiag.
+ */
+function createCallWatch(s, io, sendDiag) {
+  const { now, notify, timer, live, routeActive, routeFailed, openCapture, speakNext, postPlayer, synth, arm } = io;
+
+  /** Lebenszeichen des Aufnahme-Worklets: Blöcke, Kanäle, Spitzenpegel seit dem letzten */
+  function onStats(data) {
+    const t = now();
+    const w = s.watch;
+    w.statsAt = t;
+    w.gotStats = true;
+    const peak = typeof data.peak === "number" && Number.isFinite(data.peak) ? Math.max(0, Math.min(1, data.peak)) : 0;
+    if (typeof data.blocks === "number" && Number.isFinite(data.blocks)) s.diag.blocks += Math.max(0, Math.round(data.blocks));
+    if (typeof data.channels === "number" && Number.isFinite(data.channels)) s.diag.channels = Math.max(s.diag.channels, Math.round(data.channels));
+    if (peak > s.diag.peak) s.diag.peak = peak;
+    if (Number(data.channels) > 0 && !trackMuted()) {
+      w.inputAt = t;
+      // Das Mikrofon liefert wieder: der Hinweis ist erledigt
+      if (s.micProblem && !w.gaveUp) {
+        s.micProblem = false;
+        if (s.note === CALL_TEXT.micSilent) s.note = "";
+        notify();
+      }
+    }
+  }
+
+  function checkAudio() {
+    timer("audioCheck", CALL_AUDIO_CHECK_MS, checkAudio);
+    const context = s.context;
+    if (!live() || s.hidden || s.phase === "lost" || !context || !s.captureReady) return;
+    const time = typeof context.currentTime === "number" && Number.isFinite(context.currentTime) ? context.currentTime : null;
+    if (time === null) return;
+    const t = now();
+    const w = s.watch;
+    if (w.clock !== null && time > w.clock) {
+      w.runAt = t;
+      w.moved = true;
+    }
+    w.clock = time;
+    if (t - w.runAt >= CALL_STUCK_MS || t - w.statsAt >= CALL_STUCK_MS) {
+      audioStuck();
+      return;
+    }
+    // Stumm nur bei frischen Lebenszeichen; ohne sie steht der Kontext, das prüft der Schritt davor
+    if (s.muted || !w.gotStats || t - w.statsAt > CALL_AUDIO_CHECK_MS * 2) w.inputAt = t;
+    else if (t - w.inputAt >= CALL_SILENT_MS) micSilent();
+    // Der <audio>-Weg (Issue #280) wurde angehalten (iOS): wieder anwerfen, sonst zurück auf den direkten Weg
+    if (routeActive() && s.route.element.paused === true) {
+      const route = s.route;
+      const capture = s.capture;
+      try {
+        const playing = route.element.play();
+        if (playing && typeof playing.then === "function") playing.then(null, () => routeFailed(route, capture));
+      } catch {
+        routeFailed(route, capture);
+      }
+    }
+  }
+
+  /** Uhr steht oder das Worklet schweigt: fortsetzen, dann neu aufbauen, dann sagen */
+  function audioStuck() {
+    const w = s.watch;
+    if (!w.resumed) {
+      w.resumed = true;
+      // Erst das Bild mit stehender Uhr, dann fortsetzen und dem Kontext wieder eine Frist geben
+      resumeContext();
+      sendDiag("ton-steht");
+      w.runAt = now();
+      w.statsAt = now();
+      return;
+    }
+    if (s.repairs < CALL_REPAIRS) {
+      repairCapture();
+      return;
+    }
+    if (w.gaveUp) return;
+    w.gaveUp = true;
+    s.micProblem = true;
+    s.note = CALL_TEXT.micSilent;
+    fallbackPlayback();
+    sendDiag("aufgegeben");
+    notify();
+  }
+
+  /** Das offene Mikrofon liefert nur Nullen: einmal neu aufbauen, danach der Hinweis */
+  function micSilent() {
+    const w = s.watch;
+    if (w.silentNoted) return;
+    w.silentNoted = true;
+    sendDiag("mikrofon-still");
+    if (s.repairs < CALL_REPAIRS) {
+      repairCapture();
+      return;
+    }
+    s.micProblem = true;
+    s.note = CALL_TEXT.micSilent;
+    notify();
+  }
+
+  /** Der offene Mikrofon-Strom, wenn seine Spur lebt und nicht vom System stumm ist; sonst null */
+  function liveStream() {
+    try {
+      const track = s.stream && typeof s.stream.getTracks === "function" ? s.stream.getTracks()[0] : null;
+      if (!track || track.readyState === "ended" || track.stopped === true || track.muted === true) return null;
+      return s.stream;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Die Spur des Mikrofons ist vom System stumm geschaltet (nicht: vom Nutzer per „Stumm") */
+  function trackMuted() {
+    try {
+      const track = s.stream && typeof s.stream.getTracks === "function" ? s.stream.getTracks()[0] : null;
+      return !!(track && track.muted === true);
+    } catch {
+      return false;
+    }
+  }
+
+  function resumeContext() {
+    const context = s.context;
+    if (!context || typeof context.resume !== "function") return;
+    s.diag.resumes++;
+    try {
+      const resumed = context.resume();
+      if (resumed && typeof resumed.catch === "function") resumed.catch(() => {});
+    } catch {
+      // Kontext zu
+    }
+  }
+
+  /**
+   * Aufnahme samt AudioContext und Spieler neu aufbauen (Wächter oder Tipp
+   * auf „Ich höre dich nicht"). Ton im alten Spieler ist verloren; der
+   * Server wartet für ihn höchstens seine Frist.
+   */
+  function repairCapture() {
+    s.repairs++;
+    s.diag.rebuilds++;
+    s.micProblem = false;
+    s.note = CALL_TEXT.micRestart;
+    dropPending();
+    void openCapture(true).then(() => {
+      if (s.note === CALL_TEXT.micRestart && live()) {
+        s.note = "";
+        notify();
+      }
+    });
+    notify();
+  }
+
+  /** Ton, der noch auf den Spieler wartet oder in einem alten Spieler steckt, verwerfen */
+  function dropPending() {
+    s.backlog = [];
+    s.backlogBytes = 0;
+    s.audioId = null;
+    s.audioFed = false;
+    for (const key of [...s.serverPending]) if (typeof key === "number") s.serverPending.delete(key);
+    speakNext();
+  }
+
+  /**
+   * Der Spieler bleibt stumm: der Ton des Servers fällt ab hier weg, die
+   * Browser-Stimme spricht die Sätze (auch die schon angefangenen) und
+   * bestätigt sie mit played. Ohne Browser-Stimme bleibt nur der Text.
+   */
+  function fallbackPlayback() {
+    if (s.playerDead || s.ttsActual !== "server") return;
+    s.playerDead = true;
+    const ids = [...s.serverPending].filter(key => typeof key === "number").sort((a, b) => a - b);
+    postPlayer({ type: "flush", epoch: ++s.playEpoch });
+    dropPending();
+    if (!synth()) return;
+    // „Ich höre dich nicht" geht vor: er sagt, was zu tun ist
+    if (!s.micProblem) s.note = CALL_TEXT.playbackFallback;
+    for (const id of ids) {
+      const text = s.sentences.get(id);
+      if (text) s.synthQueue.push({ id, text });
+    }
+    speakNext();
+    arm();
+  }
+
+  return { onStats, checkAudio, liveStream, resumeContext, repairCapture, dropPending };
+}
+
+// --- Diagnose (Hotfix #1031) -----------------------------------------------------
+//
+// Nur Zustände und Zahlen, nie Text oder Ton: der Server schreibt sie als
+// eine Zeile ins Log (docs/webui/telefonhoerer-protokoll.md, diag).
+
+function createCallDiag(s, io) {
+  const { win, now, sendJson, routeActive } = io;
+
+  function sendDiag(moment) {
+    if (!s.ready || s.diagCount >= CALL_DIAG_MAX) return;
+    if (sendJson(diagnosis(moment))) s.diagCount++;
+  }
+
+  /** Abtastrate der Mikrofon-Spur laut getSettings(), 0 ohne Angabe (weicht sie am iPhone vom AudioContext ab, hat die Audio-Sitzung umgeschaltet) */
+  function trackRate(track) {
+    try {
+      const settings = track && typeof track.getSettings === "function" ? track.getSettings() : null;
+      const rate = settings ? settings.sampleRate : 0;
+      return typeof rate === "number" && Number.isFinite(rate) && rate > 0 ? Math.round(rate) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function diagnosis(moment) {
+    const context = s.context;
+    const known = ["running", "suspended", "interrupted", "closed"];
+    let contextState = "keiner";
+    let rate = 0;
+    let clock = false;
+    if (context) {
+      contextState = known.includes(context.state) ? context.state : "unbekannt";
+      rate = typeof context.sampleRate === "number" && Number.isFinite(context.sampleRate) ? Math.max(0, Math.round(context.sampleRate)) : 0;
+      clock = s.watch.moved && now() - s.watch.runAt <= CALL_AUDIO_CHECK_MS * 2;
+    }
+    let track = null;
+    try {
+      track = s.stream && typeof s.stream.getTracks === "function" ? s.stream.getTracks()[0] || null : null;
+    } catch {
+      track = null;
+    }
+    const trackState = track ? (track.readyState === "ended" || track.stopped === true ? "ended" : "live") : "keine";
+    let session = "keine";
+    let sessionState = "keine";
+    try {
+      const api = win.navigator ? win.navigator.audioSession : null;
+      if (api && typeof api === "object") {
+        const types = ["auto", "playback", "transient", "transient-solo", "ambient", "play-and-record"];
+        session = types.includes(api.type) ? api.type : "unbekannt";
+        const states = ["active", "inactive", "interrupted"];
+        sessionState = states.includes(api.state) ? api.state : "unbekannt";
+      }
+    } catch {
+      session = "unbekannt";
+    }
+    const d = s.diag;
+    return {
+      type: "diag",
+      moment,
+      context: contextState,
+      rate,
+      clock,
+      capture: s.captureReady,
+      track: trackState,
+      trackRate: trackRate(track),
+      trackMuted: !!(track && track.muted === true),
+      trackEnabled: !!(track && track.enabled !== false),
+      trackMutes: d.trackMutes,
+      blocks: d.blocks,
+      channels: d.channels,
+      peak: Math.round(d.peak * 10000) / 10000,
+      speechStarts: d.speechStarts,
+      chunks: d.chunks,
+      speechEnds: d.speechEnds,
+      begins: d.begins,
+      played: d.played,
+      greeting: d.greeting,
+      env: callEnvironment(win),
+      session,
+      sessionState,
+      route: routeActive() ? "audio" : "direkt",
+      resumes: d.resumes,
+      rebuilds: d.rebuilds,
+      fallback: s.playerDead,
+      muted: s.muted,
+      hidden: s.hidden,
+    };
+  }
+
+  return { sendDiag };
+}
+
+// --- Audio-Sitzung (Issue #280) ------------------------------------------------------------
+
+/**
+ * navigator.audioSession (Safari ab iOS 17, W3C Audio Session) auf
+ * "play-and-record": iOS soll Mikrofon und Wiedergabe als Telefonat
+ * behandeln. Der vorige Wert wird gemerkt und bei jedem Ende
+ * zurückgesetzt. Ohne die API (Chrome, Firefox, Android) ändert sich
+ * nichts. Wirft nie.
+ */
+function createCallAudioSession(s, win) {
+  function claimAudioSession() {
+    releaseAudioSession();
+    let session = null;
+    try {
+      session = win.navigator ? win.navigator.audioSession : null;
+    } catch {
+      session = null;
+    }
+    if (!session || typeof session !== "object") return;
+    try {
+      const previous = session.type;
+      if (typeof previous !== "string") return;
+      session.type = "play-and-record";
+      s.audioSession = { session, previous };
+    } catch {
+      // Die API wehrt sich: wie ohne sie
+    }
+  }
+
+  function releaseAudioSession() {
+    const held = s.audioSession;
+    s.audioSession = null;
+    if (!held) return;
+    try {
+      held.session.type = held.previous;
+    } catch {
+      // nichts mehr zu tun
+    }
+  }
+
+  return { claimAudioSession, releaseAudioSession };
+}
+
+/** Bildschirm wach halten, solange das Gespräch läuft (Wake Lock); wirft nie */
+function createCallWake(s, win) {
   function requestWake() {
     s.wakeWanted = true;
     acquireWake();
@@ -1550,80 +2109,7 @@ function createCallMode(deps) {
     if (lock) dropLock(lock);
   }
 
-  // --- Anzeige ---------------------------------------------------------------------
-
-  function acknowledgeHint() {
-    writeCallDevice(deps.storage, Object.assign(device(), { hintSeen: true }));
-    notify();
-  }
-
-  const LABELS = {
-    connecting: CALL_TEXT.connecting,
-    listening: CALL_TEXT.listening,
-    understanding: CALL_TEXT.understanding,
-    thinking: CALL_TEXT.thinking,
-    speaking: CALL_TEXT.speaking,
-    lost: CALL_TEXT.lost,
-    ended: CALL_TEXT.ended,
-    error: CALL_TEXT.error,
-  };
-
-  function view() {
-    // Bis Mikrofon und Verbindung stehen, heißt es „Verbindet …", auch wenn der Server schon zuhört
-    let phase = s.phase;
-    if (live() && phase !== "lost" && (!s.ready || !s.captureReady)) phase = "connecting";
-    let label = LABELS[phase] || "";
-    if (phase === "listening" && s.muted) label = CALL_TEXT.muted;
-    const running = live() && phase !== "connecting" && phase !== "lost";
-    let note = s.note;
-    if (phase === "connecting" && !note && s.iosHint) note = CALL_TEXT.iosMic;
-    const elapsed = s.phase === "ended" || s.phase === "error" ? s.duration : s.startedAt ? now() - s.startedAt : 0;
-    return {
-      phase,
-      active: s.phase !== "off",
-      conversationId: s.conversationId,
-      title: CALL_TEXT.title,
-      agent: s.agent,
-      label,
-      step: phase === "thinking" || phase === "understanding" ? s.step : "",
-      note,
-      expectation: live() && s.turn === 0 ? s.expectation : "",
-      duration: s.startedAt || s.duration ? callClock(elapsed) : "",
-      lines: s.lines.map(l => ({ who: l.who, text: l.text })),
-      /** Wartende Freigaben mit Knöpfen wie im Verlauf (Issue #259) */
-      approvals: live() ? s.approvals.map(a => ({ id: a.id, options: a.options.slice() })) : [],
-      level: s.level,
-      voiceActive: s.voiceActive,
-      /** Das Mikrofon ist offen (stehender roter Punkt): Strom da, nicht stumm */
-      micOpen: live() && s.captureReady && !s.muted,
-      muted: s.muted,
-      canMute: running,
-      /** Antippen unterbricht */
-      tappable: running && ["understanding", "thinking", "speaking"].includes(phase),
-      canHangup: live(),
-      canRetry: s.phase === "error" || s.phase === "ended",
-      ended: s.phase === "ended" || s.phase === "error",
-      hint: live() && !device().hintSeen,
-      tapOnly: s.tapOnly,
-    };
-  }
-
-  return {
-    start,
-    tap,
-    mute,
-    hangUp,
-    retry,
-    /** Fehler oder „Aufgelegt" gelesen: Ansicht schließen */
-    close: hangUp,
-    acknowledgeHint,
-    visibility,
-    view,
-    active: () => s.phase !== "off",
-    /** Ein Gespräch läuft (nicht: Aufgelegt oder Fehler gezeigt) */
-    engaged: () => live(),
-    state: s,
-  };
+  return { requestWake, acquireWake, releaseWake };
 }
 
 // ---------------------------------------------------------------------------

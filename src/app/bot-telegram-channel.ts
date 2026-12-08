@@ -122,6 +122,7 @@ export function wireTelegramChannel(deps: BotTelegramChannelDeps) {
         onSessionMeta: collector.onSessionMeta,
         turnHint: run.turnHint,
         currentMessageId: run.currentMessageId,
+        foreignInput: run.foreignInput,
         onQuestion: run.onQuestion,
       }),
     typing,
@@ -185,6 +186,7 @@ export function wireTelegramChannel(deps: BotTelegramChannelDeps) {
     agentBotUsernames: () => agents.usernames(),
     text: {
       jobReply: deps.choices.jobReply,
+      agentBotUsernames: () => agents.usernames(),
       captureTopicName: parts.captureTopicName,
       saveMessage,
       matchCommand: text => commandRegistry.match(text, "telegram"),

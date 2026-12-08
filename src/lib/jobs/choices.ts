@@ -28,6 +28,7 @@ export interface JobChoiceTarget {
 export async function jobChoiceStaleText(root: string, choice: { kind?: string; ref?: string }): Promise<string | undefined> {
   if (choice.kind !== "job" || !choice.ref || !isValidJobId(choice.ref)) return;
   const status = await readStatus(root, choice.ref);
+  if (status?.phase === "queued") return `Job ${status.id} wartet auf Platz.`;
   if (status?.phase === "waiting") return `Job ${status.id} wartet auf dich. Bitte die aktuelle Frage beantworten.`;
   if (status && status.phase !== "ended") return `Job ${status.id} läuft schon.`;
 }

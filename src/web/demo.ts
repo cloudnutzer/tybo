@@ -36,10 +36,14 @@ import { join } from "node:path";
 import { toApiAttachment, type ApiAttachment } from "./attachments";
 import { toApiMessage, type MessageSource, type WebChat } from "./chat";
 import type { WebConfig } from "./config";
-import { FAKE_REPLY } from "./fake-chat";
+import { assertReviewConfig } from "./review-config";
+import { createReviewChat } from "./review-chat";
+import { REVIEW_WELCOME, REVIEW_WELCOME_EN, reviewPresentation, seedReviewConversations } from "./review-data";
+import { createFakeChat, FAKE_REPLY } from "./fake-chat";
 import type { FileSource, FilesDeps } from "./files";
 import type { NoticeFile } from "./notice";
 import { createWebServer, DEMO_HOST, type WebServer } from "./server";
+import { createDemoApns } from "./demo-apns";
 import { agentLabel, FALLBACK_AGENT_NAMES } from "./agents";
 import { AgentPortError, CATALOG_ID_PATTERN, type AgentCatalogPort, type TopicUsageEntry } from "./agent-catalog";
 import { InstructionsChanged, type InstructionsPort } from "./instructions";
@@ -55,6 +59,11 @@ import { keyStatus, type StatusPort, type StatusEngineAvailability, type Supervi
 import { toolGapsResponse, type EngineTools } from "./tool-parity-types";
 import { cleanEngineMessage, type ConversationEngineChoice, type ConversationEngineStage, type EngineAvailability, type EngineBlockView, type EnginePort, type EngineStageView, type EngineSwitchView } from "./engines";
 import { UploadStore } from "./uploads";
+import { ReviewUploadStore } from "./review-uploads";
+import { createDemoInbox } from "./demo-inbox";
+import { compareHistory, historyBefore } from "./inbox-history";
+import { demoConversationFileRows, DEMO_FILES_TOPIC, writeDemoConversationFiles } from "./demo-conversation-files";
+import { webFileMessage } from "./conversation-files";
 import type { KeysPort } from "./keys";
 import type { PushDeps } from "./push-api";
 import type { RoutineActInput, RoutineHistoryInput, RoutineInput, RoutineListInput, RoutineRunInput, RoutinesPort } from "./routines";
@@ -162,12 +171,8 @@ function micro(time: number, n: number): string {
   return new Date(time).toISOString().replace("Z", String(100 + (n % 900)).padStart(3, "0") + "Z");
 }
 
-/** Sortierschlüssel mit sechs Nachkommastellen (".123Z" gleich ".123000Z") */
-function sortKey(value: string): string {
-  return value.replace(/\.(\d{1,6})Z$/, (_, f: string) => `.${f.padEnd(6, "0")}Z`);
-}
-
 type DemoRow = ReplyInfo & {
+  via?: "app";
   id: string;
   role: "user" | "assistant";
   text: string;
@@ -414,7 +419,7 @@ export interface DemoTelegram extends TelegramSource {
    * wie der Turn im Bot sie mit metadata.attachments speichert: so zeigt der
    * Verlauf sie auch nach dem Neuladen. false bei unbekannter ID.
    */
-  recordUserMessage(id: string, messageId: string, text: string, createdAt: string, attachments: ApiAttachment[]): boolean;
+  recordUserMessage(id: string, messageId: string, text: string, createdAt: string, attachments: ApiAttachment[], via?: "app"): boolean;
   /** Topic anlegen oder Titel/Agent ändern (für die Topic-Verwaltung der Demo) */
   upsertTopic(topicId: number, fields: { title?: string; agent?: string }): void;
   /** Agent je Topic (Issue #50: Topic-Zahlen und Umstellen beim Löschen eines Agenten) */
@@ -422,6 +427,8 @@ export interface DemoTelegram extends TelegramSource {
 }
 
 export interface DemoTelegramOptions {
+  /** Nur verständliche Hinweise zur App-Prüfung, keine technischen Beispieldaten. */
+  review?: boolean;
   /** Topic-Zustand (Issue #29): gelöschte fehlen, geschlossene tragen closed */
   topicState?(chatId: string): Promise<Map<number, TopicStateEntry>>;
   /** false: ohne Beispieldaten, nur General (normales web:dev) */
@@ -430,7 +437,7 @@ export interface DemoTelegramOptions {
 
 /** Telegram-Quelle der Demo; now ist der Startzeitpunkt. */
 export function createDemoTelegram(now: number = Date.now(), options: DemoTelegramOptions = {}): DemoTelegram {
-  const seed = options.seed !== false;
+  const seed = options.seed !== false && !options.review;
   const topics: (TelegramConversation & { rows: DemoRow[] })[] = seed ? [
     {
       id: "topic-443", title: "Recherche", agent: "research", lastActivity: null,
@@ -442,6 +449,7 @@ export function createDemoTelegram(now: number = Date.now(), options: DemoTelegr
     },
     // Meldungen und Dateien (Issue #47)
     { id: "topic-60", title: "Pipeline", agent: "general", lastActivity: null, rows: demoNoticeRows(now) },
+    { id: DEMO_FILES_TOPIC, title: "Dateiablage", agent: "general", lastActivity: null, rows: demoConversationFileRows(now, demoFileContents().image) as DemoRow[] },
     {
       id: "topic-12", title: "Finanzen", agent: "finance", lastActivity: null,
       // Nach /motor opencode (Issue #129): Antwort-Angabe mit OpenCode und OpenRouter-Modell
@@ -464,8 +472,11 @@ export function createDemoTelegram(now: number = Date.now(), options: DemoTelegr
     { id: "topic-1", title: "General", agent: "general", lastActivity: null, rows: [] },
   ] : [{ id: "topic-1", title: "General", agent: "general", lastActivity: null, rows: [] }];
   for (const t of topics) t.lastActivity = t.rows.at(-1)?.createdAt ?? null;
-  const dmRows = seed ? demoDirectChat(now) : [];
-  const dm: TelegramConversation | null = seed ? { id: "dm", title: "Direktchat", agent: "general", lastActivity: dmRows.at(-1)!.createdAt } : null;
+  const dmRows: DemoRow[] = options.review ? [
+    { id: "review-de", role: "assistant", text: REVIEW_WELCOME, createdAt: new Date(now - MINUTE).toISOString(), model: "attrappe" },
+    { id: "review-en", role: "assistant", text: REVIEW_WELCOME_EN, createdAt: new Date(now).toISOString(), model: "attrappe" },
+  ] : seed ? demoDirectChat(now) : [];
+  const dm: TelegramConversation | null = seed || options.review ? { id: "dm", title: options.review ? "Demo: Direktchat" : "Direktchat", agent: "general", lastActivity: dmRows.at(-1)!.createdAt } : null;
 
   const strip = ({ rows: _rows, ...t }: TelegramConversation & { rows: DemoRow[] }): TelegramConversation => t;
   async function list(): Promise<TelegramConversationList> {
@@ -504,10 +515,10 @@ export function createDemoTelegram(now: number = Date.now(), options: DemoTelegr
       else topics.find(t => t.id === id)!.lastActivity = row.createdAt;
       return { conversationId: id, at: row.createdAt, message: toApiMessage(row) };
     },
-    recordUserMessage(id, messageId, text, createdAt, attachments) {
+    recordUserMessage(id, messageId, text, createdAt, attachments, via) {
       const rows = rowsFor(id);
       if (!rows || rows.some(r => r.id === messageId)) return false;
-      rows.push({ id: messageId, role: "user", text, createdAt, ...(attachments.length ? { attachments } : {}) });
+      rows.push({ id: messageId, role: "user", text, createdAt, ...(attachments.length ? { attachments } : {}), ...(via ? { via } : {}) });
       if (id === "dm") dm!.lastActivity = createdAt;
       else topics.find(t => t.id === id)!.lastActivity = createdAt;
       return true;
@@ -547,11 +558,20 @@ export function createDemoTelegram(now: number = Date.now(), options: DemoTelegr
     listConversations: list,
     groupChatId: () => DEMO_GROUP_ID,
     getConversation,
+    async filePage(id, options) {
+      if (!(await getConversation(id))) return null;
+      const before = options.before ? `${options.before.createdAt}|${options.before.id}` : undefined;
+      return [...(rowsFor(id) ?? [])].filter(row => row.file || row.attachments?.length)
+        .sort(compareHistory).filter(row => historyBefore(row, before)).reverse().slice(0, options.limit).map(webFileMessage);
+    },
     async history(id, before) {
       if (!(await getConversation(id))) return null;
       const rows = rowsFor(id);
       if (!rows) return null;
-      const older = before === undefined ? rows : rows.filter(r => sortKey(r.createdAt) < sortKey(before));
+      // Bei gleichem Zeitpunkt bleibt die Einfügereihenfolge erhalten, unabhängig von der zufälligen ID.
+      const ordered = [...rows].sort((a, b) => compareHistory({ ...a, id: "" }, { ...b, id: "" }));
+      const cursorIndex = before === undefined ? -1 : ordered.findIndex(r => `${r.createdAt}|${r.id}` === before);
+      const older = cursorIndex < 0 ? ordered.filter(r => historyBefore(r, before)) : ordered.slice(0, cursorIndex);
       const page = older.slice(-TELEGRAM_HISTORY_LIMIT);
       // toApiMessage übernimmt Agent, Modell und Dauer nur bei Antworten
       const messages: TelegramApiMessage[] = page.map(row => toApiMessage(row));
@@ -639,6 +659,7 @@ export interface DemoTopics {
  */
 export function createDemoTopics(
   options: {
+    review?: boolean;
     seed?: boolean;
     now?: number;
     rights?: TopicRights;
@@ -648,8 +669,8 @@ export function createDemoTopics(
   } = {}
 ): DemoTopics {
   const state = createMemoryTopicState();
-  const telegram = createDemoTelegram(options.now ?? Date.now(), { seed: options.seed, topicState: chatId => state.forChat(chatId) });
-  if (options.seed !== false) void state.setFlag(DEMO_GROUP_ID, 7, "closed", true);
+  const telegram = createDemoTelegram(options.now ?? Date.now(), { review: options.review, seed: options.seed, topicState: chatId => state.forChat(chatId) });
+  if (options.seed !== false && !options.review) void state.setFlag(DEMO_GROUP_ID, 7, "closed", true);
   const savedListeners = new Set<MessageSavedListener>();
   const topics = createTopicManager({
     api: createDemoTopicApi(options.rights),
@@ -1068,7 +1089,7 @@ function demoActions(r: RoutineInput): string[] {
  * einige Schlüssel als gesetzt markiert. „Jetzt neu starten" schreibt nie
  * data/restart-requested, der laufende Bot bekäme ihn sonst mit.
  */
-export function createDemoStatus(options: { supervisor?: Supervisor | null; now?: () => number } = {}): DemoStatus {
+export function createDemoStatus(options: { supervisor?: Supervisor | null; now?: () => number; agyAuth?: "apiKey" | "account" } = {}): DemoStatus {
   const now = options.now ?? Date.now;
   const startedAt = now() - (2 * 60 + 17) * 60_000;
   const supervisor = options.supervisor === undefined ? "launchd" : options.supervisor;
@@ -1100,7 +1121,11 @@ export function createDemoStatus(options: { supervisor?: Supervisor | null; now?
     },
     keys: () => keys,
     // Motoren (Issue #126): feste Angaben, nie ein echter Prüfbefehl
-    engines: async () => structuredClone(DEMO_STATUS_ENGINES),
+    engines: async () => structuredClone(DEMO_STATUS_ENGINES.map(a => a.engine === "agy" && options.agyAuth === "account" ? { ...a, ...DEMO_AGY_ACCOUNT } : a)),
+    claudePermissions: async () => ({ filesRead: 1, warnings: [
+      { kind: "broad_mcp", server: "mcp__claude_ai_Gmail", tools: ["reply", "create_draft", "trash_thread", "trash_message"] },
+      { kind: "ineffective_deny", server: "mcp__claude_ai_Gmail", rule: "mcp__claude_ai_Gmail__send_message" },
+    ] }),
     now,
   };
 }
@@ -1204,6 +1229,11 @@ export interface DemoServer {
 export async function startDemoServer(
   config: WebConfig,
   deps: {
+    /** Eigener Prüf-Server: öffentlicher Tunnel, Passwort statt automatischer Demo-Anmeldung. */
+    review?: boolean;
+    /** Nur Demo/Test: erzeugt ohne übergebenen Chat eine Attrappe mit dieser Antwortdauer. */
+    chatDelayMs?: number;
+    askTimeoutMs?: number;
     chat?: WebChat;
     telegramChat?: WebChat;
     /** Rechte des Bots in der Demo-Gruppe (Issue #30), Standard: alle */
@@ -1250,16 +1280,19 @@ export async function startDemoServer(
     log?: (message: string) => void;
   } = {}
 ): Promise<DemoServer> {
+  if (deps.review) assertReviewConfig(config, true);
   // Vor dem Anlegen von Dateien prüfen; createWebServer prüft noch einmal
   if (config.host !== DEMO_HOST) throw new Error(`Demo-Modus nur auf ${DEMO_HOST}, nicht auf ${config.host}`);
   const dir = await mkdtemp(join(tmpdir(), "tybo-web-demo-"));
   try {
     const dataDir = join(dir, "web");
-    await seedDemoConversation(new ConversationStore({ dir: dataDir }));
+    const seed = deps.review ? seedReviewConversations : seedDemoConversation;
+    await seed(new ConversationStore({ dir: dataDir }));
     // Beispieldateien der Meldungen (Issue #47) in einer eigenen Ablage
     const filesDir = join(dir, "outbox");
     await writeDemoFiles(filesDir);
-    const agents = createDemoAgents({ rights: deps.topicRights, log: deps.log, settings: DEMO_SETTINGS });
+    if (!deps.review) await writeDemoConversationFiles(dir, demoFileContents().image);
+    const agents = createDemoAgents({ review: deps.review, rights: deps.topicRights, log: deps.log, settings: DEMO_SETTINGS });
     const choices = deps.choices ?? createDemoChoices();
     const demoTopics = agents.topics;
     const { telegram, topics } = demoTopics;
@@ -1281,33 +1314,51 @@ export async function startDemoServer(
     // Nachrichten mit Anhängen bleiben im Verlauf der Attrappe (Issue #73); ohne Anhänge wie bisher nur live
     const withAttachmentLog = (chat: WebChat): WebChat => ({
       ...chat,
-      runTurn(opts) {
-        if (opts.attachments?.length && opts.messageId) {
+      async runTurn(opts) {
+        if (!opts.accepted && (deps.review || opts.attachments?.length || opts.via === "app") && opts.messageId) {
           telegram.recordUserMessage(
             opts.conversationId,
             opts.messageId,
             opts.text,
             opts.receivedAt ?? new Date().toISOString(),
-            opts.attachments.map(a => toApiAttachment(opts.conversationId, a))
+            (opts.attachments ?? []).map(a => toApiAttachment(opts.conversationId, a)),
+            opts.via
           );
         }
-        return chat.runTurn(opts);
+        const result = await chat.runTurn(opts);
+        if ((deps.review || opts.via === "app") && !result.aborted && !result.failed && result.text.trim()) {
+          const event = telegram.receive(opts.conversationId, "assistant", result.text, opts.agent);
+          if (event?.message) return { ...result, messageId: event.message.id };
+        }
+        return result;
       },
     });
+    const apns = deps.review ? undefined : createDemoApns();
+    const demoChat = () => deps.review ? createReviewChat(deps.askTimeoutMs)
+      : deps.chatDelayMs === undefined ? undefined : createFakeChat({ delayMs: deps.chatDelayMs, stepMs: 0 });
+    const telegramChat = deps.telegramChat ?? demoChat();
     const server = await createWebServer(config, {
+      askTimeoutMs: deps.askTimeoutMs,
+      inboxStorage: createDemoInbox(),
+      inboxFile: join(dir, "web-inbox.sqlite"),
       demo: true,
+      review: deps.review,
+      apns: apns?.sender,
+      demoApns: apns?.list,
       // Die Demo besitzt nur lokale Beispieldaten, keinen Supabase-Verlauf.
       storeBackend: "file",
       dataDir,
       sessionFile: join(dir, "web-sessions.json"),
-      chat: deps.chat,
+      deviceFile: join(dir, "web-devices.json"),
+      chat: deps.chat ?? demoChat(),
       telegram,
       telegramConfigured: true,
       telegramLive,
       // Schreiben in Topics antwortet in der Demo die Attrappe; nichts geht nach Telegram
-      telegramChat: deps.telegramChat ? withAttachmentLog(withDemoAutoTitle(deps.telegramChat, demoTopics, publish)) : undefined,
+      telegramChat: telegramChat ? withAttachmentLog(withDemoAutoTitle(telegramChat, demoTopics, publish)) : undefined,
       // Anhänge (Issue #73): eigene Ablage im temporären Verzeichnis der Demo
-      uploads: new UploadStore({ dir: join(dir, "uploads"), log: deps.log }),
+      uploads: deps.review ? new ReviewUploadStore({ dir: join(dir, "uploads"), log: deps.log })
+        : new UploadStore({ dir: join(dir, "uploads"), log: deps.log }),
       // Topics verwalten (Issue #29) gegen die Attrappe
       topics,
       // Status mit Neustart nur im Speicher (Issue #37)
@@ -1346,9 +1397,10 @@ export async function startDemoServer(
       commands: deps.commands ?? createDemoCommands(),
       // Schlüssel nur im Speicher, nie die echte .env (Issue #62)
       keys: deps.keys ?? createDemoKeys(),
-      push: deps.push,
+      push: deps.review ? undefined : deps.push,
       uiVersion: deps.uiVersion,
       log: deps.log,
+      ...(deps.review ? reviewPresentation() : {}),
     });
     return {
       server,
@@ -1496,6 +1548,7 @@ export const demoSessionReset: ConversationSessionReset = async (_id, options) =
 
 /** Effort-Stufen wie EFFORT_LEVELS in src/lib/settings.ts (die Demo importiert src/lib nicht) */
 const DEMO_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+const DEMO_AGY_EFFORT_LEVELS = ["low", "medium", "high", "xhigh"] as const;
 
 /**
  * Motoren der Demo (Issue #126), wie SELECTABLE_ENGINES, CODEX_EFFORT_LEVELS,
@@ -1507,7 +1560,9 @@ export const DEMO_ENGINE_OPTIONS = {
     { id: "codex", label: "Codex" },
     { id: "opencode", label: "OpenCode" },
     { id: "api", label: "Anthropic API" },
+    { id: "agy", label: "Google Antigravity" },
   ],
+  agy: { auth: "apiKey", released: true },
   codexEffortLevels: [...DEMO_EFFORT_LEVELS],
   codexSandboxLevels: ["read-only", "workspace-write", "full"],
   codexDefaultSandbox: "full",
@@ -1619,7 +1674,16 @@ export const DEMO_ENGINE_AVAILABILITY: EngineAvailability[] = [
   { engine: "codex", label: "Codex", installed: true, loggedIn: true, version: "0.155.1" },
   { engine: "opencode", label: "OpenCode", installed: false, loggedIn: false, message: "OpenCode ist nicht installiert" },
   { engine: "api", label: "Anthropic API", installed: true, loggedIn: true },
+  { engine: "agy", label: "Google Antigravity", installed: true, loggedIn: null, ready: true, installationUnknown: false,
+    agy: { auth: "apiKey", released: true, budget: { agyUsd: 4.3, globalUsd: 7.3, runUsd: 0.5 } } },
 ];
+
+/** Synthetischer gesperrter Kontozustand für die Browserprobe der Sperranzeige, nicht der Produktstand. */
+export const DEMO_AGY_ACCOUNT: EngineAvailability = {
+  engine: "agy", label: "Google Antigravity", installed: false, installationUnknown: true, loggedIn: null, ready: false,
+  message: "agy ist für diese Anmeldeart nicht zur Auswahl freigegeben.",
+  agy: { auth: "account", released: false, identity: "unverified", creditsRemaining: 0 },
+};
 
 /** Nur erfundene Werkzeugnamen; der Status hat einen eigenen Antworttyp. */
 export const DEMO_STATUS_ENGINES: StatusEngineAvailability[] = DEMO_ENGINE_AVAILABILITY.map(availability => {
@@ -1640,7 +1704,18 @@ export const DEMO_STATUS_ENGINES: StatusEngineAvailability[] = DEMO_ENGINE_AVAIL
   } else tools.inventory.mcp.push({ name: "beispiel-suche", origin: "engine" });
   if (engine === "codex") tools.gaps.hints = [{ name: "beispiel-tybo-dienst", reason: "secret_in_url" }];
   if (engine === "api") tools.gaps.fixed.push("skills");
-  return { ...availability, tools: { inventory: tools.inventory, gaps: toolGapsResponse(tools.gaps) } };
+  if (engine === "agy") {
+    tools.inventory = { mcp: [{ name: "beispiel-nativ", origin: "native" }, { name: "beispiel-dateien", origin: "tybo" }],
+      skills: [{ name: "beispiel-skill", origin: "native", status: "bound", reason: "version_unproven" },
+        { name: "beispiel-gruss", origin: "tybo", status: "found", reason: "temporary" }], notes: "passed", state: "unknown", skillVersion: "unproven",
+      sourceIssues: [{ source: "agy_skill_manifest", reason: "permission_denied" }],
+      rules: { sources: [{ file: "AGENTS.md", scope: "project", origin: "engine", depth: 0 }], claude: "off", conflict: true, truncated: false },
+      claudeNotes: { status: "passed", truncated: true }, skillLimits: [{ id: "connectors", reason: "separate_approval" },
+        { id: "plugins", reason: "separate_approval" }, { id: "hooks", reason: "not_transferred" }] };
+    tools.gaps = { mcp: [{ name: "beispiel-suche", reason: "http_unproven" }], hints: [{ name: "beispiel-server", reason: "command_missing" }],
+      skills: [{ name: "beispiel-skill", reason: "version_unproven" }], notes: false, plugins: null, fixed: ["builtin"] };
+  }
+  return { ...availability, tools: { inventory: tools.inventory, gaps: toolGapsResponse(tools.gaps, engine) } };
 });
 
 /** Session-Schlüssel des Direktchats der Demo (erfundene Nutzer-ID) */
@@ -1677,8 +1752,9 @@ export const DEMO_SETTINGS: SettingsData = {
  */
 export function createDemoEngines(
   settings: Pick<SettingsPort, "readForWrite" | "write"> & { data(): SettingsData },
-  options: { availability?: EngineAvailability[]; watchMs?: number; now?: () => number } = {}
+  options: { availability?: EngineAvailability[]; watchMs?: number; now?: () => number; agyAuth?: "apiKey" | "account" } = {}
 ): EnginePort {
+  const availability = () => options.availability ?? DEMO_ENGINE_AVAILABILITY.map(a => a.engine === "agy" && options.agyAuth === "account" ? DEMO_AGY_ACCOUNT : a);
   const standard = () => {
     const own = settings.data().engine?.default;
     return own ? { engine: own, source: "settings" as const } : { engine: "claude", source: "code" as const };
@@ -1689,7 +1765,7 @@ export function createDemoEngines(
     return { claude: model,
       // Wie apiModel; der Demo-Server importiert keine Motor-Laufzeit.
       api: /^claude-[a-z0-9][\w.-]*$/.test(model) ? model : DEMO_CODE_DEFAULTS.model,
-      codex: data.engine?.codex?.model ?? null, opencode: data.engine?.opencode?.model ?? null };
+      codex: data.engine?.codex?.model ?? null, opencode: data.engine?.opencode?.model ?? null, agy: options.agyAuth === "account" ? null : data.engine?.agy?.model ?? "gemini-4-neon" };
   };
   const overrides = (): Record<string, string> => ({ ...(settings.data().engine?.topics ?? {}) });
   // Feste Beispielmessungen ab dem Start der Demo, nie Dateien oder Motoren abfragen.
@@ -1705,6 +1781,11 @@ export function createDemoEngines(
       { id: "session", state: "expired", measuredAt: since, resetsAt: new Date(now - 1).toISOString(), source: "stream" }],
     codex: [{ id: "weekly_all", state: "known", percent: 42, measuredAt: since, resetsAt: reset, source: "session-file" }],
     opencode: [], api: [],
+    agy: options.agyAuth === "account" ? [
+      { id: "scoped:neon:300", state: "known", percent: 20, measuredAt: since, resetsAt: reset, source: "report" },
+      { id: "scoped:neon:10080", state: "known", percent: 42, measuredAt: since, source: "report" },
+      { id: "scoped:hydrogen:300", state: "unknown", measuredAt: since, source: "report" },
+    ] : [],
   };
   const switchStatus = async (availability: readonly EngineAvailability[], data = settings.data(), wish?: string, agent = "general"): Promise<EngineSwitchView> => {
     const threshold = data.engine?.auto?.threshold ?? 95;
@@ -1720,11 +1801,11 @@ export function createDemoEngines(
     const order: EngineStageView[] = stages.map(stage => {
       const chosenModel = stage.model ?? (stage.engine === "claude" || stage.engine === "api"
         ? data.agents?.[agent]?.model ?? data.defaults?.model ?? DEMO_CODE_DEFAULTS.model
-        : stage.engine === "codex" ? data.engine?.codex?.model : data.engine?.opencode?.model);
+        : stage.engine === "agy" ? resolvedModels().agy : stage.engine === "codex" ? data.engine?.codex?.model : data.engine?.opencode?.model);
       const model = stage.engine === "api" && !/^claude-[a-z0-9][\w.-]*$/.test(chosenModel ?? "") ? DEMO_CODE_DEFAULTS.model : chosenModel;
       const status = availability.find(entry => entry.engine === stage.engine);
       const base = { id: idOf(stage), engine: stage.engine, label: status?.label ?? stage.engine, model: model ?? null };
-      if (!status?.installed || status.loggedIn !== true) return { ...base, state: "not_ready" };
+      if (stage.engine === "agy" ? status?.ready !== true : !status?.installed || status.loggedIn !== true) return { ...base, state: "not_ready" };
       const family = model?.match(/(?:^|-)(fable|opus)(?=-|$)/)?.[1];
       const block = stage.engine === "claude" && family ? activeBlocks.find(entry => entry.family === family || entry.window === `weekly_scoped:${family}`) : undefined;
       if (block) return { ...base, state: "blocked", blockedUntil: block.until, cause: block.cause, resetKnown: block.resetKnown,
@@ -1751,7 +1832,7 @@ export function createDemoEngines(
     conversationSnapshot(conversations) {
       const data = settings.data();
       const base = data.engine?.default ?? "claude";
-      const availability = options.availability ?? DEMO_ENGINE_AVAILABILITY;
+      const availability = options.availability ?? DEMO_ENGINE_AVAILABILITY.map(a => a.engine === "agy" && options.agyAuth === "account" ? DEMO_AGY_ACCOUNT : a);
       const engines = Object.fromEntries(conversations.map(c => [c.id, data.engine?.topics?.[demoSessionKey(c.id) ?? ""] ?? data.agents?.[c.agent]?.engine ?? base]));
       const choices: Record<string, ConversationEngineChoice[]> = {};
       const stages = Promise.all(conversations.map(async c => {
@@ -1761,7 +1842,7 @@ export function createDemoEngines(
           // Ohne Ersatzstufen gilt wie im Bot der alte Rückfall auf Claude Code.
           if (!data.engine?.backups?.length) {
             const wanted = availability.find(a => a.engine === engines[c.id]);
-            const engine = engines[c.id] === "claude" || wanted?.installed && wanted.loggedIn ? engines[c.id] : "claude";
+            const engine = engines[c.id] === "claude" || (engines[c.id] === "agy" ? wanted?.ready : wanted?.installed && wanted.loggedIn) ? engines[c.id] : "claude";
             answering = { id: engine, engine, label: DEMO_ENGINE_OPTIONS.engines.find(e => e.id === engine)!.label, state: "answering",
               model: engine === "claude" ? data.agents?.[c.agent]?.model ?? data.defaults?.model ?? DEMO_CODE_DEFAULTS.model : resolvedModels()[engine] };
             if (engine === engines[c.id]) reason = answering;
@@ -1787,7 +1868,7 @@ export function createDemoEngines(
           };
           choices[c.id] = await Promise.all(DEMO_ENGINE_OPTIONS.engines.map(async ({ id, label }): Promise<ConversationEngineChoice> => {
             const choice = (await switchStatus(availability, data, id, c.agent)).order[0];
-            const base = { engine: id, label, ...(choice.model ? { model: choice.model } : {}) };
+            const base = { engine: id, label, ...(id === "agy" ? { auth: options.agyAuth ?? "apiKey", installationUnknown: options.agyAuth === "account" } : {}), ...(choice.model ? { model: choice.model } : {}) };
             if (choice.state === "blocked") return { ...base, state: choice.state, blockedUntil: choice.blockedUntil,
               cause: choice.cause, resetKnown: choice.resetKnown, ...(choice.window ? { window: choice.window } : {}) };
             if (choice.state === "not_ready") {
@@ -1801,7 +1882,7 @@ export function createDemoEngines(
         })).then(Object.fromEntries);
       return { default: base, timeZone: "Europe/Berlin", engines, stages, choices: stages.then(() => choices) };
     },
-    availability: async () => structuredClone(options.availability ?? DEMO_ENGINE_AVAILABILITY),
+    availability: async () => structuredClone(availability()),
     switchStatus,
     check: async () => ({ notMeasured: ["claude", "codex"] }),
     async removeOverride(key) {
@@ -1852,7 +1933,8 @@ const DEMO_CODE_DEFAULTS = { model: "claude-opus-5-5", effort: "high" } as const
 export function createDemoSettings(
   initial?: SettingsData,
   /** Aktive Agenten (Issue #50: aus dem Demo-Katalog), Standard: FALLBACK_AGENT_NAMES */
-  agentNames: () => readonly string[] = () => FALLBACK_AGENT_NAMES
+  agentNames: () => readonly string[] = () => FALLBACK_AGENT_NAMES,
+  agyAuth: "apiKey" | "account" = "apiKey"
 ): SettingsPort & { data(): SettingsData } {
   let data: SettingsData = structuredClone(
     initial ?? { agents: { research: { model: "claude-sonnet-5" }, critic: { effort: "xhigh" } } }
@@ -1889,7 +1971,7 @@ export function createDemoSettings(
         for (const [index, stage] of engine.backups.entries()) {
           const path = `engine.backups.${index}`;
           if (!stage || typeof stage !== "object" || Array.isArray(stage)
-            || !["claude", "codex", "opencode"].includes(stage.engine)
+            || !["claude", "codex", "opencode", "agy"].includes(stage.engine)
             || Object.keys(stage).some(key => !["engine", "model", "effort"].includes(key))) {
             issues.push({ path, message: "ungültige Ersatzstufe" });
             continue;
@@ -2076,7 +2158,13 @@ export function createDemoSettings(
       data = structuredClone(value);
     },
     effective,
-    engineOptions: DEMO_ENGINE_OPTIONS,
+    engineOptions: { ...DEMO_ENGINE_OPTIONS, agy: { auth: agyAuth, released: agyAuth === "apiKey" } },
+    validateAgy(value) {
+      if (agyAuth !== "apiKey") return "agy: Für die Kontoanmeldung ist noch kein Modellkatalog belegt. Kontostart gesperrt.";
+      const agy = value.engine?.agy;
+      return (agy?.model ?? "gemini-4-neon") === "gemini-4-neon" && (DEMO_AGY_EFFORT_LEVELS as readonly string[]).includes(agy?.effort ?? "medium")
+        && (!agy?.sandbox || agy.sandbox === "full") ? undefined : "agy: Modell, Effort oder Rechte nicht freigegeben.";
+    },
     speechOptions: () => structuredClone(DEMO_SPEECH_OPTIONS),
     data: () => structuredClone(data),
   };
@@ -2122,13 +2210,14 @@ export function createDemoOpenRouterKey(): OpenRouterKeyPort {
 }
 
 /** Modell-Listen ohne Netzabruf für web:dev, Demo und Browser-Durchlauf (Issue #38) */
-export function createDemoModels(): ModelCatalog {
+export function createDemoModels(agyAuth: "apiKey" | "account" = "apiKey"): ModelCatalog {
   return {
     list: async () => ({
       claude: { models: [...CLAUDE_MODELS], custom: true },
       openrouter: { models: [{ id: "minimax/minimax-m2.7", name: "MiniMax M2.7" }] },
       ollama: { models: ["qwen3:8b"] },
       opencode: { models: [...DEMO_OPENCODE_MODELS] },
+      agy: { auth: agyAuth, models: agyAuth === "apiKey" ? [{ id: "gemini-4-neon", efforts: [...DEMO_AGY_EFFORT_LEVELS] }] : [] },
     }),
   };
 }
@@ -2265,28 +2354,30 @@ export interface DemoAgents {
  * veränderliche Einheit im Speicher (Issue #50): Löschen eines Agenten stellt
  * seine Topics um, Einstellungen und Topic-Zuordnung kennen nur aktive Agenten.
  */
-export function createDemoAgents(options: Omit<Parameters<typeof createDemoTopics>[0] & {}, "isActiveAgent"> & { settings?: SettingsData } = {}): DemoAgents {
+export function createDemoAgents(options: Omit<Parameters<typeof createDemoTopics>[0] & {}, "isActiveAgent"> & { settings?: SettingsData; agyAuth?: "apiKey" | "account" } = {}): DemoAgents {
   let catalog: DemoAgentCatalog | null = null;
   const topics = createDemoTopics({ ...options, isActiveAgent: name => catalog?.isActive(name) ?? true });
   catalog = createDemoAgentCatalog({ telegram: topics.telegram });
   const current = catalog;
-  return { topics, catalog: current, settings: createDemoSettings(options.settings, () => current.names()) };
+  return { topics, catalog: current, settings: createDemoSettings(options.settings, () => current.names(), options.agyAuth) };
 }
 
 /** Jobs bleiben in web:dev vollständig im Speicher, einschließlich der Rückfrage. */
 export const DEMO_JOB_CHOICE = "DemoJob00001";
-export const DEMO_JOB_IDS = { waiting: "20261118-100000-000001", running: "20261118-090000-000002", aborted: "20261117-080000-000003" };
+export const DEMO_JOB_IDS = { queued: "20261118-110000-000004", queuedSecond: "20261118-110001-000005", waiting: "20261118-100000-000001", running: "20261118-090000-000002", aborted: "20261117-080000-000003" };
 export function createDemoJobs(choices: DemoChoices = createDemoChoices(), conversation = { id: "topic-31", name: "Strategie" }): JobsPort {
-  const base = { run: 1, duration: "12 Min", conversation, question: null };
+  const base = { run: 1, duration: "12 Min", conversation, question: null, queuePosition: null, slot: null, immediate: false };
   const jobs: JobItem[] = [
     { ...base, id: DEMO_JOB_IDS.waiting, title: "Angebote für den Newsletter vergleichen", phase: "waiting", status: "wartet auf dich", actions: ["stop", "log"],
       question: { number: 1, text: "Soll ich auch kostenpflichtige Angebote vergleichen?", context: "Die kostenlosen Angebote sind geprüft. Für den nächsten Vergleich brauche ich deine Auswahl.",
         answers: ["Nur kostenlose Angebote", "Auch kostenpflichtige Angebote"], conversationId: conversation.id, choice: null } },
     { ...base, id: DEMO_JOB_IDS.running, title: "Quellen für den Wochenbericht prüfen", phase: "running", status: "läuft", duration: "6 Min", actions: ["stop", "log"] },
+    { ...base, id: DEMO_JOB_IDS.queued, queuePosition: 1, slot: "simulator", immediate: true, title: "Navigation im Simulator prüfen", phase: "queued", status: "wartet auf Platz", duration: "unter 1 Min", actions: ["stop", "log"] },
+    { ...base, id: DEMO_JOB_IDS.queuedSecond, queuePosition: 2, title: "Beispiele für den nächsten Bericht sammeln", phase: "queued", status: "wartet auf Platz", duration: "unter 1 Min", actions: ["stop", "log"] },
     { ...base, id: DEMO_JOB_IDS.aborted, title: "Entwurf für die nächste Ausgabe", phase: "ended", status: "abgebrochen", duration: "24 Min", actions: ["resume", "log", "report"] },
   ];
   const requests = new Set<string>();
-  const resume = (j: JobItem) => { j.run++; j.phase = "running"; j.status = "läuft"; j.question = null; j.actions = ["stop", "log"]; };
+  const resume = (j: JobItem) => { j.run++; j.queuePosition = null; j.phase = "running"; j.status = "läuft"; j.question = null; j.actions = ["stop", "log"]; };
   async function sync() {
     const j = jobs[0];
     if (!j.question) return;
@@ -2297,7 +2388,8 @@ export function createDemoJobs(choices: DemoChoices = createDemoChoices(), conve
     home: "/home/demo",
     async list() {
       await sync();
-      return structuredClone([...jobs].sort((a, b) => Number(b.phase === "waiting") - Number(a.phase === "waiting") || Number(a.phase === "ended") - Number(b.phase === "ended")));
+      jobs.filter(j => j.phase === "queued").forEach((j, i) => { j.queuePosition = i + 1; });
+      return structuredClone([...jobs].sort((a, b) => Number(b.phase === "waiting") - Number(a.phase === "waiting") || Number(b.phase === "queued") - Number(a.phase === "queued") || Number(a.phase === "ended") - Number(b.phase === "ended")));
     },
     async content(id, kind, run) {
       await sync();
@@ -2317,7 +2409,7 @@ export function createDemoJobs(choices: DemoChoices = createDemoChoices(), conve
       if (!j.actions.includes(action)) return "blocked";
       if (action === "resume") resume(j);
       else {
-        j.phase = "ended"; j.status = "gestoppt"; j.question = null; j.actions = ["log"];
+        j.phase = "ended"; j.queuePosition = null; j.status = "gestoppt"; j.question = null; j.actions = ["log"];
         if (id === DEMO_JOB_IDS.waiting) choices.expireInDemo?.(DEMO_JOB_CHOICE);
       }
       return "done";

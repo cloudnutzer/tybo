@@ -3,19 +3,19 @@
     "file": "src/web/bot-call.ts",
     "kind": "FunctionDeclaration",
     "name": "createBotCall",
-    "lines": 488
+    "lines": 473
   },
   {
     "file": "src/web/bot-commands.ts",
     "kind": "FunctionDeclaration",
     "name": "createBotCommands",
-    "lines": 445
+    "lines": 440
   },
   {
     "file": "src/web/bot-commands.ts",
     "kind": "FunctionDeclaration",
     "name": "createBotCommands/run",
-    "lines": 420
+    "lines": 415
   },
   {
     "file": "src/web/bot-telegram.ts",
@@ -51,7 +51,7 @@
     "file": "src/web/public/app.js",
     "kind": "FunctionDeclaration",
     "name": "init",
-    "lines": 6173
+    "lines": 6129
   },
   {
     "file": "src/web/public/call.js",
@@ -63,13 +63,13 @@
     "file": "src/web/public/push.js",
     "kind": "FunctionDeclaration",
     "name": "createPushSettings",
-    "lines": 535
+    "lines": 498
   },
   {
     "file": "src/web/public/settings.js",
     "kind": "FunctionDeclaration",
     "name": "createSettingsView",
-    "lines": 5401
+    "lines": 5374
   },
   {
     "file": "src/web/public/speech-worklet.js",

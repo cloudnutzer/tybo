@@ -272,7 +272,9 @@ localhost, Mikrofon, AudioWorklet, WebSocket).
 
 1. Antippen und das Mikrofon freigeben. Bis alles steht, heißt es
    „Verbindet …", darunter die Erwartung, etwa „Erster Satz nach rund 1,5
-   Sekunden".
+   Sekunden". Steht die Leitung, sagt tybo „Hallo <Name>, ich höre." (Name
+   aus `config/profile.md`); ab dann hört er zu. Auf die lokale Ersatzstimme
+   wartet der Start nicht, sie lädt im Hintergrund weiter.
 2. Reden. Während du sprichst, geht der Ton schon in kleinen Stücken an den
    Rechner, bei Stille geht nichts hinaus. Nach der Pause (wie im Sprechmodus
    pro Gerät eingestellt) antwortet tybo Satz für Satz.
@@ -1181,11 +1183,37 @@ Agenten mit `gehirn.art: bruecke` schicken den Kopf `x-tybo-rezept`. Das Rezept
 bestimmt dann Prompt, Modell (`gehirn.modell`) und wie viel das Gespräch von tybo
 bekommt. Den System-Text aus der Anfrage nimmt die Brücke in diesem Fall nicht.
 
-- **Ohne Kopf:** alles wie vor den Rezepten, mit `VOICE_MODEL`, Rufnummernprüfung
-  und `VOICE_ALLOW_UNIDENTIFIED`. Der von Hand angelegte Agent läuft unverändert.
+- **Ohne Kopf:** `VOICE_MODEL` und der System-Text des von Hand angelegten Agenten
+  bleiben. Persönlich wird das Gespräch nur mit freigeschalteter Nummer und
+  bestätigter PIN derselben `x-voice-conversation-id` oder bei einem ausgehenden
+  Anruf an eine freigeschaltete Nummer. Die PIN-Prüfung ist eine injizierbare
+  Schnittstelle wie `pinConfirmed` im Rezeptweg, ohne Gesprächs-ID nie bestätigt.
+  Produktiv bleibt sie bis SA3-2 ungesetzt: **Eingehende Anrufe auf dem Altweg sind
+  bis dahin immer neutral, auch von der eigenen Nummer. Nur ausgehende Anrufe
+  sind persönlich.** Stehen beide Nummern auf der Liste, zählt das angerufene Ziel.
+  Unbekannte Nummern hören weiterhin eine Absage. `VOICE_ALLOW_UNIDENTIFIED=true`
+  erlaubt ohne gemeldete Nummer (auch unterdrückt) nur das neutrale Gespräch;
+  ohne Schalter wird es abgewiesen.
 - **Unbekannte Kennung:** Auch bei einem leeren oder nicht aufgelösten Kopf, einem
   beschädigten Rezept oder einem Rezept mit `gehirn.art: anbieter` gibt es die
   kurze Absage, nie den Betrieb ohne Rezept.
+
+**Neutral auf dem Altweg:** kein Profil, Gedächtnis, alter Nachrichtenverlauf,
+Job-Kontext, `history_search`, Anrufanlass oder Denkauftrag an den Bot. Der Turn
+wird nicht gespeichert und erzeugt keine Merk-Tags. Ein eigener Sprechstil und
+ein Hinweis auf den fehlenden Nachweis erklären die Grenze; „Denkauftrag“ wird
+höchstens live beantwortet. Aus der Anfrage bleiben nur `end_call` und
+`language_detection`, andere Werkzeugaufrufe gibt die Brücke auch dann nicht
+weiter, wenn das Modell sie trotzdem versucht. Eine PIN-Eingabe wird hier noch
+nicht gebaut. Persönliche Inhalte, die im System-Text des Altagenten beim
+Anbieter stehen, muss der Maintainer dort entfernen; die Brücke kann diesen
+Text nicht als privat erkennen. Der Telefonhörer in der angemeldeten WebUI ist
+von der Altweg-Regel nicht betroffen.
+
+**Brücken-Token:** `authorizeBearer` prüft zeitkonstant und vor dem Lesen des
+Anfrage-Bodys. Ein falscher oder fehlender Request-Nachweis ergibt 401; ist
+`VOICE_BRIDGE_TOKEN` nicht eingerichtet, antwortet die Brücke mit 503.
+`GET /health` bleibt ohne Token erreichbar.
 
 | Stufe | Prompt | Gespräch bekommt | Merk-Tags | Verlauf |
 |---|---|---|---|---|
@@ -1232,11 +1260,28 @@ das nur der Anbieter setzt. Ein neues Token macht alle offenen Freigaben ungült
 Ausgestellt wird sie beim Start eines Gesprächs im Browser (nächster Abschnitt) und
 beim Auflegen zurückgenommen.
 
-**Log:** Je Zug eine Zeile mit `rezept=`, `stufe=` und, wenn vorhanden, `angefragt=` oder
-`wissen=`. Keine Inhalte, Rufnummern oder Gesprächs-IDs. Fehler stehen dort nur mit Art
-und HTTP-Status, auch im Betrieb ohne Rezept, weil Fehlertexte Inhalte enthalten können.
+**Log und Meldung:** Rezept-Züge nennen `rezept=`, `stufe=` und, wenn vorhanden,
+`angefragt=` oder `wissen=`. Jeder auf dem Altweg nicht persönlich freigegebene
+Zug bekommt zusätzlich eine Ablehnungszeile: freigeschaltete Nummer ohne
+zweiten Nachweis, unbekannte Nummer oder keine Nummer, auch mit
+`VOICE_ALLOW_UNIDENTIFIED=true`. Das gilt ebenfalls für ein mangels Nachweis
+abgesenktes `voll`-Rezept. Beide Nummern erscheinen nur mit den letzten drei
+Ziffern (`***123`), fehlende als `-`. Keine Gesprächs-IDs, freien Kanal-Header
+oder Gesprächsinhalte. Sonstige Fehler stehen nur mit Art und HTTP-Status im
+Log, weil Fehlertexte Inhalte enthalten können.
 
-Code: `src/lib/voice-bridge/recipes.ts`, `src/lib/voice-agents/web-calls.ts`,
+Der neue Meldungshook schickt denselben maskierten Hinweis über `sendAndRecord`
+in den Direktchat (Telegram und WebUI), höchstens einmal je Stunde über alle
+Gespräche. `data/voice-bridge-denied-access.json` enthält nur den Zeitpunkt des
+letzten Versandversuchs, mit Dateisperre und atomarem Schreiben (0600).
+Die Grenze übersteht Neustarts und parallele Züge. Auch ein fehlgeschlagener
+oder unklarer Versand verbraucht die Stunde; erst eine weitere Ablehnung nach
+deren Ablauf löst die nächste Meldung aus. Nach zurückgestellter Uhr bleibt
+die bisherige Grenze bestehen. Ist die Datei beschädigt oder nicht schreibbar,
+werden neue Meldungen unterdrückt und ein fester Fehlerhinweis protokolliert.
+Die Ablehnung selbst bleibt in jedem Fall wirksam und sichtbar im Log.
+
+Code: `src/lib/voice-bridge/bridge.ts`, `access.ts`, `denied-access.ts`, `recipes.ts`, `src/lib/voice-agents/web-calls.ts`,
 `knowledge.ts`, `transcript.ts`.
 
 ### Gespräch im Browser

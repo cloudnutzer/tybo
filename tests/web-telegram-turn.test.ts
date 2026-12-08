@@ -180,7 +180,7 @@ describe("createTelegramChat", () => {
         metadata: { topicId: 443, channel: "web", msgId: USER_MSG_ID },
         created_at: expect.any(String),
       },
-      { chat_id: GROUP, role: "assistant", content: reply, metadata: { topicId: 443, channel: "web", msgId: result.messageId, agent: "cto" } },
+      { chat_id: GROUP, role: "assistant", content: reply, metadata: { topicId: 443, channel: "web", msgId: result.messageId, agent: "cto", timing: expect.any(Object) } },
     ]);
     // Telegram ohne Steuer-Tags, Merk-Tags mit dem Rohtext
     expect(state.agentSends).toEqual([{ agent: "cto", chatId: GROUP, text: "Erledigt.", threadId: 443 }]);
@@ -667,4 +667,18 @@ describe("startWebUi", () => {
     expect(server).not.toBeNull();
     expect(seen?.telegramChat).toBe(telegramChat);
   });
+});
+
+test("Inbox: vorhandene ID ergänzen, Spiegelung, Faden-Hinweis und Faden-Erkennung unverändert", async () => {
+  const { state, deps } = setup();
+  const hints: string[] = [], threads: unknown[] = [], updated: unknown[] = [];
+  const chat = createTelegramChat({ ...deps, threadHint: async () => { hints.push("Hinweis"); return "Offener Faden"; }, noteThreads: async event => { threads.push(event); } });
+  const result = await chat.runTurn({ ...turn("topic-443", "/goal Inhalt"), accepted: { update: async (content, metadata) => { updated.push({content,metadata}); } } });
+  result.afterReply?.(); await Bun.sleep(5);
+  expect(state.plain[0].text).toContain("/goal Inhalt");
+  expect(state.coreCalls[0].currentMessageId).toBe(USER_MSG_ID);
+  expect(state.coreCalls[0].turnHint).toContain("Offener Faden");
+  expect(hints).toHaveLength(1); expect(threads).toHaveLength(1); expect(updated).toHaveLength(1);
+  expect(state.saved.filter(m=>m.role==="user")).toHaveLength(0);
+  expect(state.agentSends).toHaveLength(1);
 });

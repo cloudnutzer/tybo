@@ -21,6 +21,7 @@ import { setMcpReaderForTests } from "../src/lib/subprocess-env";
 import { resolveStreamingLimits, runStreamingTurn, type ChatTurnDeps } from "../src/lib/chat-turn";
 import { hostPlatform, stopTree, type ProcessPlatform } from "../src/lib/engines/platform";
 import { isolateShellEnv } from "./shell-env";
+import { readFileSync } from "node:fs";
 
 // Effort steht in der Befehlszeile: ein CLAUDE_EFFORT aus der Shell darf sie nicht ändern
 isolateShellEnv({ CLAUDE_EFFORT: undefined, CLAUDE_AUTH: undefined, ANTHROPIC_API_KEY: undefined });
@@ -99,6 +100,25 @@ afterEach(() => {
 
 const json = (o: object) => JSON.stringify(o);
 const line = (o: object) => json(o) + "\n";
+
+test("Kontextmessung erreicht das Ergebnis auch nach Zeitlimit ohne result", async () => {
+  const fixture = readFileSync(new URL("./fixtures/claude-context.jsonl", import.meta.url), "utf8");
+  current = fakeProcess({ output: fixture });
+  expect(await callClaudeStreaming({ prompt: "p", model: "m" })).toMatchObject({
+    firstRequestContextTokens: 201200, lastRequestContextTokens: 205500,
+  });
+  current = fakeProcess({ output: JSON.stringify(fixture.trim().split("\n").map(text => JSON.parse(text))) });
+  expect(await callClaude({ prompt: "p", model: "m", outputFormat: "json" })).toMatchObject({
+    firstRequestContextTokens: 201200, lastRequestContextTokens: 205500,
+  });
+  current = fakeProcess({ output: JSON.stringify({ result: "ok", session_id: "alt", usage: { input_tokens: 900000 } }) });
+  expect((await callClaude({ prompt: "p", model: "m", outputFormat: "json" })).lastRequestContextTokens).toBeUndefined();
+  current = fakeProcess();
+  current.write(fixture.trim().split("\n").slice(0, -1).join("\n") + "\n");
+  expect(await callClaudeStreaming({ prompt: "p", model: "m", timeoutMs: 40 })).toMatchObject({
+    timedOut: true, sessionId: "context-fixture", lastRequestContextTokens: 205500,
+  });
+});
 const SUCCESS = { type: "result", subtype: "success", is_error: false, session_id: "s1" };
 
 /** callClaude im JSON-Format mit einem Ergebnis-Objekt, einzeln oder als Ereignisliste */

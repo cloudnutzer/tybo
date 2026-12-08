@@ -1,5 +1,5 @@
 /** Gemeinsame, reine Stufenzustände für Vorschau und serverseitige Modellanzeige. */
-import { pickStage, stageBlock, stageId, type Stage, type StageId, type SwitchBlock, type SwitchReady, type SwitchState } from "./engine-switch";
+import { agyGroupUnavailable, pickStage, stageBlock, stageId, type Stage, type StageId, type SwitchBlock, type SwitchReady, type SwitchState } from "./engine-switch";
 
 export interface StageDetails {
   cause?: SwitchBlock["cause"];
@@ -29,6 +29,7 @@ export function engineStageViews(order: readonly Stage[], modelOf: (stage: Stage
     const base = { id: stageId(stage), engine: stage.engine, ...(model ? { model } : {}) };
     const status = ready[stage.engine];
     if (!status.ready) return { ...base, state: "not_ready", ...(status.message ? { message: status.message } : {}) };
+    if (agyGroupUnavailable(stage, model, state, now)) return { ...base, state: "not_ready", message: "agy: Die gemessene Modellgruppe ist deaktiviert." };
     const block = stageBlock(stage, model, state, now);
     if (block) return { ...base, state: "blocked", cause: block.cause, blockedUntil: block.until,
       resetKnown: block.resetKnown, ...(block.window ? { window: block.window } : {}),

@@ -14,6 +14,17 @@ const result: EngineResult = { engine: "claude", text: "fertig", isError: false,
 ] } };
 
 describe("noteStageRun", () => {
+  test("ältere Limitmeldung ohne windows wird trotzdem dauerhaft ausgewertet", async () => {
+    let changed = false;
+    const legacy = { engine: "claude", text: "Limit", isError: true, errorKind: "usage_limit",
+      rateLimit: { status: "rejected", rateLimitType: "seven_day" } } as EngineResult;
+    await noteStageRun({ engine: "claude" }, "fable", legacy, auto, now, async mutate => {
+      const next = mutate(state); changed = true;
+      expect(next.blocks).toMatchObject([{ cause: "limit", window: "weekly_all" }]);
+      return { state: next, persisted: true };
+    }, { readUsage: async () => ({ claude: [], codex: [], opencode: [], api: [], agy: [] }) });
+    expect(changed).toBe(true);
+  });
   test("Erfolg setzt nur passende Zähler zurück und wendet die Messung an", async () => {
     let changed!: SwitchState;
     await noteStageRun({ engine: "claude" }, "fable", result, auto, now, async mutate => {
@@ -71,7 +82,7 @@ describe("Fehler einer aufgegebenen Stufe", () => {
         changed = mutate(empty);
         expect(mutate(empty)).toEqual(changed);
         return { state: changed, persisted: false };
-      }, { readUsage: async () => ({ claude: [], codex: [], opencode: [], api: [] }) });
+      }, { readUsage: async () => ({ claude: [], codex: [], opencode: [], api: [], agy: [] }) });
       if (kind) {
         expect(changed.blocks).toMatchObject([{ engine: "claude", cause: kind, resetKnown: false,
           until: new Date(now + (kind === "limit" ? 60 : 10) * 60_000).toISOString() }]);
@@ -93,7 +104,7 @@ describe("Fehler einer aufgegebenen Stufe", () => {
       }, { readUsage: async () => {
         reads++;
         return { claude: [{ id: "weekly_all", state: "known", percent: 100, measuredAt: new Date(now).toISOString(), resetsAt, source: "extern" }],
-          codex: [], opencode: [], api: [] };
+          codex: [], opencode: [], api: [], agy: [] };
       } });
     expect(reads).toBe(1);
   });
@@ -130,6 +141,12 @@ describe("Absatz zum abgebrochenen Versuch", () => {
       .toContain("Er hat noch kein Werkzeug benutzt.");
     expect(failedAttemptPrompt({ engine: "codex" }, undefined, undefined, []))
       .toContain("Welche Werkzeuge er benutzt hat, ist nicht bekannt.");
+    const unknown = failedAttemptPrompt({ engine: "agy" }, "context", { uses: [], unknown: true }, []);
+    expect(unknown).toContain("Welche Werkzeuge er benutzt hat, ist nicht bekannt.");
+    expect(unknown).not.toContain("Er hat noch kein Werkzeug benutzt.");
+    const partial = failedAttemptPrompt({ engine: "agy" }, "context", { uses: [{ name: "Write", path: "/tmp/beleg" }], unknown: true }, []);
+    expect(partial).toContain("Write: /tmp/beleg");
+    expect(partial).toContain("Weitere Werkzeugaufrufe sind nicht bekannt.");
   });
   test("unlesbare Geheimnisquelle: nur Werkzeugnamen", () => {
     const text = failedAttemptPrompt({ engine: "codex" }, "other", { uses: [

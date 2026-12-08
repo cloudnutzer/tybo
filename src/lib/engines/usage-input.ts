@@ -1,21 +1,22 @@
 /** Reine Prüfung externer Messwerte; erst der Befehl schreibt die geprüfte Eingabe. */
 import { z } from "zod";
-import { FUTURE_TOLERANCE_MS, isUsageWindowId, type UsageWindow } from "./usage";
+import { FUTURE_TOLERANCE_MS, isUsageWindowId, normalizeUsageGroup, scopedUsageWindowId, usageModelsSchema, type UsageWindow } from "./usage";
 
 const timestamp = z.string().datetime({ offset: true, message: "ISO-Zeit mit Z oder Zeitzonen-Offset erwartet" })
   .refine(value => Number.isFinite(Date.parse(value)), "ungültige Zeit");
 const inputSchema = z.object({
-  engine: z.enum(["claude", "codex"], { errorMap: () => ({ message: "claude oder codex erwartet" }) }),
+  engine: z.enum(["claude", "codex", "agy"], { errorMap: () => ({ message: "claude, codex oder agy erwartet" }) }),
   windows: z.array(z.object({
     id: z.string(),
     percent: z.number({ invalid_type_error: "Zahl von 0 bis 100 erwartet" }).finite().min(0).max(100),
     resetsAt: timestamp.optional(),
     measuredAt: timestamp,
+    models: usageModelsSchema.optional(),
   }).strict()).min(1, "mindestens ein Fenster erforderlich").max(10, "höchstens 10 Fenster erlaubt"),
 }).strict();
 
 export interface ExternalUsageInput {
-  engine: "claude" | "codex";
+  engine: "claude" | "codex" | "agy";
   windows: UsageWindow[];
 }
 
@@ -31,13 +32,25 @@ export function validateExternalUsage(input: unknown, now: number): ExternalUsag
   }
   const { engine, windows } = parsed.data;
   const seen = new Set<string>();
+  const groups = new Map<string, string>();
   for (const [index, window] of windows.entries()) {
     const field = `windows.${index}`;
+    if (engine !== "agy" && window.models !== undefined) throw new Error(`${field}.models: nur für agy erlaubt`);
+    if (engine === "agy" && window.id.startsWith("scoped:")) {
+      const parts = window.id.split(":");
+      const group = parts.length === 3 ? normalizeUsageGroup(parts[1]) : undefined;
+      const normalized = group && /^[1-9][0-9]{0,5}$/.test(parts[2]) ? scopedUsageWindowId(parts[1], Number(parts[2])) : undefined;
+      if (!normalized || !group) throw new Error(`${field}.id: ungültiges Gruppenfenster`);
+      if (groups.has(group) && groups.get(group) !== parts[1]) throw new Error(`${field}.id: Gruppennamen kollidieren`);
+      groups.set(group, parts[1]);
+      window.id = normalized;
+    }
     if (!isUsageWindowId(window.id) || !(window.id === "weekly_all" || window.id === "session"
-      || (engine === "claude" ? /^weekly_scoped:[a-z0-9-]+$/.test(window.id) : window.id.startsWith("window_")))) {
+      || (engine === "claude" ? /^weekly_scoped:[a-z0-9-]+$/.test(window.id)
+        : window.id.startsWith("window_") || engine === "agy" && window.id.startsWith("scoped:")))) {
       throw new Error(`${field}.id: unbekannte Kennung für ${engine}`);
     }
-    if (window.id === "window_300" || window.id === "window_10080") {
+    if (engine === "codex" && (window.id === "window_300" || window.id === "window_10080")) {
       throw new Error(`${field}.id: für Codex ${window.id === "window_300" ? "session" : "weekly_all"} verwenden`);
     }
     if (seen.has(window.id)) throw new Error(`${field}.id: Kennung doppelt`);
@@ -60,6 +73,7 @@ export function parseExternalUsageArgs(args: readonly string[], stdin: string | 
   const fields: Record<string, string> = {
     "--engine": "engine", "--window": "id", "--percent": "percent",
     "--resets-at": "resetsAt", "--measured-at": "measuredAt",
+    "--model": "models",
   };
   const values: Record<string, unknown> = {};
   for (let i = 0; i < args.length; i += 2) {
@@ -74,7 +88,7 @@ export function parseExternalUsageArgs(args: readonly string[], stdin: string | 
         throw new Error("percent: Dezimalzahl von 0 bis 100 erwartet");
       }
       values[field] = Number(value);
-    } else values[field] = value;
+    } else values[field] = field === "models" ? [value] : value;
   }
   const { engine, ...window } = values;
   return validateExternalUsage({ engine, windows: [{ ...window, measuredAt: window.measuredAt ?? new Date(now).toISOString() }] }, now);

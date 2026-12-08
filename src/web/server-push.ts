@@ -1,5 +1,8 @@
 /** Push-Aufbau, späte Antwortbenachrichtigung und Routen für Push und Anwesenheit. */
 import type { MessageSource } from "./chat";
+import { createApnsApi } from "./apns-api";
+import { ApnsStore } from "./apns-store";
+import type { DeviceStore } from "./devices";
 import { parsePresenceReport, PresenceTracker } from "./presence";
 import { createPushApi, PUSH_TEXT } from "./push-api";
 import { PushSubscriptionStore } from "./push-store";
@@ -10,7 +13,7 @@ import { DEFAULT_DATA_DIR } from "./store";
 import { PUSH_DEVICE_PATH } from "./server-http";
 import type { WebServerDeps } from "./server-types";
 
-export interface ServerPushState { notifier: PushNotifier | null }
+export interface ServerPushState { notifier: PushNotifier | null; close?: () => void }
 
 export function createReplyNotifier({ state, log }: { state: ServerPushState; log: (message: string) => void }) {
   return (event: { conversationId: string; text: string; agent?: string; source: MessageSource }) => {
@@ -19,8 +22,9 @@ export function createReplyNotifier({ state, log }: { state: ServerPushState; lo
   };
 }
 
-export async function createServerPush({ deps, state, presence, conversationTitleFor, now, log }: {
-  deps: Pick<WebServerDeps, "push" | "dataDir" | "now">;
+export async function createServerPush({ deps, devices, state, presence, conversationTitleFor, now, log }: {
+  deps: Pick<WebServerDeps, "push" | "apns" | "dataDir" | "now" | "telegramConfigured">;
+  devices: Pick<DeviceStore, "has" | "onRevoke">;
   state: ServerPushState;
   presence: Pick<PresenceTracker, "isVisible">;
   conversationTitleFor: (id: string) => Promise<string>;
@@ -29,8 +33,15 @@ export async function createServerPush({ deps, state, presence, conversationTitl
 }) {
   // Web Push (Issue #225): Abos pro Gerät neben den Gesprächen
   let pushApi: ReturnType<typeof createPushApi> | null = null;
+  let pushStore: PushSubscriptionStore | null = null;
+  const apnsStore = new ApnsStore({ file: ApnsStore.fileIn(deps.dataDir ?? DEFAULT_DATA_DIR),
+    hasDevice: id => devices.has(id), now, telegram: deps.telegramConfigured ?? deps.push?.telegram });
+  await apnsStore.load();
+  const apnsApi = createApnsApi(apnsStore, deps.apns, log);
+  const unsubscribe = devices.onRevoke(id => apnsStore.remove(id));
+  state.close = () => { unsubscribe(); deps.apns?.close(); };
   if (deps.push) {
-    const pushStore = new PushSubscriptionStore({
+    pushStore = new PushSubscriptionStore({
       file: deps.push.file ?? PushSubscriptionStore.fileIn(deps.dataDir ?? DEFAULT_DATA_DIR),
       now: deps.now,
       telegram: deps.push.telegram,
@@ -38,20 +49,23 @@ export async function createServerPush({ deps, state, presence, conversationTitl
     await pushStore.load();
     const api = createPushApi(pushStore, deps.push, log);
     pushApi = api;
+  }
+  if (pushApi || deps.apns) {
     state.notifier = createPushNotifier({
-      devices: () => pushStore.list(),
-      send: (device, message, options) => api.send(device, message, options),
+      devices: () => [...(pushStore?.list() ?? []), ...(deps.apns ? apnsStore.list() : [])],
+      send: (device, message, options) => device.kind === "apns" ? apnsApi.send(device, message) : pushApi!.send(device, message, options),
       isVisible: id => presence.isVisible(id),
       title: id => conversationTitleFor(id),
       now,
       log,
     });
   }
-  return pushApi;
+  return { pushApi, apnsApi };
 }
 
-export function createPushRoutes({ pushApi, presence }: {
+export function createPushRoutes({ pushApi, apnsApi, presence }: {
   pushApi: ReturnType<typeof createPushApi> | null;
+  apnsApi: ReturnType<typeof createApnsApi>;
   presence: Pick<PresenceTracker, "report">;
 }) {
   /**
@@ -60,12 +74,21 @@ export function createPushRoutes({ pushApi, presence }: {
    * überall Sitzung und passenden Origin, über den Tunnel den Access-Nachweis.
    */
   async function pushRoutes(req: Request, path: string, method: string, body: string, auth: RequestAuth): Promise<Response> {
+    if (path === "/api/push/apns") {
+      if (auth.source !== "device") return json({ error: "Nur mit Gerätetoken" }, 403);
+      if (!auth.isAuthorized()) return json({ error: "Nicht angemeldet" }, 401);
+      const id = auth.session.slice("device:".length);
+      if (method !== "POST" && method !== "DELETE") return methodNotAllowed("POST, DELETE");
+      const result = method === "POST" ? await apnsApi.subscribe(id, body) : await apnsApi.remove(id);
+      return json(result.body, result.status);
+    }
     if (auth.source !== "web") return json({ error: "Nur im Browser" }, 403);
     if (path === "/api/push") {
       if (method !== "GET") return methodNotAllowed("GET");
-      if (!pushApi) return json({ available: false, reason: PUSH_TEXT.notConfigured, devices: [] });
+      if (!pushApi) return json({ available: false, reason: PUSH_TEXT.notConfigured, devices: apnsApi.list() });
       const result = pushApi.get();
-      return json(result.body, result.status);
+      const data = result.body as { devices: unknown[] };
+      return json({ ...data, devices: [...data.devices, ...apnsApi.list()] }, result.status);
     }
     if (path === "/api/push/subscriptions") {
       if (method !== "POST") return methodNotAllowed("POST");
@@ -82,6 +105,10 @@ export function createPushRoutes({ pushApi, presence }: {
     const device = PUSH_DEVICE_PATH.exec(path);
     if (device) {
       if (method !== "PATCH" && method !== "DELETE") return methodNotAllowed("PATCH, DELETE");
+      if (apnsApi.has(device[1])) {
+        const result = method === "PATCH" ? await apnsApi.update(device[1], body) : await apnsApi.remove(device[1]);
+        return json(result.body, result.status);
+      }
       if (!pushApi) return json({ error: PUSH_TEXT.notConfigured }, 503);
       const result = method === "PATCH" ? await pushApi.rename(device[1], body) : await pushApi.remove(device[1]);
       return json(result.body, result.status);

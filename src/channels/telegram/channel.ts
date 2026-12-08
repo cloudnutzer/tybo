@@ -16,6 +16,7 @@ import { installCallbackChain, type CallbackChain } from "./callbacks";
 import { handleTelegramMedia, type MediaInboxDeps } from "./media-inbox";
 import { createTelegramTextInbox, type TextInboxDeps } from "./text-inbox";
 import { telegramCommandText } from "./command-address";
+import { forwardInfo } from "./origin";
 
 export const MEDIA_UPDATES = ["message:voice", "message:photo", "message:document", "message:video", "message:video_note"] as const;
 export const TOPIC_SERVICE_UPDATES = ["message:forum_topic_created", "message:forum_topic_edited"] as const;
@@ -58,7 +59,8 @@ export function createTelegramChannel(deps: TelegramChannelDeps): TelegramChanne
 
   const handleText = createTelegramTextInbox(deps.text);
   handlers.on("message:text", ctx => {
-    const commandText = telegramCommandText(ctx.message.text, [ctx.me.username, ...deps.agentBotUsernames()]);
+    // Eine Weiterleitung ist nie ein Befehl (Issue #949): kein Sofortlauf, keine Befehlsadresse
+    const commandText = forwardInfo(ctx.message) ? "" : telegramCommandText(ctx.message.text, [ctx.me.username, ...deps.agentBotUsernames()]);
     if (commandText === null) return;
     deps.scope(ctx, () => handleText(ctx, commandText), commandText).catch(error => logError("Text handler error:", error));
   });

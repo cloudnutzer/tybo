@@ -679,6 +679,28 @@ body.app {
 
 .topbar { position: relative; }
 .topbar-menu { margin-left: auto; }
+.conversation-files-button { display: flex; align-items: center; gap: 0.35rem; flex-shrink: 0; min-height: 2.75rem; min-width: 2.75rem; width: auto; margin-left: auto; white-space: nowrap; }
+.conversation-files-button[hidden] { display: none; }
+.conversation-files-button + .topbar-menu { margin-left: 0; }
+.conversation-files-button svg, .conversation-file-meta svg { width: 1.25rem; height: 1.25rem; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.conversation-files-dialog { color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 0.75rem; width: min(47.5rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); padding: 1rem; box-sizing: border-box; }
+.conversation-files-dialog::backdrop { background: var(--scrim); }
+.conversation-files-header { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; border-bottom: 1px solid var(--line); }
+.conversation-files-header h2 { font-size: 1rem; margin: 0; }
+.conversation-files-dialog button, .conversation-files-dialog a { min-height: 2.75rem; min-width: 2.75rem; }
+.conversation-file-list { margin: 0; padding: 0; list-style: none; }
+.conversation-file-item { padding: 0.75rem 0; border-bottom: 1px solid var(--line); }
+.conversation-file-meta { display: flex; align-items: center; gap: 0.5rem; font-size: 0.75rem; color: var(--muted); margin: 0 0 0.5rem; overflow-wrap: anywhere; }
+.conversation-file-item .file { max-width: none; }
+.conversation-file-item .file-preview { max-height: 8rem; }
+.conversation-files-controls { padding-top: 0.75rem; }
+.conversation-files-controls label { display: grid; gap: 0.25rem; font-size: 0.8125rem; color: var(--muted); }
+.conversation-files-controls input { width: 100%; min-width: 0; min-height: 2.75rem; padding: 0.5rem 0.75rem; border: 1px solid var(--line); border-radius: 0.75rem; background: var(--raised); color: var(--ink); font: inherit; font-size: 1rem; }
+.conversation-file-filters { display: flex; flex-wrap: wrap; gap: 0.25rem; padding-top: 0.5rem; }
+.conversation-files-header .quiet-button, .conversation-file-filters .quiet-button { width: auto; }
+.conversation-file-filters [aria-pressed="true"] { background: var(--hover); color: var(--ink); font-weight: 600; }
+.conversation-file-jump { margin-top: 0.25rem; }
+[data-file-target] { outline: 2px solid var(--accent); outline-offset: 0.25rem; border-radius: 0.6rem; }
 
 /* Menü der Kopfzeile: rechts unter dem Knopf, flach mit Haarlinie (kein Schatten) */
 .actions-panel {
@@ -761,10 +783,13 @@ body.app {
 .engine-menu-link { border-top: 1px solid var(--line); border-radius: 0; }
 
 @media (max-width: 40rem) {
-  .topbar { display: grid; grid-template-columns: 2.5rem minmax(4rem, 1fr) 2.75rem; }
+  .topbar { display: grid; grid-template-columns: 2.5rem minmax(4rem, 1fr) auto 2.75rem; }
   .topbar > #menu { grid-column: 1; grid-row: 1; }
   .topbar > .chat-title, .topbar > .title-input { grid-column: 2; grid-row: 1; }
-  .topbar > .topbar-menu { grid-column: 3; grid-row: 1; }
+  .topbar > .topbar-menu { grid-column: 4; grid-row: 1; }
+  .topbar > .conversation-files-button { grid-column: 3; grid-row: 1; }
+  .conversation-files-label { display: none; }
+  .conversation-files-dialog { width: 100%; max-width: 100%; max-height: 100dvh; height: 100dvh; margin: 0; border-radius: 0; padding: max(0.75rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) max(0.75rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left)); }
   .chat-badges { grid-column: 1 / -1; grid-row: 2; justify-content: flex-end; padding-bottom: 0.25rem; }
   .chat-badges:has(.agent-chip:empty):has(.engine-pill[hidden]) { display: none; }
   .topbar .engine-pill-full { display: none; }
@@ -1075,7 +1100,7 @@ body.app {
 
 .viewer-title { flex: 1; min-width: 0; overflow: hidden; font-size: 0.9375rem; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 
-.viewer-close {
+.viewer-close, .viewer-zoom {
   display: grid;
   flex: none;
   place-items: center;
@@ -1087,11 +1112,18 @@ body.app {
   color: var(--ink);
 }
 
-.viewer-close:hover { background: var(--hover); }
-/* Ein Tipp neben das Bild schließt */
-.viewer-stage { display: flex; flex: 1; align-items: center; justify-content: center; min-width: 0; min-height: 0; padding: 0.75rem; cursor: zoom-out; }
-.viewer-image { max-width: 100%; max-height: 100%; border-radius: 0.3rem; object-fit: contain; cursor: default; }
-.viewer-stage:has(.viewer-page) { padding: 0; cursor: default; }
+.viewer-close:hover, .viewer-zoom:hover { background: var(--hover); }
+/*
+ * Ein Tipp neben das Bild schließt. Vergrößern (Issue 1016) macht die Seite
+ * selbst: touch-action lässt dem Browser nur das Verschieben, zwei Finger
+ * vergrößern das Bild statt der ganzen Seite samt „Schließen“.
+ */
+.viewer-stage { display: flex; flex: 1; align-items: center; justify-content: center; min-width: 0; min-height: 0; padding: 0.75rem; cursor: zoom-out; touch-action: pan-x pan-y; }
+.viewer-image { max-width: 100%; max-height: 100%; border-radius: 0.3rem; object-fit: contain; cursor: zoom-in; }
+/* Vergrößert: Bild in Pixelbreite aus dem Skript, die Bühne scrollt; margin auto hält es mittig, solange es kleiner ist */
+.viewer-stage[data-zoomed] { overflow: auto; overscroll-behavior: contain; cursor: default; }
+.viewer-stage[data-zoomed] .viewer-image { flex: none; max-width: none; max-height: none; height: auto; margin: auto; cursor: zoom-out; }
+.viewer-stage:has(.viewer-page) { padding: 0; cursor: default; touch-action: auto; }
 /* HTML-Datei: weißes Blatt wie in einem eigenen Tab, auch im Dunkelmodus der App */
 .viewer-page { width: 100%; height: 100%; border: 0; background: white; color-scheme: light; }
 
@@ -1102,7 +1134,9 @@ body.app {
  */
 .choice { display: flex; flex-direction: column; align-items: flex-start; gap: 0.35rem; min-width: 0; margin-top: 0.4rem; }
 .choice-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; }
-.choice-button { width: auto; min-height: 2.25rem; overflow-wrap: anywhere; text-align: left; }
+.choice-button { width: auto; min-height: 2.25rem; padding: calc(0.55rem - 1px) calc(0.6rem - 1px); border: 1px solid transparent; overflow-wrap: anywhere; text-align: left; }
+/* Issue 920 (Werkstatt): auch die leisen Knöpfe sind als Knopf erkennbar (Rand), nicht nur der erste */
+.choice-actions .choice-button:not(.primary) { border-color: color-mix(in srgb, var(--muted) 60%, transparent); color: var(--ink); }
 .choice-button.primary { background: var(--accent); color: var(--accent-ink); font-weight: 500; }
 .choice-button.primary:hover { background: var(--accent); color: var(--accent-ink); filter: brightness(1.08); }
 .choice-status { margin: 0; color: var(--muted); font-size: 0.8125rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -1839,7 +1873,7 @@ body.app {
 .settings-key-state { flex-shrink: 0; }
 .settings-keys li[data-set="false"] .settings-key-state { color: var(--muted); }
 /* Motor (Issue #126): Verfügbarkeit wie die Schlüsselliste, Name in normaler Schrift */
-.settings-engines .settings-key-name { font-family: inherit; font-size: 0.9375rem; }
+.settings-engines .settings-key-name { font-family: inherit; font-size: 0.9375rem; flex-shrink: 0; max-width: 45%; }
 .settings-engines .settings-key-state { flex-shrink: 1; text-align: right; overflow-wrap: anywhere; }
 .settings-engines li[data-set="false"] .settings-key-state { color: var(--muted); }
 /* Werkzeuge nur in der Statusliste (Issue #667), unabhängig von der Bereitschaft. */
@@ -1929,6 +1963,7 @@ body.app {
 .settings-device-actions .actions-question { margin: 0; font-weight: 600; }
 .settings-device-confirm { color: var(--ink); font-weight: 600; }
 .settings-devices .actions-error { flex-basis: 100%; margin: 0; }
+.settings-device-options { flex-basis: 100%; min-width: 0; }
 /* Routinen (Issue #284): Liste wie die Geräte, rechts der Status; was nicht aktiv ist oder nicht läuft, in muted */
 .settings-routine-name { overflow-wrap: anywhere; }
 .settings-routine-state { flex-shrink: 0; margin-left: auto; }
@@ -2264,6 +2299,13 @@ body.setup { min-height: 100vh; min-height: 100dvh; display: flex; }
   .setup-step-meta { display: none; }
   .setup-column { padding: 1.25rem 1rem 2.5rem; }
   .setup-check { min-height: 2.75rem; }
+}
+
+/* Rückfrage-Knöpfe am Handy und auf Touch-Geräten (Issue #920): 44 × 44 px
+   Trefferfläche und 8 px Abstand, damit ein Daumen nicht den Nachbarn trifft */
+@media (max-width: 55.99rem), (pointer: coarse) {
+  .choice-actions { gap: 0.5rem; }
+  .choice-actions .choice-button { min-width: 2.75rem; min-height: 2.75rem; padding-inline: 1rem; justify-content: center; text-align: center; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,5 +1,5 @@
 /** Reine Zeit- und Fensternamen, gemeinsam für Meldungen und Motoranzeige. */
-import type { UsageWindowId } from "./engines/usage";
+import { isUsageWindowId, type UsageWindowId } from "./engines/usage";
 
 /** Nutzerzeit mit stabilen deutschen Kurzformen, unabhängig von der ICU-Version. */
 export function formatSwitchTime(iso: string, timeZone: string): string {
@@ -13,6 +13,11 @@ export function formatSwitchTime(iso: string, timeZone: string): string {
 }
 
 export function switchWindowLabel(window: UsageWindowId): string {
+  if (!isUsageWindowId(window)) return "Unbekanntes Fenster";
+  if (window.startsWith("scoped:")) {
+    const [, group, minutes] = window.split(":");
+    return `${switchWindowLabel(`window_${Number(minutes)}`)}, Gruppe ${group}`;
+  }
   if (window === "weekly_all") return "Woche, alle Modelle";
   if (window === "session") return "5 Stunden";
   if (window.startsWith("weekly_scoped:")) {

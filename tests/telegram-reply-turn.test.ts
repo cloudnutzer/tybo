@@ -20,7 +20,8 @@ import { createTurnFinish } from "../src/lib/turn-finish";
 import { ABORT_REPLY, SHUTDOWN_ABORT_REPLY, resolveStreamingLimits, runStreamingTurn, type ChatTurnDeps, type TurnQuestion } from "../src/lib/chat-turn";
 import type { AskOffer, AskOfferOutcome } from "../src/lib/ask-choices";
 import { resetEngineChoiceForTests, resolveEngine } from "../src/lib/engine-choice";
-import type { Engine, EngineId, EngineResult } from "../src/lib/engines";
+import type { Engine, EngineId, EngineRequest, EngineResult } from "../src/lib/engines";
+import { TIMING_LOG_PREFIX, type TurnTiming } from "../src/lib/turn-timing";
 import {
   getResumableSession,
   getSessionsForKey,
@@ -43,13 +44,16 @@ const OFFERED = { status: "offered", taskId: "t1" } as unknown as AskOfferOutcom
 let dir: string;
 let replies: Partial<EngineResult>[];
 let spies: ReturnType<typeof spyOn>[];
+/** Wird bei jedem Lauf der Attrappe aufgerufen, etwa um Stream-Rückmeldungen zu feuern */
+let onRun: ((request: EngineRequest) => void | Promise<void>) | undefined;
 
 function fakeEngine(id: EngineId): Engine {
   let n = 0;
   return {
     id,
     describe: () => `Attrappe ${id}`,
-    async run() {
+    async run(request) {
+      await onRun?.(request);
       n++;
       return { engine: id, text: `antwort-${id}`, sessionId: `${id}-s${n}`, isError: false, ...replies.shift() };
     },
@@ -67,9 +71,13 @@ function setup(
     question?: (q: TurnQuestion) => TurnQuestion;
     afterTurn?: () => void;
     hint?: string;
+    /** Kontextaufbau statt der Attrappe (Issue #932) */
+    context?: ChatTurnDeps["buildPromptContext"];
   } = {}
 ) {
   const events: string[] = [];
+  /** Kanal je Turn: Tippen und Fortschritt (Issue #932) */
+  const channel: string[] = [];
   const offers: AskOffer[] = [];
   const invoked: string[] = [];
   const saved: string[] = [];
@@ -84,7 +92,7 @@ function setup(
     resolveEngine: (key, d, turn) => resolveEngine(key, { ...d, env: () => ({}), checkEngine: async id => ({ engine: id, checked: true, installed: true, loggedIn: true }), log: () => {} }, turn),
     forgetEngineCheck: () => {},
     runFallbackChain: async () => ({ text: "Ersatz.", source: "none" }),
-    buildPromptContext: async o => ({ fullPrompt: `voll: ${o.userMessage}`, fallbackContext: "kontext" }),
+    buildPromptContext: opts.context ?? (async o => ({ fullPrompt: `voll: ${o.userMessage}`, fallbackContext: "kontext" })),
     buildResumePrompt: async o => `fortgesetzt: ${o.userMessage}`,
     isSessionModeEnabled: () => true,
     getResumableSession,
@@ -119,7 +127,7 @@ function setup(
         chatId: run.chatId,
         agentName: run.agentName,
         ...(run.topicId !== undefined ? { topicId: run.topicId } : {}),
-        sink: { progress: () => {}, notice: () => {} },
+        sink: { progress: () => {}, notice: () => {}, start: () => void channel.push("sink:start"), finish: () => void channel.push("sink:finish") },
         onInfo: run.collector.onInfo,
         onTools: run.collector.onTools,
         onSessionId: run.collector.onSessionId,
@@ -131,7 +139,7 @@ function setup(
       opts.afterTurn?.();
       return text;
     },
-    typing: () => ({ start: () => {}, stop: () => {} }),
+    typing: () => ({ start: () => void channel.push("typing:start"), stop: () => void channel.push("typing:stop") }),
     reply: async (ctx, text) => void events.push(`reply:${ctx.name}:${text}`),
     sendAsAgent: async (agent, chatId, text, options) => void events.push(`send:${agent}:${chatId}:${options.threadId ?? "-"}:${text}`),
     // Der echte gemeinsame Abschluss (Issue #339), Attrappen nur für Speicher, Tor, Goal und Konsultation
@@ -161,7 +169,7 @@ function setup(
     afterTurn: () => void events.push("after"),
     logError: () => {},
   };
-  return { reply: createTelegramReply(deps), events, offers, invoked, saved, metadata, hints, intents, goals, threadTexts };
+  return { reply: createTelegramReply(deps), events, channel, offers, invoked, saved, metadata, hints, intents, goals, threadTexts };
 }
 
 const ctx: Ctx = { name: "nachricht" };
@@ -172,6 +180,7 @@ beforeEach(async () => {
   setSessionsFileForTests(join(dir, "sessions.json"));
   resetEngineChoiceForTests();
   replies = [];
+  onRun = undefined;
   spies = [spyOn(console, "error").mockImplementation(() => {}), spyOn(console, "warn").mockImplementation(() => {})];
 });
 
@@ -180,6 +189,65 @@ afterEach(async () => {
   setSettingsPath();
   setSessionsFileForTests(null);
   await rm(dir, { recursive: true, force: true });
+});
+
+describe("Phasenzeiten je Turn (Issue #933)", () => {
+  const timingLines = (): string[] => (spies[2] as unknown as { mock: { calls: unknown[][] } }).mock.calls
+    .map((call: unknown[]) => String(call[0])).filter((line: string) => line.startsWith(TIMING_LOG_PREFIX));
+
+  beforeEach(() => {
+    spies.push(spyOn(console, "log").mockImplementation(() => {}));
+  });
+
+  test("Erfolg: metadata.timing mit allen Marken des Turns, Zeile [timing] mit Speichern und Senden", async () => {
+    const s = setup({ hint: "offener Faden" });
+    onRun = async request => {
+      await new Promise(resolve => setTimeout(resolve, 2));
+      request.onToolStart?.("Read");
+      request.onFirstText?.("Erster Text der Antwort, lang genug", "Erster Text der Antwort, lang genug");
+    };
+    replies = [{ text: "Antwort." }];
+    await s.reply({ ctx, chatId: DM, userMessage: "x", agentName: "general", threads: true });
+    const timing = (s.metadata[0] as { timing: TurnTiming }).timing;
+    expect(Object.keys(timing.at)).toEqual(["turnStart", "channelStarted", "contextReady", "engineCall", "firstTool", "firstText", "engineEnd", "replyReady"]);
+    expect(Object.keys(timing.ms).sort()).toEqual(["context", "session", "threadHint"]);
+    expect(timing.outcome).toBe("ok");
+    // Reihenfolge des Ablaufs, alles innerhalb der Gesamtzeit
+    const order = Object.values(timing.at);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    for (const value of [...order, ...Object.values(timing.ms)]) expect(value).toBeLessThanOrEqual(timing.totalMs);
+    expect(timing.at.engineEnd! - timing.at.engineCall!).toBeGreaterThanOrEqual(1);
+    // Kein Inhalt im Eintrag
+    expect(JSON.stringify(timing)).not.toContain("Antwort");
+    const lines = timingLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toStartWith("[timing] channel=telegram outcome=ok ");
+    expect(lines[0]).toContain(" ms.save=");
+    expect(lines[0]).toContain(" ms.send=");
+    expect(lines[0]).not.toContain("Antwort");
+  });
+
+  test("Abbruch: kein gespeicherter Eintrag, Zeile [timing] mit Teil-Eintrag", async () => {
+    const s = setup();
+    replies = [{ text: "", aborted: true }];
+    await s.reply({ ctx, chatId: DM, userMessage: "x", agentName: "general" });
+    expect(s.metadata).toEqual([]);
+    const lines = timingLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toStartWith("[timing] channel=telegram outcome=aborted ");
+    expect(lines[0]).toContain(" at.engineCall=");
+    expect(lines[0]).not.toContain("ms.save=");
+  });
+
+  test("Kontextaufbau wirft: Zeile [timing] mit outcome=failed", async () => {
+    const s = setup({ context: async () => { throw new Error("Suche nicht erreichbar"); } });
+    await s.reply({ ctx, chatId: DM, userMessage: "x", agentName: "general" });
+    const lines = timingLines();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toStartWith("[timing] channel=telegram outcome=failed ");
+    expect(lines[0]).toContain(" at.channelStarted=");
+    expect(lines[0]).not.toContain("at.contextReady=");
+  });
 });
 
 describe("Telegram: Antwort und Rückfrage (ohne bot.ts)", () => {
@@ -205,7 +273,7 @@ describe("Telegram: Antwort und Rückfrage (ohne bot.ts)", () => {
     // Merk-Tags durchs Tor, mit Werkzeugen und Ziel des Turns
     expect(s.intents).toEqual([{ text: READABLE, tools: { ...tools, conversationEpoch: expect.any(Number) }, target: { chatId: GROUP, topicId: 7, origin: "Telegram" } }]);
     // Modell, Motor und Dauer der Antwort am gespeicherten Verlauf
-    expect(s.metadata).toEqual([{ agent: "research", topicId: 7, model: "claude-agent-modell", engine: "claude", durationMs: 0 }]);
+    expect(s.metadata).toEqual([{ agent: "research", topicId: 7, model: "claude-agent-modell", engine: "claude", durationMs: 0, timing: expect.any(Object) }]);
   });
 
   test("Direktchat: Rückfrage im Direktchat, ohne Topic", async () => {
@@ -327,6 +395,21 @@ describe("Telegram: Antwort und Rückfrage (ohne bot.ts)", () => {
       "Das hat nicht geklappt. Versuch es noch einmal. Kommt das öfter: im Terminal tybo pruefen oder in der WebUI Einstellungen, Status."
     );
     expect(TELEGRAM_TURN_FAILED_TEXT).not.toMatch(/something went wrong|please/i);
+  });
+
+  test("Kontextaufbau wirft: Kanal gestartet und beendet, Fehlermeldung genau einmal (Issue #932)", async () => {
+    const s = setup({ context: async () => { s.channel.push("context"); throw new Error("Suche nicht erreichbar"); } });
+    await s.reply({ ctx, chatId: DM, userMessage: "x", agentName: "general" });
+    expect(s.channel).toEqual(["typing:start", "sink:start", "context", "sink:finish", "typing:stop"]);
+    expect(s.events).toEqual([`reply:nachricht:${TELEGRAM_TURN_FAILED_TEXT}`, "after"]);
+    expect(s.saved).toEqual([]);
+  });
+
+  test("Erfolg: Kanal einmal gestartet, vor dem Kontextaufbau, einmal beendet (Issue #932)", async () => {
+    const s = setup({ context: async o => { s.channel.push("context"); return { fullPrompt: `voll: ${o.userMessage}`, fallbackContext: "kontext" }; } });
+    replies = [{ text: "Antwort." }];
+    await s.reply({ ctx, chatId: DM, userMessage: "x", agentName: "general" });
+    expect(s.channel).toEqual(["typing:start", "sink:start", "context", "sink:finish", "typing:stop"]);
   });
 
   test("offer() wirft trotzdem: Antwort bleibt, keine Fehlermeldung, die Fäden laufen", async () => {

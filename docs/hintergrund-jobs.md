@@ -3,8 +3,10 @@
 Lange Aufträge laufen als eigener Claude- oder Codex-Prozess neben dem Bot,
 ohne das Zeitlimit einer Antwort (Entscheidung
 `docs/webui/decisions/0016-hintergrund-jobs.md`, Issues #103 und #618).
-Ein Wächter-Prozess startet den Motor, wartet auf das Ende und meldet sich
-immer, auch wenn der Motor abstürzt oder keinen Bericht schreibt.
+Ein Wächter-Prozess wartet bei Bedarf auf einen freien Platz, startet den
+Motor und meldet sich am Ende, auch nach Absturz oder ohne Bericht. Vorgabe:
+höchstens zwei Jobs gleichzeitig, mit `--platz simulator` zusätzlich nur
+ein Teilnehmer an der gemeinsamen Simulator-/Pipeline-Prüfsperre.
 
 Jobs brauchen die CLI des gewählten Motors. Standard ist Claude Code, mit
 `--engine codex` geht es auch ohne Claude. Der Wächter prüft bei Codex vor dem
@@ -27,6 +29,9 @@ deshalb:
   Hilfs-Agenten nacheinander abwarten, als Job starten: kurze Antwort mit
   Plan, eigenständiger Auftrag in einer Datei, dann `bun run job start`.
   Bestätigt wird erst, wenn der Start eine Job-ID ausgegeben hat.
+  „Wartet auf Platz, Position n“ bedeutet angenommen; nicht erneut starten.
+- Für Aufträge mit iOS-Simulator `--platz simulator` angeben. Nur ausdrücklich
+  dringende Aufträge erhalten `--sofort`; auch sie warten auf den Simulator.
 - Soll tybo mit dem Bericht weiterarbeiten, `--zurueck` ergänzen. Der Auftrag
   muss trotzdem allein verständlich sein; der Job hat eine eigene Session.
 - Nie länger als 2 Minuten in einem Befehl mit `sleep` oder Polling warten.
@@ -42,17 +47,29 @@ sie erst ab der nächsten frischen Session (`/new`).
 bun run job start --title "<Titel>" (--brief <datei> | --text "<Auftrag>") \
   [--engine claude|codex] [--topic <id>] [--max-hours <n>] \
   [--model <modell>] [--effort <stufe>] [--full-access] \
-  [--allow-duplicate] [--zurueck]
-bun run job list          # laufende und die letzten 20 beendeten Jobs
+  [--allow-duplicate] [--zurueck] [--platz simulator] [--sofort]
+bun run job list          # aktive und die letzten 20 beendeten Jobs
 bun run job stop <id>     # Job beenden, Meldung „gestoppt"
 bun run job resume <id>   # abgebrochenen Claude-Job mit derselben Session fortsetzen
 bun run job log <id>      # Log des Jobs, Werte aus .env verborgen
 ```
 
+Ist der Motor bereits fertig, bevor `job start` seinen Status abfragt,
+lautet die Startzeile `Job <id> beendet (…)`. Der Start ist damit bestätigt;
+die automatische Abschlussmeldung folgt wie gewohnt. Das gilt für Claude und Codex.
+
 Dasselbe geht mit `tybo job …`, auch aus einem anderen Ordner. `/jobs` zeigt
-die Liste in Telegram, im Browser und im Terminal-Chat. Wartende Jobs stehen
-oben als „wartet auf dich“ mit ihrer Frage. Fortgesetzte Jobs
-tragen dort „Lauf 2“, „Lauf 3“ usw.; die Job-ID bleibt gleich.
+die Liste in Telegram, im Browser und im Terminal-Chat. Jobs mit Rückfrage
+stehen oben als „wartet auf dich“. Danach folgt „wartet auf Platz“ in der
+tatsächlichen Vergabereihenfolge, mit Position ab 1, dann laufende Jobs.
+Fortgesetzte Jobs tragen „Lauf 2“, „Lauf 3“ usw.; die Job-ID bleibt gleich.
+
+Die Browser-Ansicht gruppiert „Warten auf dich“, „Warten auf Platz“, „In Arbeit“
+und „Zuletzt beendet“. Simulator-Platz und `--sofort` stehen am Job. Der
+Kopfzähler zeigt zuerst die Zahl offener Rückfragen, hervorgehoben. Ohne
+Rückfragen zählt er laufende und platzwartende Jobs zusammen, neutral.
+Der Screenreader nennt beide Zahlen getrennt; die API liefert `running`,
+`queued` und `waiting` getrennt. Warten verbraucht keine angezeigte Arbeitszeit.
 
 - `--brief` liest den Auftrag aus einer Datei (relativ zum aktuellen Ordner),
   `--text` nimmt ihn direkt. Genau eins von beiden.
@@ -81,6 +98,12 @@ tragen dort „Lauf 2“, „Lauf 3“ usw.; die Job-ID bleibt gleich.
   `src/lib/settings.ts` (`EFFORT_LEVELS`, `CODEX_EFFORT_LEVELS`).
   Einstellungen und `.env` kommen aus dem Projektordner (`TYBO_ROOT`, sonst
   der Ordner über `scripts/job.ts`), nie aus dem Ordner des Aufrufers.
+- `--platz simulator`: nimmt zusätzlich den gemeinsamen Simulator-Platz,
+  auch bei Codex und auch zusammen mit `--sofort`. Ohne diese ausdrückliche
+  Option wird nicht aus dem Auftragstext auf einen Simulator geschlossen.
+- `--sofort`: überspringt die normale Schlange und die Job-Obergrenze. Steht
+  in der Startmeldung, zählt nach dem Start als laufend und bleibt beim
+  Fortsetzen erhalten. Der Simulator-Platz wird niemals umgangen.
 - `--full-access`: siehe Werkzeugrechte.
 - `--allow-duplicate`: siehe „Keine doppelten Jobs".
 - `--zurueck`: nach erfolgreichem Bericht einen Turn im Zielgespräch starten,
@@ -173,6 +196,101 @@ Bericht/Antwort und wiederholtes Abholen sowie Neuladen ohne Duplikat.
 die Live-Anzeige und dieselbe Reihenfolge nach Neuladen bei 390 und 1280 Pixeln,
 hell und dunkel. `web:dev` allein verwendet einen Fake-Chat ohne Job-Abholer und
 ist dafür kein Ablaufnachweis.
+
+## Entscheidung zu Job-Plätzen und Simulator (GR1-07, #938)
+
+Bauentscheidung des Workers vom 2.12.2026 auf Grundlage des freigegebenen
+Issues und der „Prüfung vor dem Bau“:
+
+- `TYBO_JOBS_MAX` begrenzt Jobs pro Projektordner, Vorgabe 2. Alle Motoren,
+  Fortsetzungen, Antworten auf Job-Fragen und Sprachagenten-Entwürfe zählen.
+  Eine offene Rückfrage (`waiting`, „wartet auf dich“) belegt keinen Platz.
+- Neue Läufe warten in einer eigenen Phase `queued` („wartet auf Platz“).
+  Der losgelöste Wächter wartet und startet selbst, auch ohne Bot. Unter
+  `data/jobs/start.lock` werden Belegung und Zuteilung gemeinsam geprüft.
+  Reihenfolge: `createdAt`, danach ID; Fortsetzungen behalten ihr Anlagedatum.
+  Ein Job ohne Simulator zieht nicht an einem auf den Simulator wartenden
+  Job vorbei. Wartezeit verbraucht kein Arbeitszeitbudget.
+- `--sofort` ist die ausdrückliche Ausnahme für dringende Aufträge: vor der
+  normalen Schlange, auch über die Job-Grenze hinaus. Der Job zählt danach
+  als laufend; weitere normale Jobs warten entsprechend länger. Diese
+  Ausnahme bleibt bei Fortsetzungen erhalten und steht in der Startmeldung.
+- Simulator-Aufträge müssen `--platz simulator` angeben. Keine Erkennung
+  aus Auftragstexten. Auch `--sofort` wartet auf diesen Platz. Jobs teilen
+  sich dafür die rechnerweite Prüfsperre der Pipelines unter
+  `~/.local/state/tybo-pipeline/check.lock` (bzw. `PIPELINE_CHECK_LOCK_FILE`).
+  Die Sperre gilt über Projektordner hinweg, das kompatible Dateiformat
+  `{pid, pipeline, since}` bleibt mit zusätzlichen Identitätsdaten erhalten.
+- Die bisherige Pipeline-Regel „nach fünf Stunden trotzdem starten“
+  widerspricht der Obergrenze. Deshalb scheitert der Prüfschritt künftig
+  nach dieser Frist oder bei unbrauchbarer Sperre, ohne den Prüfbefehl
+  auszuführen. Dafür ist eine Änderung am geschützten Pipeline-Code nötig;
+  die Pipeline darf diesen PR folglich nicht automatisch übernehmen.
+- Tote Job-Wächter werden bei der Platzvergabe genauso abgeschlossen wie
+  beim Bot-Start, einschließlich Motor-Beendigung und einmaliger Meldung.
+  PID und Startzeit werden geprüft. Ein noch lebender oder nicht sicher
+  beendeter Motor gibt keinen Platz frei. Ein lebender wartender Wächter
+  bleibt auch nach der Start-Schonfrist und einem Bot-Neustart gültig.
+- Die Garantie gilt nur für Teilnehmer an derselben Sperre. Ein Job ohne
+  `--platz simulator`, eine Worker-Session mit eigenem `xcodebuild`, alte
+  Pipeline-Versionen oder andere `PIPELINE_CONFIG`-Einstellungen werden
+  dadurch nicht nachträglich gebremst. Fremde Repo-Konfigurationen werden
+  hier nicht geändert. Abgeschaltete Prüfsperren sind kein Simulator-Schutz.
+- #266 bleibt für allgemeine Testplätze (`TYBO_TEST_SLOTS`) und die
+  rechnerweite Übersicht aller Motor-Prozesse offen. Dessen Job-Vorschlag
+  (`TYBO_MAX_JOBS`, Vorgabe 3, Ablehnung oder Warteschlange) wird durch
+  `TYBO_JOBS_MAX`, Vorgabe 2, mit Warteschlange aus #938 ersetzt.
+
+## Betrieb der Warteschlange
+
+`TYBO_JOBS_MAX=2` ist die Vorgabe. Eine ganze Zahl ab 1 ist erlaubt; ein
+unbrauchbarer, nicht leerer Wert verwendet 2 und erzeugt die Log-Zeile
+`[job] TYBO_JOBS_MAX ungültig; Vorgabe 2 gilt.` Ein leerer oder fehlender Wert
+verwendet ebenfalls 2. Die Grenze ist unabhängig von `MAX_AGENT_PROCESSES`
+für Chat-Turns. Neue Läufe, Fortsetzungen, Antworten auf Job-Rückfragen und
+Sprachagenten-Entwürfe mit eigenem Arbeitsordner nehmen denselben Job-Platz.
+
+Starter und Wächter lesen die Einstellung jeweils beim Prozessstart; eine
+Änderung wirkt nicht auf schon wartende Wächter. Für eine einheitliche neue
+Grenze zuerst die vorhandenen Jobs einschließlich Warteschlange abschließen
+oder stoppen, dann die Einstellung ändern und den Bot neu starten. Eine
+separat gestartete Job-CLI liest bei ihrem nächsten Start die neue Einstellung.
+
+Der angenommene dritte Job gibt sofort „wartet auf Platz, Position n“ zurück,
+sobald sein Wächter den belegten Platz festgestellt hat. Sein Wächter wartet
+selbst und startet nach dem Ende eines Halters, auch ohne laufenden Bot.
+Statusfolge: `queued` → `starting` → `running` → `waiting` oder `ended`.
+Eine Antwort oder Fortsetzung beginnt wieder mit `queued`. Innerhalb der
+Dringlichkeitsklasse gilt das ursprüngliche Anlagedatum, dann die Job-ID.
+Fortsetzen eines alten Jobs kann deshalb seine Position verändern.
+
+`job stop <id>` und „Stoppen“ im Browser nehmen auch einen platzwartenden Job
+aus der Schlange. Sein Motor startet nicht mehr. Ein vor dem ersten Motorstart
+abgebrochener oder gestoppter Job lässt sich nicht fortsetzen; bei Bedarf einen
+neuen Job anlegen. Ein toter Wächter wird bei der nächsten Platzvergabe oder
+beim Bot-Start abgeschlossen, mit derselben einmaligen Abschlussmeldung wie
+bei einem laufenden Job. Lebende wartende Wächter bleiben bei einem Bot-Neustart
+erhalten. Unter systemd setzt das wie bei laufenden Jobs `KillMode=process`
+voraus; ohne diese Einstellung kann der Dienstneustart alle Wächter beenden.
+
+Der Simulator-Platz bleibt fest bei eins. Die gemeinsame Datei enthält PID,
+Startzeit und beim Job auch den Motor. Eine wiederverwendete PID ist kein
+Halter; eine vorübergehend nicht prüfbare Startzeit gibt den Platz nicht frei.
+Ein verwaister Motor oder seine noch lebende Prozessgruppe blockiert weiter,
+bis die Job-Wiederherstellung ihn sicher beendet hat. Alte Pipeline-Dateien
+mit nur `{pid, pipeline, since}` bleiben lesbar und werden nach PID geprüft.
+Alle Teilnehmer müssen denselben Sperrpfad verwenden. `PIPELINE_CHECK_LOCK=off`
+schaltet den Pipeline-Schutz ausdrücklich ab; ein Job mit `--platz simulator`
+startet in dieser Einstellung nicht. Eine beschädigte Sperrdatei ist ein Fehler,
+kein freier Platz. Auch nach fünf Stunden darf eine wartende Pipeline nicht
+an einem lebenden Halter vorbeilaufen; ihr Prüfschritt scheitert stattdessen.
+
+Der Platz umfasst die beteiligten lokalen Prüfschritte, Nachweise und
+UX-Aufnahmen der Pipelines. Auch ein Prüfschritt ohne Simulator kann dadurch
+einen Simulator-Job warten lassen. Ungemeldete Simulator-Nutzung und andere
+Sperrpfade schützt diese Vereinbarung nicht. Laufende Pipeline-Prozesse müssen
+nach der Übernahme die neue Version laden; alte Versionen haben noch die
+bisherige Fünf-Stunden-Ausnahme.
 
 ## Keine doppelten Jobs
 
@@ -395,8 +513,9 @@ Werkzeuggrenze erneut geprüft werden. Die volle Stufe bleibt unverändert.
    eigenen Prozess-Session mit stdin `/dev/null`. Er wartet bis zu 15 Sekunden,
    bis der Wächter den Motor gestartet hat, und gibt die Job-ID aus.
    Claude-Jobs speichern eine neue UUID als `sessionId` und das aufgelöste
-   Modell. Ihr erster Aufruf verwendet `claude -p --output-format text
-   --session-id <uuid>`. Codex-Jobs bekommen keine Claude-Session-ID.
+   Modell. Ihr erster Aufruf verwendet `claude -p --output-format stream-json
+   --verbose --session-id <uuid>`. Codex-Jobs verwenden `codex exec --json`
+   und bekommen keine Claude-Session-ID.
 2. Der Wächter startet den Motor im Projektordner in einer eigenen Prozessgruppe,
    hinter einer Startsperre: Zuerst läuft nur ein kleiner `sh`, der auf eine
    Freigabe über stdin wartet. Erst wenn PID und Startzeit in `status.json`
@@ -409,8 +528,17 @@ Werkzeuggrenze erneut geprüft werden. Die volle Stufe bleibt unverändert.
    mit `engine: "codex"`), dazu `TYBO_SUBPROCESS=1`,
    `TYBO_CHAT_ID`/`TYBO_TOPIC_ID` bzw. `TYBO_CONVERSATION_ID` des
    gespeicherten Ziels und `TYBO_JOB_ID`. Codex braucht keine Claude-Anmeldung.
-   Die Ausgabe des Motors landet maskiert in `job.log` (siehe Geheimnisse),
-   die des Wächters in `watcher.log`.
+   Die JSON-Ereignisse werden nur im Speicher für den Herkunftsnachweis
+   ausgewertet. In `job.log` steht weiterhin lesbarer Text: bei Claude die
+   Textblöcke des Assistenten und `result` (ohne Wiederholung des letzten
+   Assistententexts), bei Codex abgeschlossene `agent_message`-Nachrichten
+   und Fehlermeldungen aus `error` (`message`) sowie `turn.failed`
+   (`error.message`) als `Fehler: <Meldung>`, dazu bei beiden stderr.
+   Alles wird vor dem Schreiben maskiert (siehe Geheimnisse).
+   Werkzeugergebnisse wie `tool_result`, gelesene Dateien und
+   Webseiten werden aus den Ereignissen nicht ins Log übernommen. Die
+   Log-Auszüge in Telegram und WebUI sowie `bun run job log <id>` zeigen
+   dasselbe lesbare Format. Die Ausgabe des Wächters steht in `watcher.log`.
 3. Bei Exit 0 und einer gültigen Frage eines geeigneten Claude-Jobs speichert
    der Wächter zuerst `waiting` mit Fragenummer und Frist, sendet die Auswahl
    und endet. Ein gleichzeitig vorhandener Bericht hat dabei keinen Vorrang.
@@ -438,7 +566,7 @@ Werkzeuggrenze erneut geprüft werden. Die volle Stufe bleibt unverändert.
    „Job gestoppt". Der Wächter schweigt danach.
 5. Nach einem Abbruch oder Zeitlimit kann ein geeigneter Claude-Job ausdrücklich
    fortgesetzt werden (siehe „Nach einem Absturz“). Der neue Wächter nutzt
-   `claude -p --output-format text --resume <session-id>` und denselben
+   `claude -p --output-format stream-json --verbose --resume <session-id>` und denselben
    Arbeitsordner, dasselbe Modell, Effort, Werkzeugrechte und Rückmeldeziel.
    Seine Nachricht nennt den Unterbrechungsgrund, fordert zur Prüfung der
    bisherigen Arbeit auf und enthält wieder Berichtspfad und `JOB_RULES`.
@@ -690,9 +818,11 @@ das Ergebnis `gone` oder `foreign`. Bei `survived` oder `unverified` bleibt
 Fortsetzen gesperrt, weil noch ein Prozess in dieselbe Session schreiben
 könnte. Auch eine ausstehende oder laufende Meldungszustellung sperrt den
 Übergang. Erst nach `notice.state` `sent` oder `failed` setzt `claimResume`
-unter `status.lock` den Job von `ended` auf `starting`.
+unter `status.lock` den Job von `ended` auf `queued`. Der Wächter nimmt
+erst einen Platz und wechselt dann auf `starting`.
 
-Ein noch als `running` oder `starting` eingetragener Job wird abgelehnt.
+Ein noch als `queued`, `running` oder `starting` eingetragener Job wird
+abgelehnt; bei `queued` heißt es „wartet auf Platz“.
 Bei `waiting` verweist der Befehl auf die Knöpfe oder den Telegram-Reply.
 Lebt sein Wächter, heißt es „läuft schon“. Ist er tot, verlangt der Befehl
 zuerst den sicheren Abschluss durch `recoverJobs`; er räumt nicht selbst
@@ -759,19 +889,24 @@ Codex CLI 0.169.0 gibt bei `exec` ohne `--json` den über stdin erhaltenen
 Auftrag auf stderr wieder (mit erfundenen Notizen in einer isolierten
 Konfiguration geprüft). Dadurch kann auch die Notizenübersicht in
 `data/jobs/<id>/job.log` stehen. Diese Datei hat Rechte 0600 und wird vor
-dem Schreiben vollständig maskiert, dort auch für Werte unter acht Zeichen.
-Das ist strenger als die Maskierung der Übersicht im Prompt.
+dem Schreiben maskiert, dort auch für geheim benannte Werte und Werte des
+MCP-Plans unter acht Zeichen. Das ist strenger als die Maskierung der
+Übersicht im Prompt.
 
 Alles, was ein Job meldet, anzeigt oder protokolliert (Titel, Bericht,
 Log-Auszug, Grund, `job log`, `job list`, `/jobs`, `job.log`, `watcher.log`,
 Fehlertexte in `status.json`), wird vorher maskiert und erscheint als
 `[verborgen]`:
 
-- Jeder Wert aus der `.env`, in jeder Länge und überall im Text, auch mitten
-  in einem Wort. Kurze Werte treffen so auch harmlose Stellen: steht
-  `WEB_PORT=3100` in der `.env`, wird aus `31000` ein `[verborgen]0`.
-- Aus der Umgebung die Werte geheim benannter Variablen (`*_TOKEN`, `*_KEY`,
-  `*PASSWORD*`, `TELEGRAM_*` und Co.), ebenso überall.
+- Werte geheim benannter Variablen (`*_TOKEN`, `*_KEY`, `*_SECRET`,
+  `*PASSWORD*`, `SUPABASE_*`, `TELEGRAM_*` und Co.) in jeder Länge, aus der
+  `.env` und aus der Umgebung, überall im Text, auch mitten in einem Wort.
+- Die übrigen Werte der `.env` ab acht Zeichen (ohne Leerraum am Rand), etwa
+  Telefonnummern, Adressen oder IDs, ebenso überall.
+- Kürzere übrige Werte der `.env` wie `MAX_AGENT_PROCESSES=1`,
+  `WEB_PORT=3100`, `true` oder ein Vorname bleiben seit Issue #919 stehen.
+  Bis dahin galt jeder Wert in jeder Länge (Issue #103); eine einzelne Ziffer
+  machte dann aus `4.095 €` ein `4.09[verborgen] €`.
 - Im Wächter eines vollen Codex-Jobs zusätzlich alle Werte aus dem MCP-Plan,
   auch wenn sie nur in einer MCP-Datei stehen. Das gilt für stdout und stderr
   beim Schreiben des Logs, Abschlussmeldungen und Berichte beim Versand,
@@ -830,7 +965,7 @@ abgebrochen.
 Tests: `tests/jobs-*.test.ts`, mit Attrappen für beide Motoren und ohne Telegram.
 
 Nicht vorgesehen: Rückfragen für Codex-Jobs und Jobs mit eigenem
-Arbeitsordner, eine Übersicht offener Entscheidungen quer über alle Dienste,
-Warteschlange für Job-Starts und Begrenzung paralleler Jobs.
-Eine Obergrenze für parallele Jobs und volle Testläufe ist
-nach dem Mac-Hänger vom 30.9.2026 als Issue #266 geplant.
+Arbeitsordner sowie eine Übersicht offener Entscheidungen quer über alle
+Dienste. Job-Warteschlange, Job-Obergrenze und Simulator-Platz sind mit #938
+umgesetzt. Allgemeine Testplätze und eine rechnerweite Motor-Übersicht
+bleiben Teil von #266; die Bauentscheidung dazu steht oben.

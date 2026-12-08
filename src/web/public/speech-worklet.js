@@ -1016,6 +1016,40 @@ function createSpeechPipeline(options) {
   return { process, configure: vad.configure, raiseEcho: () => vad.raiseEcho && vad.raiseEcho(), vad };
 }
 
+/**
+ * Lebenszeichen für den Telefonhörer (Hotfix #1031): zählt die Blöcke des
+ * Browsers, die Kanäle am Eingang des Mikrofons und den Spitzenwert seit der
+ * letzten Meldung und meldet alle every Blöcke (rund 500 ms)
+ * { type: "stats", blocks, channels, peak }. Die Seite erkennt daran, ob der
+ * AudioContext rechnet und ob vom Mikrofon etwas ankommt. Ohne Laufnummer,
+ * unabhängig von der Erkennung.
+ */
+function createCallStats(every, emit) {
+  const step = Math.max(1, Math.round(Number(every) || 1));
+  let blocks = 0;
+  let channels = 0;
+  let peak = 0;
+  return {
+    block(input) {
+      blocks++;
+      const count = input ? input.length : 0;
+      if (count > channels) channels = count;
+      const first = count ? input[0] : null;
+      if (first) {
+        for (let i = 0; i < first.length; i++) {
+          const v = first[i] < 0 ? -first[i] : first[i];
+          if (v > peak) peak = v;
+        }
+      }
+      if (blocks < step) return;
+      emit({ type: "stats", blocks, channels, peak: peak > 1 ? 1 : peak });
+      blocks = 0;
+      channels = 0;
+      peak = 0;
+    },
+  };
+}
+
 if (typeof registerProcessor === "function" && typeof AudioWorkletProcessor === "function") {
   registerProcessor(
     "speech-vad",
@@ -1030,6 +1064,8 @@ if (typeof registerProcessor === "function" && typeof AudioWorkletProcessor === 
           mode,
           emit: (message, transfer) => this.port.postMessage(message, transfer || []),
         });
+        // Telefonhörer: Lebenszeichen rund alle 500 ms (Blöcke zu 128 Werten)
+        this.stats = mode === "call" ? createCallStats(sampleRate / 128 / 2, message => this.port.postMessage(message)) : null;
         this.port.onmessage = event => {
           const data = event.data;
           if (!data) return;
@@ -1041,6 +1077,7 @@ if (typeof registerProcessor === "function" && typeof AudioWorkletProcessor === 
 
       process(inputs) {
         if (this.closed) return false;
+        if (this.stats) this.stats.block(inputs[0]);
         this.pipeline.process(inputs[0], inputs[1]);
         return true;
       }

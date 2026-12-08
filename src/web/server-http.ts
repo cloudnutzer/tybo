@@ -80,6 +80,7 @@ export const PUBLIC_ASSETS: Record<string, string> = {
   "/login": "login.html",
   "/login.js": "login.js",
   "/theme.js": "theme.js",
+  "/shell.js": "shell.js",
   "/style.css": "style.css",
   "/favicon.svg": "favicon.svg",
   "/apple-touch-icon.png": "apple-touch-icon.png",

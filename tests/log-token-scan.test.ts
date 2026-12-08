@@ -51,14 +51,14 @@ const leak = (token: string) => `  path: "https://api.telegram.org/bot${token}/s
 const isRoot = process.getuid?.() === 0;
 
 describe("scanLogsForTokens", () => {
-  test("Treffer ergibt Warnung mit Fundort und Anzahl, nie die Fundzeile", async () => {
+  test("Treffer ergibt ein Problem (Issue #948) mit Fundort und Anzahl, nie die Fundzeile", async () => {
     const dir = logsDir();
     writeFileSync(join(dir, "telegram-relay.error.log"), "Fehler\n" + leak(MAIN) + leak(OLD) + "weiter\n");
     writeFileSync(join(dir, "telegram-relay.log"), "alles gut\n");
     const scan = await scanLogsForTokens(dir, [MAIN]);
     expect(scan.hits).toEqual([{ file: "telegram-relay.error.log", count: 2 }]);
     const check = evaluateTokenScan(scan);
-    expect(check.status).toBe("warn");
+    expect(check.status).toBe("fail");
     expect(check.detail).toContain("telegram-relay.error.log (2x)");
     expect(JSON.stringify(check)).not.toContain("AAFake");
     expect(JSON.stringify(check)).not.toContain("api.telegram.org");
@@ -153,7 +153,7 @@ describe("scanLogsForTokens", () => {
     const scan = await scanLogsForTokens(dir, []);
     expect(scan.hits.map(h => h.file)).toEqual(["a/b/c/d/e/datei.log", join(...Array.from({ length: 30 }, (_, i) => `t${i}`), "ganz-unten.log")]);
     expect(scan.skipped).toEqual([]);
-    expect(evaluateTokenScan(scan).status).toBe("warn");
+    expect(evaluateTokenScan(scan).status).toBe("fail");
   });
 
   test("symbolische Links werden nicht verfolgt, aber als nicht geprüft gemeldet", async () => {
@@ -194,7 +194,7 @@ describe("scanLogsForTokens", () => {
     ]);
     expect(scan.scanned).toBe(3);
     const check = evaluateTokenScan(scan);
-    expect(check.status).toBe("warn");
+    expect(check.status).toBe("fail");
     expect(check.detail).toStartWith("3 Fundstelle(n) in a-vorher.log (1x), bleibt/y.log (1x), z-nachher.log (1x); nicht geprüft: alt (");
   });
 
@@ -311,16 +311,34 @@ describe("Nachtcheck", () => {
     const dir = logsDir();
     writeFileSync(join(dir, "telegram-relay.error.log"), `bot${ODD}/getMe\n`);
     expect(await checkTokenInLogs({ TELEGRAM_BOT_TOKEN_RESEARCH: ODD }, dir)).toEqual({
-      name: "Telegram-Token im Log",
-      status: "warn",
+      name: "Geheimnis im Log",
+      status: "fail",
       detail: "1 Fundstelle(n) in telegram-relay.error.log (1x)",
-      hint: "Token in den genannten Dateien maskieren oder die Dateien löschen; im Zweifel das Token bei @BotFather erneuern",
+      hint: "Fundstellen in den genannten Dateien entfernen und das Geheimnis erneuern (Telegram-Token bei @BotFather, Schlüssel beim Anbieter); die Meldung kommt jede Nacht, bis keine Fundstelle mehr da ist",
     });
     expect((await checkTokenInLogs({}, dir)).status).toBe("ok");
   });
 
+  test("Issue #948: auch andere Geheimnisse der .env und bekannte Formate, gemeldet ohne Wert; Zahlen zählen nicht", async () => {
+    const dir = logsDir();
+    // Erfunden: ein Wert ohne festes Format, nur über den Namen erkennbar, und ein Schlüssel im Format sk-…
+    const apify = "FakeApifyWertNurFuerTests_9x8y7z";
+    const sk = "sk-or-v1-FakeFormatNurFuerTests0123456789";
+    writeFileSync(join(dir, "telegram-relay.log"), `[MCPManager] Calling firecrawl/firecrawl_interact({"code":"token=${apify}"})\nok\n`);
+    writeFileSync(join(dir, "telegram-relay.error.log"), `Fehler: Authorization: Bearer ${sk}\nChat 123456789, Topic 6121, 529 Overloaded\n`);
+    const env = { APIFY_API_KEY: apify, TELEGRAM_USER_ID: "123456789", RETRY_KEY: "529" };
+    const check = await checkTokenInLogs(env, dir);
+    expect(check.status).toBe("fail");
+    expect(check.detail).toBe("2 Fundstelle(n) in telegram-relay.error.log (1x), telegram-relay.log (1x)");
+    expect(JSON.stringify(check)).not.toContain("Fake");
+    // Ohne die Fundstellen verstummt die Meldung
+    writeFileSync(join(dir, "telegram-relay.log"), `[MCP] Aufruf firecrawl/firecrawl_interact\n`);
+    writeFileSync(join(dir, "telegram-relay.error.log"), `Fehler: Authorization: Bearer ${TOKEN_MASK}\nChat 123456789, Topic 6121, 529 Overloaded\n`);
+    expect((await checkTokenInLogs(env, dir)).status).toBe("ok");
+  });
+
   test("steht in der Liste der Prüfungen, ohne sie hier auszuführen", () => {
     const names = plannedChecks({ withModel: false, env: {}, now: 0, state: { logs: {} }, nextState: { logs: {} }, maintenance: {} as MaintenanceCheckDeps }).map(c => c.name);
-    expect(names).toContain("Telegram-Token im Log");
+    expect(names).toContain("Geheimnis im Log");
   });
 });

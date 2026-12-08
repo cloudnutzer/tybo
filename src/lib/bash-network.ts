@@ -14,11 +14,15 @@
  * Dies ist eine Herkunftsprüfung für Merk-Tags, keine Shell-Sandbox.
  */
 
+import { resolve } from "node:path";
+import { getSettings, type Settings } from "./settings";
+import { implicitGithubRepo } from "./github-origin";
+
 /** Liefern Inhalte aus dem Netz, egal mit welchen Argumenten */
 const NETWORK_COMMAND = /\b(curl|wget|lynx|w3m|yt-dlp)\b|https?:\/\//i;
 
 /** gh-Unterbefehle, die Inhalte von GitHub lesen */
-const GH_NETWORK_SUBCOMMANDS = new Set(["api", "issue", "pr", "release"]);
+const GH_NETWORK_SUBCOMMANDS = new Set(["api", "issue", "pr", "release", "run"]);
 
 interface GhFlags {
   values: ReadonlySet<string>;
@@ -43,6 +47,15 @@ const GH_REPO_FLAGS = new Map<string, GhFlags>([
   ["release view", flags(FORMAT_VALUES, "--web -w")],
   ["issue create", flags(`${BODY_VALUES} --title -t --template -T --assignee -a --label -l --milestone -m --project -p --type`)],
   ["issue comment", flags(BODY_VALUES, "--edit-last --create-if-none --delete-last --yes")],
+  ["issue edit", flags(`${BODY_VALUES} --title -t --add-assignee --remove-assignee --add-label --remove-label --add-project --remove-project --milestone -m --type`, "--remove-milestone")],
+  ["issue close", flags("--comment -c --reason -r")],
+  ["issue reopen", flags("--comment -c")],
+  ["pr create", flags(`${BODY_VALUES} --title -t --base -B --head -H --assignee -a --label -l --milestone -m --project -p --reviewer -r --template -T --recover`, "--draft -d --fill -f --fill-first --fill-verbose --no-maintainer-edit --web -w --dry-run")],
+  ["pr checks", flags(`${FORMAT_VALUES} --interval -i`, "--required --watch --fail-fast --web -w")],
+  ["pr merge", flags("--author-email -A --body -b --body-file -F --subject -t --match-head-commit", "--admin --auto --delete-branch -d --disable-auto --merge -m --rebase -r --squash -s")],
+  ["run list", flags(`${FORMAT_VALUES} --branch -b --commit -c --created --event -e --limit -L --status -s --user -u --workflow -w`, "--all -a")],
+  ["run view", flags(`${FORMAT_VALUES} --attempt -a --job -j`, "--exit-status --log --log-failed --verbose -v --web -w")],
+  ["run watch", flags("--interval -i", "--exit-status --compact")],
 ]);
 
 /** Zuweisung vor einem Befehl, etwa NO_COLOR=1 */
@@ -74,9 +87,8 @@ export const SCRIPT_REASON = "Bash mit Skript oder App-Zugriff";
 export const GH_REASON = "gh mit fremdem oder unklarem Repo";
 
 /** GitHub-Konten aus TYBO_TRUSTED_GITHUB_OWNERS (durch Komma oder Leerzeichen getrennt), klein geschrieben */
-export function trustedGithubOwners(env: Record<string, string | undefined> = process.env): string[] {
-  return (env.TYBO_TRUSTED_GITHUB_OWNERS ?? "")
-    .split(/[\s,]+/)
+export function trustedGithubOwners(env: Record<string, string | undefined> = process.env, settings: Settings = getSettings()): string[] {
+  return (settings.memoryReview?.trustedGithubOwners ?? (env.TYBO_TRUSTED_GITHUB_OWNERS ?? "").split(/[\s,]+/))
     .map(s => s.trim().toLowerCase())
     .filter(s => /^[a-z0-9](?:[a-z0-9-]{0,38})$/.test(s));
 }
@@ -399,7 +411,7 @@ function ghArguments(args: ShellWord[], api: boolean, grammar: GhFlags): { repos
 }
 
 /** null: bisher nicht als Netzabruf eingestufter gh-Unterbefehl. */
-function ownGhCall(args: ShellWord[], owners: ReadonlySet<string>): boolean | null {
+function ownGhCall(args: ShellWord[], owners: ReadonlySet<string>, context: BashOriginContext): boolean | null {
   if (args.length === 1 && literal(args[0]) && ["--help", "-h", "--version"].includes(args[0].text)) return null;
   const repos: ShellWord[] = [];
   let i = 0;
@@ -414,6 +426,7 @@ function ownGhCall(args: ShellWord[], owners: ReadonlySet<string>): boolean | nu
   if (!literal(subcommand)) return false;
   const name = subcommand.text.toLowerCase();
   if (!GH_NETWORK_SUBCOMMANDS.has(name)) return null;
+  if ((context.env ?? process.env).GH_HOST && (context.env ?? process.env).GH_HOST!.toLowerCase() !== "github.com") return false;
   if (name === "api") {
     const parsed = ghArguments(args.slice(i + 1), true, { values: GH_API_VALUE_FLAGS, booleans: GH_API_BOOL_FLAGS });
     return !!parsed && repos.length === 0 && parsed.positional.length === 1 && ownEndpoint(parsed.positional[0]!, owners);
@@ -432,6 +445,10 @@ function ownGhCall(args: ShellWord[], owners: ReadonlySet<string>): boolean | nu
   const parsed = ghArguments(args.slice(i + 1), false, grammar);
   if (!parsed) return false;
   repos.push(...parsed.repos);
+  if (!repos.length) {
+    const repo = implicitGithubRepo(context.cwd, context.env);
+    if (repo) repos.push({ text: repo, unclear: false, split: false });
+  }
   return repos.length > 0 && repos.every(repo => ownRepo(repo, owners)) && !parsed.positional.some(word => /github\./i.test(word.text));
 }
 
@@ -455,7 +472,8 @@ function mentionsGh(text: string): boolean {
 const LOCAL_PROGRAMS = new Set(["cat", "head", "tail", "wc", "ls", "echo", "true", "false", "pwd", "grep", "cut", "tr", "uniq"]);
 const SHELL_PROGRAMS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 const INTERPRETER = /^(?:python(?:[23](?:\.\d+)?)?|node(?:js)?|bun|bunx|npx|npm|deno|ruby|perl)$/;
-const OWN_BUN_SCRIPTS = new Set(["notify", "job", "nachschlagen", "check"]);
+const OWN_BUN_SCRIPTS = new Set(["notify", "nachschlagen", "check", "typecheck", "check:schnell", "check:lint", "check:quality", "typecheck:tests", "typecheck:browser"]);
+const OWN_JOB_COMMANDS = new Set(["start", "list", "stop", "resume"]);
 const SCRIPT_FILE = /\.(?:sh|bash|zsh|py|js|mjs|cjs|ts|mts|cts|rb|pl)$/i;
 
 /** Nur die fest benannten Formen, keine Analyse oder Ausführung des Skriptinhalts. */
@@ -465,7 +483,17 @@ function scriptProgram(text: string): boolean {
     || name === "source" || name === "." || name === "eval" || SCRIPT_FILE.test(text);
 }
 
-function scanShell(text: string, owners: ReadonlySet<string>, depth: number): ShellScan {
+export interface BashOriginContext {
+  cwd?: string;
+  projectRoot?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export function ownBashDirectory(context: BashOriginContext): boolean {
+  return !context.projectRoot || resolve(context.cwd ?? context.projectRoot) === resolve(context.projectRoot);
+}
+
+function scanShell(text: string, owners: ReadonlySet<string>, depth: number, context: BashOriginContext): ShellScan {
   const scan: ShellScan = { gh: false, safe: true, foreign: false, network: NETWORK_COMMAND.test(text), script: false, trustedScript: false };
   const merge = (other: ShellScan) => {
     scan.gh ||= other.gh;
@@ -500,7 +528,7 @@ function scanShell(text: string, owners: ReadonlySet<string>, depth: number): Sh
       return /^NO_COLOR=/.test(program.text) ? command(args.slice(1), level + 1, true) : opaque;
     }
     if (name === "gh") {
-      const own = ownGhCall(args.slice(1), owners);
+      const own = ownGhCall(args.slice(1), owners, context);
       // Andere Unterbefehle bleiben für sich wie bisher; sie beweisen aber
       // keine sichere Umgebung für einen zusätzlichen eigenen Netzabruf.
       if (own === null) return { ...local, safe: false };
@@ -516,15 +544,16 @@ function scanShell(text: string, owners: ReadonlySet<string>, depth: number): Sh
     if (SHELL_PROGRAMS.has(name)) {
       if (args.length === 2 && literal(args[1]) && ["--version", "--help"].includes(args[1].text)) return local;
       if (args.length !== 3 || !literal(args[1]) || !["-c", "-lc", "-cl"].includes(args[1].text) || !literal(args[2])) return { ...opaque, script: true };
-      return scanShell(args[2].text, owners, level + 1);
+      return scanShell(args[2].text, owners, level + 1, context);
     }
     if (name === "eval") {
       if (!args.slice(1).every(literal)) return opaque;
-      return scanShell(args.slice(1).map(word => word.text).join(" "), owners, level + 1);
+      return scanShell(args.slice(1).map(word => word.text).join(" "), owners, level + 1, context);
     }
     if (INTERPRETER.test(name)) {
       if (args.length === 2 && literal(args[1]) && ["--version", "-V", "-v", "--help", "-h"].includes(args[1].text)) return local;
-      if (name === "bun" && literal(args[1]) && args[1].text === "run" && literal(args[2]) && OWN_BUN_SCRIPTS.has(args[2].text)) {
+      if (ownBashDirectory(context) && name === "bun" && literal(args[1]) && args[1].text === "run" && literal(args[2])
+        && (OWN_BUN_SCRIPTS.has(args[2].text) || (args[2].text === "job" && literal(args[3]) && OWN_JOB_COMMANDS.has(args[3].text)))) {
         return { ...local, trustedScript: true };
       }
       return { ...opaque, script: true };
@@ -545,10 +574,14 @@ function scanShell(text: string, owners: ReadonlySet<string>, depth: number): Sh
 }
 
 /** Grund für fremde Inhalte; null, wenn weder Netzabruf noch riskanter Skriptaufruf erkennbar ist. */
-export function bashNetworkReason(command: string, owners: readonly string[] = trustedGithubOwners()): string | null {
-  const scan = scanShell(command, new Set(owners.map(owner => owner.toLowerCase())), 0);
-  if (scan.network) return NETWORK_REASON;
-  if (scan.foreign || (scan.gh && !scan.safe)) return GH_REASON;
-  if (scan.script || (scan.trustedScript && !scan.safe)) return SCRIPT_REASON;
-  return null;
+export function bashNetworkReason(command: string, owners: readonly string[] = trustedGithubOwners(), context: BashOriginContext = {}): string | null {
+  return bashOriginProof(command, owners, context).reason;
+}
+
+/** Auch hinter der Kürzungsgrenze bleibt die Abhängigkeit vom Projektordner erhalten. */
+export function bashOriginProof(command: string, owners: readonly string[], context: BashOriginContext = {}): { reason: string | null; projectScript?: true } {
+  const scan = scanShell(command, new Set(owners.map(owner => owner.toLowerCase())), 0, context);
+  const reason = scan.network ? NETWORK_REASON : scan.foreign || (scan.gh && !scan.safe) ? GH_REASON
+    : scan.script || (scan.trustedScript && !scan.safe) ? SCRIPT_REASON : null;
+  return { reason, ...(scan.trustedScript ? { projectScript: true as const } : {}) };
 }

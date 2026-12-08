@@ -11,8 +11,11 @@ import { atomicWriteFile } from "../atomic-file";
 import { acquireFileLock, releaseFileLock } from "../file-lock";
 import { ENGINE_IDS, type EngineId } from "./types";
 
-export type UsageWindowId = "weekly_all" | "session" | `weekly_scoped:${string}` | `window_${number}`;
+export type UsageWindowId = "weekly_all" | "session" | `weekly_scoped:${string}` | `window_${number}` | `scoped:${string}:${number}`;
 export type UsageSource = "stream" | "report" | "session-file" | "extern";
+/** Laufzuordnung, keine frei wählbare Anmeldeart einer Ersatzstufe. */
+export interface AgyUsageBinding { readonly auth: "account" | "apiKey"; readonly bindingId: string }
+export const agyUsageBindingSchema = z.object({ auth: z.enum(["account", "apiKey"]), bindingId: z.string().regex(/^[a-f0-9]{64}$/) });
 
 export interface UsageWindow {
   id: UsageWindowId;
@@ -20,6 +23,9 @@ export interface UsageWindow {
   resetsAt?: string;
   measuredAt: string;
   source: UsageSource;
+  agy?: AgyUsageBinding;
+  /** Ausschließlich die expliziten Modelle dieser Gruppe aus derselben Messung. */
+  models?: string[];
 }
 
 export type UsageReading =
@@ -34,12 +40,42 @@ export interface RecordUsageResult {
 export function isUsageWindowId(text: unknown): text is UsageWindowId {
   if (typeof text !== "string") return false;
   if (text === "weekly_all" || text === "session") return true;
+  if (text.startsWith("scoped:")) {
+    const parts = text.split(":");
+    return parts.length === 3 && validUsageGroup(parts[1]) && /^[1-9][0-9]{0,5}$/.test(parts[2]) && Number(parts[2]) <= 525_600;
+  }
   if (text.startsWith("weekly_scoped:")) {
     const name = text.slice("weekly_scoped:".length);
     return /^[a-z0-9 ._-]{1,40}$/.test(name) && name === name.trim();
   }
   return text === text.trim() && /^window_[1-9][0-9]{0,5}$/.test(text) && Number(text.slice(7)) <= 525_600;
 }
+
+function validUsageGroup(name: string): boolean {
+  return /^[a-z0-9 ._-]{1,40}$/.test(name) && name === name.trim() && /[a-z0-9]/.test(name);
+}
+
+/** Keine Kürzung: zwei verschiedene Gruppen dürfen nie still zusammenfallen. */
+export function normalizeUsageGroup(raw: string): string | undefined {
+  if (raw.includes(":")) return undefined;
+  const group = raw.trim().toLowerCase().replace(/[^a-z0-9 ._-]/g, "-");
+  return validUsageGroup(group) ? group : undefined;
+}
+
+export function scopedUsageWindowId(group: string, minutes: number): UsageWindowId | undefined {
+  const normalized = normalizeUsageGroup(group);
+  const id = `scoped:${normalized}:${minutes}`;
+  return normalized && Number.isInteger(minutes) && isUsageWindowId(id) ? id : undefined;
+}
+
+export const usageModelsSchema = z.array(z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/)).max(100);
+
+/** Gruppenbereitschaft ist kein Prozentfenster. Fehlende Werte heben sie nicht auf. */
+export const agyGroupAvailabilitySchema = z.object({
+  group: z.string().refine(validUsageGroup), models: usageModelsSchema, disabled: z.boolean(),
+  measuredAt: z.string().datetime(), agy: agyUsageBindingSchema.refine(binding => binding.auth === "account"),
+});
+export type AgyGroupAvailability = z.infer<typeof agyGroupAvailabilitySchema>;
 
 /** Nur belegte Arten zuordnen; Zusatzguthaben ist kein Abo-Fenster. */
 export function rateLimitWindowId(rateLimitType: unknown): UsageWindowId | undefined {
@@ -62,7 +98,13 @@ const windowSchema = z.object({
   resetsAt: timestamp.optional(),
   measuredAt: timestamp,
   source: z.enum(["stream", "report", "session-file", "extern"]),
+  agy: agyUsageBindingSchema.optional(),
+  models: usageModelsSchema.optional(),
 });
+
+/** Auch zwei Bindungen mit gleicher Fensterkennung dürfen einander nicht überschreiben. */
+export const usageWindowKey = (window: Pick<UsageWindow, "id" | "agy">): string =>
+  JSON.stringify([window.id, window.agy?.auth, window.agy?.bindingId]);
 
 type WindowsByEngine = Record<EngineId, UsageWindow[]>;
 let testFile: string | undefined;
@@ -91,7 +133,7 @@ function warn(kind: "read" | "write"): void {
 }
 
 function emptyWindows(): WindowsByEngine {
-  return { claude: [], codex: [], opencode: [], api: [] };
+  return { claude: [], codex: [], opencode: [], api: [], agy: [] };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -121,15 +163,15 @@ async function loadWindows(file: string, quietMissing = false): Promise<WindowsB
         warn("read");
         continue;
       }
-      const byId = new Map<UsageWindowId, UsageWindow>();
+      const byId = new Map<string, UsageWindow>();
       for (const value of entry.windows) {
         const window = parseWindow(value, now);
         if (!window) {
           warn("read");
           continue;
         }
-        const previous = byId.get(window.id);
-        if (!previous || Date.parse(window.measuredAt) >= Date.parse(previous.measuredAt)) byId.set(window.id, window);
+        const previous = byId.get(usageWindowKey(window));
+        if (!previous || Date.parse(window.measuredAt) >= Date.parse(previous.measuredAt)) byId.set(usageWindowKey(window), window);
       }
       windows[engine] = [...byId.values()];
     }
@@ -139,9 +181,9 @@ async function loadWindows(file: string, quietMissing = false): Promise<WindowsB
   return windows;
 }
 
-/** Asynchron, immer alle vier Motoren. now ist Unix-Zeit in Millisekunden. */
+/** Asynchron, immer alle registrierten Motoren. now ist Unix-Zeit in Millisekunden. */
 export async function readUsage(now: number = Date.now(), options: { quietMissing?: boolean } = {}): Promise<Record<EngineId, UsageReading[]>> {
-  const readings: Record<EngineId, UsageReading[]> = { claude: [], codex: [], opencode: [], api: [] };
+  const readings: Record<EngineId, UsageReading[]> = { claude: [], codex: [], opencode: [], api: [], agy: [] };
   try {
     const windows = await loadWindows(usageFile(), options.quietMissing);
     for (const engine of ENGINE_IDS) {
@@ -183,13 +225,13 @@ export async function recordUsage(engine: EngineId, windows: readonly UsageWindo
     try {
       options.signal?.throwIfAborted();
       const stored = await loadWindows(file);
-      const byId = new Map(stored[engine].map(window => [window.id, window]));
+      const byId = new Map(stored[engine].map(window => [usageWindowKey(window), window]));
       for (const window of valid) {
-        const previous = byId.get(window.id);
+        const previous = byId.get(usageWindowKey(window));
         if (previous && Date.parse(window.measuredAt) < Date.parse(previous.measuredAt)) {
           result.rejected.push({ id: window.id, reason: "older" });
         } else {
-          byId.set(window.id, window);
+          byId.set(usageWindowKey(window), window);
           result.accepted.push(window.id);
         }
       }

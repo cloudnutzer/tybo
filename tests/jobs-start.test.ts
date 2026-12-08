@@ -235,10 +235,10 @@ describe("Claude-Aufruf", () => {
     const base = { claudePath: "claude", model: "m", platform: "linux" as const, sessionId: "12345678-1234-4234-8234-123456789abc" };
     const noWaiting = ["--disallowedTools", "Monitor,ScheduleWakeup,CronCreate"];
     expect(claudeCommand({ ...base, fullAccess: false })).toEqual([
-      "claude", "-p", "--output-format", "text", "--model", "m", "--session-id", base.sessionId, "--permission-mode", "acceptEdits", ...noWaiting,
+      "claude", "-p", "--output-format", "stream-json", "--verbose", "--model", "m", "--session-id", base.sessionId, "--permission-mode", "acceptEdits", ...noWaiting,
     ]);
     expect(claudeCommand({ ...base, fullAccess: true, effort: "high" })).toEqual([
-      "claude", "-p", "--output-format", "text", "--model", "m", "--session-id", base.sessionId, "--effort", "high", "--permission-mode", "bypassPermissions", ...noWaiting,
+      "claude", "-p", "--output-format", "stream-json", "--verbose", "--model", "m", "--session-id", base.sessionId, "--effort", "high", "--permission-mode", "bypassPermissions", ...noWaiting,
     ]);
     expect(claudeCommand({ ...base, fullAccess: false, platform: "darwin" }).slice(0, 3)).toEqual(["/usr/bin/caffeinate", "-i", "claude"]);
   });
@@ -265,7 +265,7 @@ describe("Codex-Aufruf", () => {
       expect(cmd).not.toContain("shell_tool");
       expect(cmd).not.toContain("--disable");
       expect(plain).toEqual([
-        "/bin/codex", "exec", "-C", "/projekt",
+        "/bin/codex", "exec", "-C", "/projekt", "--json",
         "-c", 'project_doc_fallback_filenames=["CLAUDE.md"]', "-c", "project_doc_max_bytes=65536",
         "--dangerously-bypass-approvals-and-sandbox", "-c", 'approval_policy="never"', "-",
       ]);

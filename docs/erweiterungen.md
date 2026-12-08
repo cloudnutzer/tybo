@@ -10,7 +10,8 @@ Nach einer Änderung an der `.env` braucht der Bot einen Neustart.
 
 **Was es bringt:** Mit `SESSION_MODE=resume` führt der gewählte Motor
 (Claude Code, Codex, OpenCode oder API) das Gespräch je Topic, Direktchat
-oder Web-Gespräch fort. Folgenachrichten schicken nur einen schlanken
+oder Web-Gespräch fort, seit 1.12.2026 auch agy.
+Folgenachrichten schicken nur einen schlanken
 Prompt; `/new` beginnt frisch. `/routine` und Merk-Vorschläge beim Ende
 längerer Sessions nutzen diesen Gesprächskontext.
 
@@ -170,7 +171,56 @@ als Wert der Agent (`general`, `research`, `content`, `finance`, `strategy`,
 geschickt. Schreibst du in einem Topic ohne Zuordnung, fragt tybo einmal mit
 Knöpfen, welcher Agent es übernimmt, und trägt die Antwort ein.
 
-**Prüfen:** `/topics` im Topic nennt die Zuordnung für diesen Chat.
+**Fester Zweck (optional):** Statt des Agentennamens darf ein Eintrag ein
+Objekt mit `agent` und `purpose` sein. Beide Formen dürfen gemischt werden:
+
+```json
+{
+  "-1001234567890": {
+    "3": "research",
+    "988": { "agent": "research", "purpose": "Gartenplaner: Bau, Tests und Veröffentlichung" },
+    "989": { "agent": "cto", "purpose": "Chat-Assistent: Entwicklung, Pipeline und Betrieb" }
+  }
+}
+```
+
+Bestehende String-Einträge bleiben gültig. Ein Eintrag der Chat-ID geht als
+Ganzes vor `*`, einschließlich des Zwecks. Ein lokaler String-Eintrag hat
+also keinen Zweck, auch wenn `*` für diese Topic-ID einen nennt. Außer
+Chat-IDs und `*` keine zusätzlichen Schlüssel auf oberster Ebene anlegen.
+Agentenwechsel im Browser und das Löschen eines Agenten erhalten den Zweck;
+beim Löschen eines Topics entfällt sein ganzer Eintrag.
+
+Der Zweck wird auf eine Zeile und höchstens 200 Zeichen gekürzt. Er steht
+in jedem Turn, auch bei `SESSION_MODE=resume`, zusammen mit höchstens 15
+anderen zweckgebundenen Topics derselben Gruppe (nach ID sortiert, mit Namen
+und ID) im Prompt. Änderungen an der Datei greifen ohne Neustart ab dem
+nächsten Turn. Ohne eigenen Zweck bleibt der Prompt unverändert. General
+(Topic-ID 1), Direktchat und reine Web-Gespräche unterstützen keinen Zweck.
+Im Browser geöffnete Telegram-Topics verhalten sich wie in Telegram.
+
+Gehört eine Nachricht klar in ein anderes genanntes Topic, soll das Modell
+hier nur die direkte Frage kurz beantworten, das Ziel nennen und den Rest
+zusammenfassen. Der interne Tag `[TOPIC_HANDOFF:<ziel-id>|<zusammenfassung>]`
+beauftragt den Turn-Abschluss, die Zusammenfassung als neue Outbox-Meldung
+zu senden. Genau ein Ziel pro Antwort, höchstens 2000 Zeichen ohne eckige
+Klammern; Beispiele in Code oder Zitaten lösen nichts aus. Geprüft wird,
+dass das Ziel ein anderes genanntes Topic mit Zweck derselben Gruppe ist.
+Versandfehler werden in der Antwort sichtbar. Es werden keine Nachrichten
+verschoben oder gelöscht und kein zusätzlicher Modellaufruf zur Zuordnung
+gestartet. Die thematische Entscheidung bleibt beim antwortenden Modell.
+
+Die Übergabe ist **nur eine Meldung**, startet keine Antwort und geht nach
+Entscheidung 0006 nicht in den Gesprächskontext des Ziel-Topics. Zum
+Weiterschreiben die Zusammenfassung deshalb in die eigene Nachricht
+kopieren. Entstehende Hintergrund-Jobs müssen beim Start ausdrücklich
+`--topic <ziel-id>` erhalten; sonst erben sie das ursprüngliche Gespräch.
+Die Job-Anweisung gilt bei Claude Code und Codex mit passenden Werkzeugen.
+Ersatzmodelle nennen nur das Ziel. Ohne eingerichtetes Telegram oder in
+Turns ohne Telegram-Versand bleibt ebenfalls nur ein Hinweis, keine Übergabe.
+
+**Prüfen:** `/topics` im Topic nennt Agent und vorhandenen Zweck für diesen
+Chat, auch im Browser und Terminal.
 
 ## Eigener Bot je Agent
 
@@ -255,6 +305,27 @@ Eigene Messwerte und Übungen gehen über `bun run limits set`; `bun run limits
 show` zeigt den Stand als JSON. Format und Grenzen stehen unter
 [Eigene Messwerte für Limits](#eigene-messwerte-für-limits).
 
+**Limit-Stand nach einer Antwort:** Verwertbare Fenster aus dem Ereignisstrom
+von Claude Code liefern Prozentwert, Messzeit und, soweit bekannt, Rücksetzzeit
+direkt aus dem Chat-Lauf. Fehlende Prozentwerte lassen den alten Stand stehen.
+Je Fenster gewinnt die jüngste Messung, ob aus dem Strom (`stream`), dem
+Verbrauchsbericht (`report`) oder einem eigenen Skript (`extern`). `/motor`
+und der Reiter „Status“ zeigen den Stand mit seinem Alter; `/credit` verweist
+für die tatsächlichen Abo-Limits auf diese Anzeigen.
+
+Nach einem Claude-Turn oder einer Knopf-Fortsetzung wird ein eigener Bericht
+nur angefordert, wenn der letzte bekannte Bericht und der letzte Messversuch
+mehr als 60 Minuten zurückliegen. Ohne bekannten Bericht ist die erste
+Messung fällig. Frische Streaming-Werte verschieben diese Frist nicht, weil
+der Strom etwa das Teil-Limit von Fable nicht liefert. Liegt ein noch nicht
+zurückgesetztes Fenster **über** `engine.auto.returnBelow` (standardmäßig
+80 %), verkürzt sich der Abstand auf mehr als zehn Minuten. Das gilt auch
+für Teil-Limits und eigene Messwerte. Fehlgeschlagene Versuche zählen für
+den jeweiligen Abstand mit; gleichzeitig läuft höchstens eine Messung.
+Der Zeitgeber während einer Sperre und die Prüfung von Hand bleiben wie unter
+[Teil-Limits und Messung](troubleshooting.md#claude-code-teil-limits-und-messung-während-einer-sperre)
+beschrieben.
+
 **Bezahlte Stufen:** OpenCode mit einem OpenRouter-Modell zahlt je Verbrauch
 und kann als letzte Ersatzstufe automatisch einspringen. Die Bremse ist das
 Limit am Schlüssel bei OpenRouter; tybo führt dafür kein eigenes Budget.
@@ -274,6 +345,137 @@ Routinen, Check-in, Morgenbriefing oder Sprachagenten. Wortlaute und Grenzen
 stehen unter [Der Motor hat gewechselt](troubleshooting.md#der-motor-hat-gewechselt).
 Ein vollständiger Prüflauf mit festen Aufgaben steht in der
 [Motorwechsel-Abnahme](webui/motorwechsel-abnahme.md).
+
+## agy: Kosten nach Freigabe
+
+agy ist seit 1.12.2026 mit beiden Anmeldearten freigegeben. Dollarbudgets
+gelten nur bei `apiKey`; `account` läuft über ein bezahltes persönliches Abo.
+Die Vorgaben und Speicherorte stehen unter
+[agy: Anmeldung und Grenzen](einrichtung.md#agy-anmeldung-und-grenzen).
+
+**Modellkosten nur bei `apiKey`.** tybo schätzt Kosten nach Listenpreis,
+es zeigt keine Rechnung von Google. Quelle ist Googles
+[Neon-Ankündigung](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/),
+Preisstand **28.11.2026**, wie `AGY_PRICES["gemini-4-neon"].asOf` im Code; Quelle erneut
+abgeglichen am 29.11.2026. Tokens sind die vom Modell gezählten Texteinheiten.
+
+| Gemini 4 Neon | US-Dollar je Million Tokens |
+|---|---:|
+| Neue Eingabe | 3 |
+| Eingabe aus dem Cache (Zwischenspeicher) | 0,15 |
+| Ausgabe | 15 |
+
+Für die **neuen Modellschritte dieses Laufs** gilt:
+
+```text
+US-Dollar = ((Eingabe - Cache-Eingabe) * 3 + Cache-Eingabe * 0,15 + Ausgabe * 15) / 1.000.000
+```
+
+Die Eingabe enthält bereits den Cache-Anteil. Denktokens sind bereits in
+der Ausgabe enthalten und werden nicht nochmals addiert. Beispiel:
+100.000 Eingabe-Tokens, davon 50.000 aus dem Cache, und 10.000 Ausgabe-Tokens
+ergeben geschätzte **0,3075 US-Dollar**. Bei einer fortgesetzten Session
+zählt tybo nur neue vollständige Modellschritte, nicht erneut die
+kumulierte Summe im Endergebnis. Fehlende oder unvollständige Messwerte
+bleiben unbekannt, statt als Nullkosten zu erscheinen. Für Hydrogen,
+Carbon und Argon gibt es hier keine Preisangabe und keine Preisfreigabe.
+
+Die Grenzen `engine.agy.budget.dailyUsd` und `engine.agy.budget.runUsd`
+stehen in `config/settings.json`, Standard 5 und 0,50 US-Dollar. Zusätzlich
+gilt `DAILY_API_BUDGET` je UTC-Tag (Coordinated Universal Time, koordinierte
+Weltzeit), Standard 5 US-Dollar; für agy empfohlen: `DAILY_API_BUDGET=8`.
+Vor dem Start wird das volle Laufbudget gegen beide Tagesgrenzen reserviert.
+Gestartete Fehlversuche werden gebucht; bei unbekannten Kosten bleibt
+mindestens die Reserve, ein bekannter höherer Verbrauch zählt vollständig.
+`BUDGET_DB_PATH` bestimmt die gemeinsame Ablage, sonst `data/api-budget.sqlite`.
+Erreicht die gemessene Kostensumme das Laufbudget, wird der Prozessbaum
+abgebrochen, ohne Ersatzlauf. Die Messung kommt schrittweise: Das ist keine
+Garantie, dass ein laufender Modellschritt die Grenze nicht überschreitet.
+
+**Zusatzkosten und Anbieterlimit getrennt betrachten.** Ein monatliches
+Projektlimit von **150 US-Dollar** bei Google AI Studio ist eine Empfehlung
+von tybo, kein Google-Standard und wird von tybo nicht eingerichtet. Laut
+[AI-Studio-Billing](https://aistudio.google.com/docs/billing#project-spend-caps)
+ist das Projektlimit experimentell und greift mit rund zehn Minuten
+Verzögerung. Lange Agentenläufe können dadurch Mehrkosten verursachen
+(Quellenabgleich 29.11.2026).
+
+Unabhängig von der Modellschätzung können genutzte externe Werkzeuge,
+Such- und Sprachdienste sowie bezahlte Ersatzmotoren eigene Kosten
+verursachen. Die Neon-Formel enthält diese Rechnungen nicht. Auch
+`DAILY_API_BUDGET` erfasst nur tybo-Aufrufe, die seine Budgetablage benutzen,
+keine beliebigen Kosten von Werkzeugen oder anderen Anwendungen.
+
+**`account` nach eigener Freigabe:** Nutzung über das bezahlte Abo,
+`costUsd` leer mit Kennzeichnung `subscription`, keine Tokenrechnung und
+keine Dollarbudgets für diesen Lauf. Abo-Prozente werden nicht in Dollar
+umgerechnet. Die noch nicht angeschlossene Kontingentmessung und die
+Trennung von AI Credits sind in der [Einrichtung](einrichtung.md#agy-anmeldung-und-grenzen)
+beschrieben. Ein fehlender Messwert ist kein Verbrauch von 0; 0 Credits
+sind bei noch verfügbarem Abo-Kontingent kein Limit.
+
+## agy: Werkzeuge und Betriebsgrenzen
+
+Stand 1.12.2026: agy ist als Motor freigegeben und mit `/motor agy` oder in
+der WebUI wählbar. `/motor werkzeuge`, `tybo pruefen` und Einstellungen →
+Status → Werkzeuge zeigen seinen Bestand mit Herkunft und Gründen für
+Lücken. Diese lesende Anzeige ist kein Test der tatsächlichen
+Werkzeugausführung. Installation, Anmeldung und Werkzeugbestand sind
+getrennte Befunde.
+
+Der Standardadapter verbindet inzwischen Stream, Modell/Effort, MCP, Regeln,
+Notizen, Skills, Kostenbuchung und Cleanup. Auch direkte Aufrufe und Nebenpfade
+prüfen Version und Startgrenzen selbst. Die automatischen Nachweise ersetzen
+Prozess und Umgebung; der [Abnahmebericht](webui/agy-abnahme.md) nennt die
+Freigabe vom 1.12.2026 und was erst ein echter Kontolauf belegt.
+
+tybo gibt lokale MCP-Server (Model Context Protocol, Anbindung
+fremder Werkzeuge) mit den übernommenen Claude-Freigaben je Lauf mit. Native
+agy-Einträge haben bei gleichem Namen Vorrang. Die Brücke verwendet einen
+privaten Zusatzordner, keine Änderung der globalen agy-Konfiguration.
+Einzelheiten zu Quellen, Geheimnisübergabe und Aufräumen:
+[MCP pro agy-Lauf](webui/agy-mcp.md).
+
+| Bereich | Gebauter Bestand und Grenze im Betrieb |
+|---|---|
+| Lokale MCP-Server | Quellen mit übernommenen Claude-Freigaben; `.mcp.json` braucht Zustimmung für dieses Projekt. Fehlende Programme erscheinen mit `command_missing`; Abschaltungen und fehlende Zustimmung bleiben wirksam. |
+| Entfernte MCP-Server | Auch öffentliche Server fehlen mit `http_unproven`: sichere Geheimnisübergabe und ein Betrieb ohne Anmeldeversuch sind nicht belegt. |
+| Regeln und Notizen | Native `AGENTS.md` und `GEMINI.md` haben Vorrang vor der CLAUDE-Brücke. Maskierte Notizen, Kürzungen, Konflikte und unlesbare Quellen werden getrennt angezeigt. |
+| Skills | „Gefunden“, „eingebunden“, „Lademechanismus geprüft“ und „nicht übertragbar“ unterscheiden Quelle und Einbindung. Eine Prüfung des Lademechanismus ist kein Test des einzelnen Skills; ohne belegte Version bleibt die Einbindung ungeprüft. |
+| Hooks, Plugins, Konto-Konnektoren | Werden nicht übernommen. Eine Kontoanmeldung gibt diese Fähigkeiten nicht frei. Eingebaute Werkzeuge sind ebenfalls nicht pauschal gleich. |
+
+„Bestand unvollständig lesbar“ bedeutet unbekannt, nicht leer. Die Anzeige
+enthält bereinigte Namen und Gründe, keine Schlüssel oder privaten Pfade.
+Der agy-Lauf erlaubt nur „Voller Zugriff“ (`full`): Dateien und
+Befehle auch außerhalb des Projekts, mit Netz und den Rechten des
+Benutzerkontos. Keine Sandbox oder eingeschränkte Rechte sind freigegeben.
+Die Freigabe per Knopf von tybo kontrolliert keine von agy selbst
+ausgeführten Werkzeuge.
+
+`engine.agy.mcp.enabled`, `engine.agy.mcp.skip`, `engine.agy.claudeNotes`,
+Budgets und Rechte stehen lokal in `config/settings.json`. Ein `public`-Feld
+für entfernte MCP-Server oder ein `engine.agy.skills`-Schalter existieren
+nicht. Die WebUI kann diese Felder nicht ändern; für agy erlaubt sie nur
+Modell und Effort. Codex-Einstellungen erteilen agy keine
+Werkzeugfreigabe. Globale agy-Einstellungen und Zugangsdaten werden nicht
+durch die Werkzeuganzeige geändert.
+
+**Hintergrund-Jobs mit agy sind nicht Teil dieses Meilensteins.**
+Automatische Routinen, Check-in, Morgenbriefing und Bau-Pipeline werden
+ebenfalls nicht auf agy umgestellt. Session-Rückblick, `/routine` und
+Rückfragen am Gesprächsmotor sind davon zu unterscheiden: Sie übernehmen
+Bindung und Abrechnung des Laufs. Nebenaufgaben auf eigenen Modellen
+(Richter von `/goal`, Destillat-Modell, offene Fäden, Zusammenfassungen)
+laufen nie über agy. Geprüft sind die CLI-Stände 1.5.18, 1.5.20, 1.5.21, 1.5.24 und 1.5.25 unter
+macOS. Für Linux, Windows und andere Versionen gibt es keine Freigabe. tybo
+startet agy immer mit `AGY_CLI_DISABLE_AUTO_UPDATE=1`, damit sich agy nicht
+selbst aktualisiert. Auch `bun run updates --apply` lässt den Homebrew-Cask
+`antigravity-cli` aus. Eine andere Version meldet tybo als nicht unterstützt,
+und die nächste Stufe antwortet.
+Fehlt das Programm im Suchpfad des Dienstes, bezeichnet `TYBO_AGY_PATH`
+die vorhandene Installation. [Anmeldung](einrichtung.md#agy-anmeldung-und-grenzen),
+[Session und Stop](topic-sessions.md#agy-session-bindung-und-stop),
+[Fehlermeldungen](troubleshooting.md#agy-anmeldung-budget-und-startgrenzen).
 
 ## Eigene Messwerte für Limits
 
@@ -402,9 +604,11 @@ zeigt `/motor` den wieder eingelieferten Stand, `limits show` dessen Quelle
 `extern` und die WebUI „eingeliefert“.
 
 Übungen zügig durchführen: Während einer Claude-Sperre prüft der Bot alle
-fünf Minuten, ob sein letzter Bericht mindestens 30 Minuten alt ist; nach
-einem Claude-Turn misst er bei einem mindestens zehn Minuten alten Bericht
-nach. Auch eine Antwort der Ersatzstufe Opus kann das auslösen. Ein echter
+fünf Minuten, ob sein letzter Bericht und sein letzter Versuch mindestens
+30 Minuten zurückliegen. Nach einem Claude-Turn oder einer Knopf-Fortsetzung
+gilt mehr als 60 Minuten Abstand, bei einem Fenster über der Rückkehrschwelle
+mehr als zehn Minuten. Auch eine Antwort der Ersatzstufe Opus kann das
+auslösen. `/motor pruefen` und „Jetzt messen“ messen sofort. Ein echter
 niedriger Wert kann die Übungssperre daher schon vorher aufheben und „wieder
 frei“ melden. Dann liefert der abschließende Aufruf nur `übernommen` statt
 zusätzlich `Sperre aufgehoben`; beide Abläufe sind möglich.
@@ -644,9 +848,60 @@ Die gemeinsame Tabelle [Wer antwortet, woher die Server kommen](troubleshooting.
 hilft bei der Zuordnung; zur Motor-Einrichtung siehe auch
 [Codex als Motor](troubleshooting.md#codex-als-motor).
 
+Pauschale Claude-Freigaben und veraltete Werkzeugverbote bewertet
+`tybo pruefen` rein lesend. Dieselben Warnungen stehen in der WebUI unter
+Einstellungen, Status: [Claude-Dateirechte](#claude-dateirechte).
+
 ### Für Claude Code (Normalfall)
 
-**Einrichten:** Der Server gehört in die Konfiguration von Claude Code:
+**Eigene Liste nur für tybos Claude-Chat (GR1-06):** Der Schlüssel
+`mcpServers` in der optionalen Datei `config/claude-chat.json` begrenzt die
+Server pro Chat-Aufruf. Die Datei gehört zum tybo-Projekt, wird von Git
+ignoriert und ist getrennt von `config/mcp-servers.json` für Ersatzmodelle.
+Die Vorlage `config/claude-chat.example.json` enthält bewusst eine leere
+Liste. Die drei Fälle:
+
+| Einstellung | Wirkung im Claude-Chat |
+|---|---|
+| Datei oder `mcpServers` fehlt | Keine neuen CLI-Schalter; bisherige Konto-, Projekt- und Plugin-Konfiguration gilt. |
+| `"mcpServers": {}` | `--strict-mcp-config`, keine MCP-Server. |
+| `mcpServers` enthält Server | `--strict-mcp-config --mcp-config <private Datei>`, nur diese Server. |
+
+Das weiter unten stehende Beispiel mit dem erfundenen HTTP-Dienst `notizen`
+gilt auch für `config/claude-chat.json`: Beide Dateien verwenden dasselbe
+Format mit `mcpServers`.
+
+Unterstützt sind stdio (`command`, optional `type: "stdio"`, `args`, `env`)
+sowie HTTP und SSE (`type`, `url`, optional `headers`). Geheimnisse als
+`${NAME}` referenzieren, nicht als Werte eintragen. tybo ersetzt die
+Platzhalter nicht: Die CLI bekommt eine eigene Datei mit Rechten 0600 unter
+`data/claude-mcp-*/` (Ordner 0700), die nach dem Lauf entfernt wird. In der
+Befehlszeile steht nur deren Pfad. Die Ersetzung durch die CLI ist mit
+Version 2.1.333 und künstlichen Daten geprüft.
+
+Die Liste wirkt ab dem nächsten Turn, auch mit `SESSION_MODE=resume`.
+Geänderte Werkzeugdefinitionen können den Prompt-Cache einmal neu füllen;
+frühere Aufrufe entfernter Server bleiben im Verlauf. tybo setzt die Session
+deshalb nicht zurück. Eine unlesbare oder ungültige Datei führt vorsichtshalber
+zu **keinen MCP-Servern**, mit einmaligem Loghinweis. Datei korrigieren oder
+den Schlüssel entfernen, um die normale Konfiguration wieder zu verwenden.
+
+Die Liste gilt für den Claude-Chat-Adapter. Hintergrund-Jobs und direkte
+Claude-Aufrufe der Fallback-Kette behalten ihren bisherigen Umfang. Codex,
+agy und die Werkzeug-Bestandsanzeigen lesen weiterhin ihre bisherigen
+Quellen; sie übernehmen diese Chat-Liste noch nicht und können deshalb mehr
+Server nennen oder bekommen. Skills und MEMORY.md im Chat bleiben erhalten.
+
+Hilfsaufrufe ohne Resume verwenden dagegen einen schlanken CLI-Start ohne
+MCP, Werkzeuge, Skills oder Projektanweisungen. Modellwahl, Limit-Umleitung
+und Abrechnung bleiben bestehen. Die CLI-Schalter werden vor dem ersten
+Aufruf geprüft; bei einer älteren oder nicht prüfbaren CLI gilt nach einer
+Logmeldung je Prozess der bisherige Start. Resume-Destillate behalten ihren
+Start unverändert. Die Kontextmessung unter 15.000 Tokens konnte wegen
+abgelaufener Anmeldung noch nicht erbracht werden:
+[CLI-Prüfung, Messbefehl und Grenzen](webui/claude-subprozesse.md).
+
+**Einrichten ohne eigene Chat-Liste:** Der Server gehört in die Konfiguration von Claude Code:
 
 - Global für deinen Benutzer: `mcpServers` in `~/.claude.json`
   (`--scope user` bei `claude mcp add`). Das gilt auch nach einem Ordnerumzug.
@@ -988,10 +1243,11 @@ festen Kern, Fakten und Ziele, Wissensbasis, Verlauf und Suchtreffer.
 Hintergrund-Jobs bekommen ihren Auftrag mit Berichtsanweisung und Job-Regeln;
 das Chat-Gedächtnis wird dort nicht zusätzlich geladen.
 
-Bei einer **neuen Codex-Chat-Session** gibt tybo auch die Übersicht der
+Bei einer **neuen Codex- oder agy-Chat-Session** gibt tybo auch die Übersicht der
 Projekt-Notizen von Claude Code mit. Sie steht als `CLAUDE CODE NOTES` nach
 der Wissensbasis und vor dem Verlauf, auch vor einem Übergabe-Verlauf beim
-Motorwechsel. Das gilt in jeder Rechte-Stufe. Folgenachrichten tragen sie
+Motorwechsel. Bei Codex gilt das in jeder Rechte-Stufe, bei agy nur mit
+„Voller Zugriff“. Folgenachrichten tragen sie
 nicht erneut; nach `/new`, einem Motorwechsel oder einem Neuversuch ohne
 Session wird sie wieder gelesen. Ohne `SESSION_MODE=resume` ist jede
 Nachricht eine neue Session und bekommt bis zu 25.000 Zeichen Notizen.
@@ -1023,19 +1279,54 @@ Die Zeile mit dem Notizenordner bleibt unmaskiert.
 Der Abschnitt kennzeichnet die Notizen als möglicherweise veralteten
 Hintergrund, verlangt die Prüfung genannter Dateien, Befehle und Einstellungen
 und untersagt das Anlegen, Ändern und Löschen im Notizenordner. Einzelne
-Notizdateien stehen nicht im Prompt. Codex kann sie bei Bedarf lesen; lassen
-seine Rechte das nicht zu, soll es mit der Übersicht weiterarbeiten.
-Die Übersicht geht damit an den Anbieter von Codex. Sie wird über stdin
+Notizdateien stehen nicht im Prompt. Codex und agy können sie bei Bedarf lesen;
+lassen die Rechte des Motors das nicht zu, soll er mit der Übersicht weiterarbeiten.
+Die Übersicht geht damit an den Anbieter des gewählten Motors. Sie wird über stdin
 übergeben und steht nicht in der Befehlszeile. Die CLI kann sie in ihrer
 Ausgabe wiederholen, siehe [Job-Logs](hintergrund-jobs.md#geheimnisse).
-tybo schreibt keine Notizen und schaltet Codex-eigene Memories nicht ein.
+tybo schreibt keine Notizen und schaltet motoreneigene Memories nicht ein.
 
 **Abschalten:** In der bestehenden `config/settings.json` unter
-`engine.codex` das Feld `"claudeNotes": false` ergänzen. `true` oder das
+`engine.codex` beziehungsweise `engine.agy` das Feld `"claudeNotes": false`
+ergänzen. Die beiden Schalter sind unabhängig. `true` oder das
 Entfernen des Felds schaltet die Funktion wieder ein; Standard ist an.
 Die WebUI hat dafür keinen Schalter. Die Änderung wirkt ohne Neustart beim
 nächsten vollen Prompt oder Job. Bereits geladene Notizen bleiben im Kontext
 einer laufenden Session; zum Prüfen nach der Änderung `/new` senden.
+
+**Projektregeln für agy:** agy erkennt `AGENTS.md` und `GEMINI.md`
+selbst. Liegt zwischen seinem Arbeitsordner und der Repo-Grenze eine solche
+Datei, hängt tybo keine CLAUDE-Regeln an. Das gilt auch für einen Symlink auf
+`CLAUDE.md`; bei einem defekten Link entfällt die Brücke vorsichtshalber.
+Ein symbolischer Arbeitsordner zählt mit den Eltern seines tatsächlichen
+Ziels. Eine globale `~/.gemini/GEMINI.md` zählt als zusätzliche Quelle und
+schaltet die lokale Brücke nicht ab.
+
+Ohne native Projektregeln liest tybo ausschließlich die `CLAUDE.md` aus dem
+Arbeitsordner des agy-Laufs. Der eigene Abschnitt `PROJEKTREGELN (CLAUDE.md)`
+steht nur im frischen Motor-Prompt, nie im Resume oder Ersatzmodell-Kontext.
+Er hat Vorrang vor den Notizen. Claude-spezifische Stellen wie Stop-Hooks
+oder `claude -p` sind für agy nur sinngemäß gemeint; Hooks werden nicht
+übernommen. `@`-Importe löst die Brücke nicht auf. Es entsteht keine Regeldatei
+im Projekt oder MCP-Zusatzordner.
+
+Die Regeln werden wie Notizen zuerst maskiert, dann auf 65.536 UTF-8-Bytes
+begrenzt, zusätzlich kommt bei Kürzung der Hinweis `(truncated)` hinzu.
+Die Notizgrenze von 200 Zeilen gilt für Regeln nicht; der Leseschutz von
+1 MiB und die Prüfung auf eine reguläre Datei bleiben erhalten. Fehlende
+oder unlesbare Regeln ergeben keinen Abschnitt.
+
+Der interne Werkzeugbestand enthält für agy die Quellen mit Dateiname,
+Projekt- oder globalem Bereich, Herkunft und Elternabstand, den Zustand der
+CLAUDE-Brücke und den Notizstatus einschließlich Kürzung und Lesefehlern.
+Ein Konflikt bedeutet: native Projektregeln und lokale `CLAUDE.md` sind
+gleichzeitig vorhanden; die Brücke bleibt aus. Das ist kein inhaltlicher
+Vergleich der Regeln. Inhalte und absolute Nutzerpfade erscheinen dort
+nicht. Die Anzeige in `/motor werkzeuge`, `tybo pruefen` und im Reiter
+„Status“ ist seit M15-13 vorhanden; Setup und Oberfläche sind bis M15-17
+ergänzt. agy ist seit 1.12.2026 freigegeben. Die Browser-Einstellungen geben
+weder zusätzliche Rechte noch Werkzeugkonten frei. Einzelheiten:
+[Werkzeuge und Betriebsgrenzen](#agy-werkzeuge-und-betriebsgrenzen).
 
 tybo löst Git-Worktrees nicht auf den Hauptcheckout auf. Liegen die Notizen
 dort unter dessen Kennung, findet der Worktree keinen passenden Ordner.
@@ -1274,3 +1565,62 @@ dauerhaft sichtbar. Wenn sonst alles passt, endet der Bericht mit
 „Alles Nötige ist in Ordnung, die Zeilen mit ~ bitte ansehen.“ und Exit-Code
 0. Das ist beabsichtigt. Eine Erklärung der Stufen und der Freigabe per Knopf:
 [Was tybo auf deinem Rechner darf](einrichtung.md#was-tybo-auf-deinem-rechner-darf).
+
+### Claude-Dateirechte
+
+Unter „Rechte“ bewertet `tybo pruefen` zusätzlich die Claude-Dateirechte.
+Die WebUI zeigt dieselben Befunde unter Einstellungen, Status,
+„Claude-Dateirechte“. „Aktualisieren“ liest die Dateien erneut.
+Die Prüfung läuft auch dann, wenn `config/settings.json` nicht lesbar ist.
+
+Zusammen ausgewertet werden `permissions.allow` und `permissions.deny`
+aus `.claude/settings.json` und `.claude/settings.local.json` im
+Projektordner sowie `~/.claude/settings.json` im Benutzerordner.
+Ein passendes `deny` gewinnt, auch aus einer anderen dieser Dateien.
+Eine fehlende Datei ist keine Warnung. Eine unlesbare oder ungültige Datei
+ergibt eine Warnzeile; die übrigen Dateien werden weiter geprüft.
+Warnungen allein lassen den Exit-Code bei 0.
+
+Die Regeln verwenden eine feste Liste bekannter Werkzeuge für Gmail,
+Google Drive, Google Calendar und Google Docs, Stand **29.11.2026**.
+Sie enthält lesende und schreibende Werkzeuge. Der Stand steht auch in den
+MCP-Warnungen, weil sich Namen ändern können:
+
+- `mcp__server` und `mcp__server__*` sind pauschale Freigaben.
+  „Pauschal erlaubt“ warnt je bekanntem Server, wenn mindestens ein
+  bekanntes Schreibwerkzeug nicht durch `deny` gesperrt ist. Die Zeile nennt
+  die offenen Werkzeuge. Ein Verbot des ganzen Servers, einzelner Werkzeuge
+  oder ein passender `*`-Platzhalter im Werkzeugnamen wird berücksichtigt.
+- „Verbot ohne Wirkung: …“ bedeutet, dass ein Verbot zu keinem Werkzeug
+  dieser Liste passt. Das gilt nur für die bekannten Server; Verbote
+  passender Lesewerkzeuge erzeugen keine Warnung. Google Slides, firecrawl,
+  ElevenLabs und andere unbekannte Server werden nicht bewertet. Eine
+  fehlende Warnung bestätigt deshalb nicht deren Sicherheit.
+- „Widerspruch zu Betriebsregeln“ warnt bei erlaubten Bash-Regeln für
+  pauschales `launchctl`, `launchctl kickstart`, `launchctl load`,
+  `launchctl unload`, `launchctl bootout`, `kill` oder `pkill`, etwa
+  `Bash(launchctl:*)`. Passende Verbote haben Vorrang. `launchctl list`
+  und `bun run restart:request` erzeugen keine solche Warnung. Das ist
+  eine feste Musterliste, keine allgemeine Analyse von Shell-Befehlen.
+
+Zum Korrigieren die Regeln von Hand mit den tatsächlich vorhandenen
+Werkzeugen abgleichen: benötigte Lesewerkzeuge einzeln erlauben und
+veraltete Verbote berichtigen. tybo ändert **nie** eine
+`.claude/settings*.json`, startet für diese Prüfung keinen Motor oder
+MCP-Server und ruft weder ein Modell noch Mail-, Kalender- oder
+Drive-Werkzeuge auf. Eine Live-Liste über `claude -p` wird nicht abgefragt.
+
+Die Prüfung bewertet ausschließlich diese Dateien. Sie stellt nicht fest,
+welche Werkzeuge ein laufender Claude-Aufruf geladen hat. Bei
+Konto-Konnektoren gehen die Warnregeln von einer Anmeldung über das
+Claude-Abo aus. Mit `CLAUDE_AUTH=apiKey` oder einer eigenen
+[Chat-Liste](#für-claude-code-normalfall) mit `--strict-mcp-config` kann eine
+Warnung gegenstandslos sein; das ist eine mögliche Einschränkung, kein
+Nachweis des Bestands der Sitzung. `permissions.ask`, `defaultMode` und
+verwaltete Einstellungen des Systems werden nicht bewertet.
+
+In der WebUI sind Warnungen und fremde Namen begrenzt. Ausgelassene Befunde
+werden mit einem Hinweis auf den vollständigen Bericht `tybo pruefen`
+angezeigt. „Keine Auffälligkeiten in den bekannten Regeln“ gilt nur für
+den genannten Listenstand. Fehlende Dateien und eine gerade nicht prüfbare
+Quelle werden ausdrücklich davon unterschieden.

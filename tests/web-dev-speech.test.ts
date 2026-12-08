@@ -142,7 +142,8 @@ describe("scripts/web-dev.ts", () => {
     expect(source).toContain("voice: realSpeech ? realSpeech.voice : createDemoVoice(demoAgents.settings)");
     expect(source).toContain("settings: realSpeech ? realSpeech.settings : demoAgents.settings");
     // Der Chat bleibt in jedem Fall die Attrappe
-    expect(source).toContain("chat: createFakeChat(),");
+    expect(source).toContain("chat: createFakeChat(demoChatOptions),");
+    expect(source).toContain("telegramChat: withDemoAutoTitle(createFakeChat(demoChatOptions)");
     // Im Code (ohne Kommentare) weder der Bot noch sein Sprachweg
     const code = source.slice(source.indexOf("*/")).replace(/^\s*\/\/.*$/gm, "");
     expect(code).not.toMatch(/bot-speech|getSpeech\(|src\/bot/);

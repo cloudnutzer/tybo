@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 const publicDir = resolve(import.meta.dir, "..", "src", "web", "public");
 const appSource = await readFile(resolve(publicDir, "app.js"), "utf8");
 const callSource = await readFile(resolve(publicDir, "call.js"), "utf8");
+const shellSource = await readFile(resolve(publicDir, "shell.js"), "utf8");
 const css = await readFile(resolve(publicDir, "style.css"), "utf8");
 
 interface Node {
@@ -33,6 +34,7 @@ const ATTACHMENT_ID = "00000000-0000-4000-8000-000000000001";
 type FetchReply = Response | "offline";
 
 interface Options {
+  shell?: boolean;
   userAgent?: string;
   /** navigator.standalone (nur iOS kennt die Eigenschaft) */
   standalone?: boolean;
@@ -83,6 +85,7 @@ function setup(options: Options = {}) {
       textContent: "",
       hidden: false,
       isConnected: true,
+      style: {} as Record<string, string>,
       appendChild(child: Node) { this.children.push(child); return child; },
       replaceChildren(...list: Node[]) { this.children = list; },
       setAttribute(name: string, value: string) { this.attributes[name] = String(value); },
@@ -107,6 +110,7 @@ function setup(options: Options = {}) {
     };
   }
   const window = {
+    document: { documentElement: { getAttribute: () => options.shell ? "ios" : null } },
     navigator,
     matchMedia: (query: string) => ({ matches: query === "(display-mode: standalone)" && !!options.displayMode }),
   };
@@ -122,7 +126,7 @@ function setup(options: Options = {}) {
     "document",
     "window",
     "fetch",
-    `${callSource}\n${appSource}\nreturn { messageElement, attachmentCard, FILE_SAVE_TEXT };`
+    `${shellSource}\n${callSource}\n${appSource}\nreturn { messageElement, attachmentCard, FILE_SAVE_TEXT };`
   )(document, window, fetch) as {
     messageElement(m: object, agent?: string): Node;
     attachmentCard(a: object): Node | null;
@@ -170,6 +174,357 @@ describe("nicht in der installierten App auf dem iPhone: Links wie bisher", () =
       expect(ctx.state.fetches).toEqual([]);
     });
   }
+});
+
+test.each(["navigator", "display-mode", "keins"])("native Hülle mit standalone %s: Betrachter und normale Downloads ohne Safari-Hinweis", source => {
+  const ctx = setup({ shell: true, userAgent: IPHONE + " tyboiOS/1.0", standalone: source === "navigator", displayMode: source === "display-mode", share: false });
+  for (const file of [IMAGE, REPORT, { ...IMAGE, name: "a.pdf", mime: "application/pdf" }]) {
+    const item = card(ctx, file);
+    expect(item.download.tagName).toBe("A");
+    expect(item.download.attributes.download).toBe(file.name);
+    expect(item.download.attributes.href).toBe(`/api/files/${FILE_ID}`);
+    expect(item.note).toBeUndefined();
+    expect(item.download.listeners.click).toBeUndefined();
+  }
+  const image = card(ctx, IMAGE);
+  image.zoom!.dispatch("click");
+  expect(ctx.state.dialogs.at(-1)!.open).toBe(true);
+  ctx.state.dialogs.at(-1)!.close();
+  const report = card(ctx, REPORT);
+  expect(report.open!.tagName).toBe("BUTTON");
+  report.open!.dispatch("click");
+  expect(all(ctx.state.dialogs.at(-1)!).some(n => n.tagName === "IFRAME" && n.attributes.src === `/api/files/${FILE_ID}?inline=1`)).toBe(true);
+  expect(ctx.state.fetches).toEqual([]);
+  expect(ctx.state.shares).toEqual([]);
+});
+
+describe("PDF öffnen (Issue #1013)", () => {
+  const PDF = { id: FILE_ID, name: "Karussell März.pdf", size: 81_920, mime: "application/pdf" };
+
+  function expectOpenLink(open: Node | undefined, name = PDF.name) {
+    expect(open).toBeDefined();
+    expect(open!.tagName).toBe("A");
+    expect(open!.attributes.href).toBe(`/api/files/${FILE_ID}?inline=1`);
+    expect(open!.attributes.target).toBe("_blank");
+    expect(open!.attributes.rel).toBe("noopener");
+    expect(open!.attributes["aria-label"]).toBe(name + " öffnen");
+    expect(open!.textContent).toBe("Öffnen");
+    expect(open!.listeners.click).toBeUndefined();
+  }
+
+  const browsers: [string, Options][] = [
+    ["Safari auf dem iPhone", { userAgent: IPHONE, standalone: false }],
+    ["Browser am Rechner", { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/142.0.0.0 Safari/537.36" }],
+    ["Chrome unter Android", { userAgent: ANDROID }],
+    ["installierte App unter Android", { userAgent: ANDROID, displayMode: true }],
+  ];
+  for (const [name, options] of browsers) {
+    test(`${name}: Öffnen im neuen Tab neben Herunterladen, Herunterladen unverändert`, () => {
+      const ctx = setup(options);
+      const pdf = card(ctx, PDF);
+      expectOpenLink(pdf.open);
+      expect(pdf.download.tagName).toBe("A");
+      expect(pdf.download.attributes.href).toBe(`/api/files/${FILE_ID}`);
+      expect(pdf.download.attributes.download).toBe(PDF.name);
+      expect(pdf.zoom).toBeUndefined();
+      expect(ctx.state.fetches).toEqual([]);
+      expect(ctx.state.dialogs).toEqual([]);
+    });
+  }
+
+  test("native Hülle: Link mit target=_blank, den die Hülle als Blatt mit „Fertig“ zeigt; kein iframe", () => {
+    const ctx = setup({ shell: true, userAgent: IPHONE + " tyboiOS/1.0", share: false });
+    const pdf = card(ctx, PDF);
+    expectOpenLink(pdf.open);
+    expect(pdf.download.tagName).toBe("A");
+    expect(pdf.download.attributes.download).toBe(PDF.name);
+    expect(ctx.state.dialogs).toEqual([]);
+  });
+
+  test("installierte App auf dem iPhone: kein Öffnen, das die App ohne Rückweg ersetzt; Herunterladen sichert", () => {
+    const ctx = setup({ userAgent: IPHONE, standalone: true });
+    const pdf = card(ctx, PDF);
+    expect(pdf.open).toBeUndefined();
+    expect(pdf.download.tagName).toBe("BUTTON");
+    for (const n of all(pdf.wrap)) {
+      expect(n.tagName).not.toBe("A");
+      expect(n.tagName).not.toBe("IFRAME");
+    }
+  });
+
+  test("Knopf nur bei PDF: andere Dateien, abweichender Typ, andere Endung und abgelaufene PDF ohne Öffnen", () => {
+    const ctx = setup({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/142.0.0.0 Safari/537.36" });
+    const others = [
+      { ...PDF, name: "notizen.txt", mime: "text/plain" },
+      { ...PDF, name: "paket.zip", mime: "application/zip" },
+      { ...PDF, name: "tabelle.xlsx", mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+      { ...PDF, mime: "application/octet-stream" },
+      { ...PDF, name: "bericht.pdf.txt" },
+    ];
+    for (const file of others) {
+      const item = card(ctx, file);
+      expect(item.open).toBeUndefined();
+      expect(item.download.tagName).toBe("A");
+    }
+    const expired = card(ctx, { ...PDF, expired: true });
+    expect(expired.open).toBeUndefined();
+    expect(expired.download).toBeUndefined();
+    // Großgeschriebene Endung zählt wie klein
+    expectOpenLink(card(ctx, { ...PDF, name: "SCAN.PDF" }).open, "SCAN.PDF");
+  });
+
+  test("PDF als Anhang des Nutzers (Web-Chat): kein Öffnen, der Server liefert Uploads nur als Anhang", () => {
+    const ctx = setup({ userAgent: ANDROID });
+    const url = `/api/conversations/${WEB}/attachments/${ATTACHMENT_ID}`;
+    const node = ctx.app.attachmentCard({ id: ATTACHMENT_ID, name: "scan.pdf", size: 1000, mime: "application/pdf", kind: "document", url })!;
+    expect(find(node, "file-open")).toBeUndefined();
+    expect(find(node, "file-download")!.attributes.href).toBe(url);
+  });
+});
+
+describe("Bild öffnen (Issue #1016)", () => {
+  /** Hohes Handy-Bildschirmfoto wie im Fehlerbericht */
+  const PHONE = { id: FILE_ID, name: "lesetakt-handy-de-4-tastatur.png", size: 121_856, mime: "image/png" };
+  const DESKTOP = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/142.0.0.0 Safari/537.36";
+
+  /** Bühne 390 × 760 und das geladene Bild, Lage aus der gesetzten Breite */
+  function layout(ctx: ReturnType<typeof setup>, natural = { width: 1170, height: 2532 }) {
+    const dialog = ctx.state.dialogs[0];
+    const stage = find(dialog, "viewer-stage")!;
+    stage.clientWidth = 390;
+    stage.clientHeight = 760;
+    stage.scrollLeft = 0;
+    stage.scrollTop = 0;
+    stage.getBoundingClientRect = () => ({ left: 0, top: 60, width: 390, height: 760 });
+    const img = stage.children[0];
+    img.naturalWidth = natural.width;
+    img.naturalHeight = natural.height;
+    img.getBoundingClientRect = () => {
+      const width = parseFloat(img.style.width) || natural.width * 0.3;
+      const height = width * natural.height / natural.width;
+      return { left: Math.max(0, (390 - width) / 2) - stage.scrollLeft, top: 60 - stage.scrollTop, width, height };
+    };
+    return { dialog, stage, img, zoom: find(dialog, "viewer-zoom")!, close: find(dialog, "viewer-close")! };
+  }
+  /** Touch-Ereignis mit Fingern an (x, y) */
+  function touch(points: [number, number][]) {
+    const event = { touches: points.map(([clientX, clientY]) => ({ clientX, clientY })), prevented: false, preventDefault() { this.prevented = true; } };
+    return event;
+  }
+
+  const browsers: [string, Options][] = [
+    ["Safari auf dem iPhone", { userAgent: IPHONE, standalone: false }],
+    ["Browser am Rechner", { userAgent: DESKTOP }],
+    ["Chrome unter Android", { userAgent: ANDROID }],
+    ["installierte App unter Android", { userAgent: ANDROID, displayMode: true }],
+  ];
+  for (const [name, options] of browsers) {
+    test(`${name}: Öffnen zeigt das Bild im Betrachter, Vorschau und Herunterladen unverändert`, () => {
+      const ctx = setup(options);
+      const item = card(ctx, PHONE);
+      expect(item.open!.tagName).toBe("BUTTON");
+      expect(item.open!.attributes.type).toBe("button");
+      expect(item.open!.attributes.href).toBeUndefined();
+      expect(item.open!.attributes.target).toBeUndefined();
+      expect(item.open!.textContent).toBe("Öffnen");
+      expect(item.open!.attributes["aria-label"]).toBe(PHONE.name + " öffnen");
+      // Öffnen steht vor Herunterladen in derselben Karte
+      const row = find(item.wrap, "file-card")!;
+      expect(row.children.indexOf(item.open!)).toBeLessThan(row.children.indexOf(item.download));
+      expect(item.download.tagName).toBe("A");
+      expect(item.download.attributes.href).toBe(`/api/files/${FILE_ID}`);
+      expect(item.download.attributes.download).toBe(PHONE.name);
+      expect(item.zoom!.tagName).toBe("BUTTON");
+      item.open!.dispatch("click");
+      const dialog = ctx.state.dialogs[0];
+      expect(dialog.open).toBe(true);
+      const img = find(dialog, "viewer-stage")!.children[0];
+      expect(img.tagName).toBe("IMG");
+      // volle Auflösung: dieselbe Inline-Adresse wie die Vorschau, kein Tab
+      expect(img.attributes.src).toBe(`/api/files/${FILE_ID}?inline=1`);
+      expect(find(dialog, "viewer-zoom")!.hidden).toBe(false);
+      find(dialog, "viewer-close")!.dispatch("click");
+      expect(ctx.document.activeElement).toBe(item.open!);
+      expect(ctx.state.fetches).toEqual([]);
+    });
+  }
+
+  test("installierte App auf dem iPhone: Öffnen ist ein Knopf zum Betrachter, nichts verlässt die App", () => {
+    const ctx = setup({ userAgent: IPHONE, standalone: true });
+    const item = card(ctx, PHONE);
+    expect(item.open!.tagName).toBe("BUTTON");
+    expect(item.download.tagName).toBe("BUTTON");
+    for (const n of all(item.wrap)) {
+      expect(n.tagName).not.toBe("A");
+      expect(n.attributes.target).toBeUndefined();
+    }
+    item.open!.dispatch("click");
+    expect(ctx.state.dialogs[0].open).toBe(true);
+    expect(find(ctx.state.dialogs[0], "viewer-image")!.attributes.src).toBe(`/api/files/${FILE_ID}?inline=1`);
+    // Herunterladen sichert weiter über den Teilen-Dialog, kein Abruf beim Öffnen
+    expect(ctx.state.fetches).toEqual([]);
+  });
+
+  test("native Hülle: Öffnen ist ein Link mit target=_blank, den die Hülle als Blatt mit „Fertig“ zeigt", () => {
+    const ctx = setup({ shell: true, userAgent: IPHONE + " tyboiOS/1.0", share: false });
+    const item = card(ctx, PHONE);
+    expect(item.open!.tagName).toBe("A");
+    expect(item.open!.attributes.href).toBe(`/api/files/${FILE_ID}?inline=1`);
+    expect(item.open!.attributes.target).toBe("_blank");
+    expect(item.open!.attributes.rel).toBe("noopener");
+    expect(item.open!.attributes["aria-label"]).toBe(PHONE.name + " öffnen");
+    expect(item.open!.listeners.click).toBeUndefined();
+    expect(item.download.tagName).toBe("A");
+    expect(item.download.attributes.download).toBe(PHONE.name);
+    expect(ctx.state.dialogs).toEqual([]);
+    // Die Vorschau öffnet weiter den Betrachter
+    item.zoom!.dispatch("click");
+    expect(ctx.state.dialogs[0].open).toBe(true);
+  });
+
+  test("Knopf nur bei Bildern mit passendem Typ; abgelaufen, SVG oder abweichender Typ ohne Öffnen", () => {
+    const ctx = setup({ userAgent: DESKTOP });
+    for (const file of [
+      { ...PHONE, mime: "application/octet-stream" },
+      { ...PHONE, mime: "image/jpeg" },
+      { ...PHONE, name: "logo.svg", mime: "image/svg+xml" },
+      { ...PHONE, name: "bild.png.txt", mime: "text/plain" },
+      { ...PHONE, name: "bild.bmp", mime: "image/bmp" },
+    ]) {
+      const item = card(ctx, file);
+      expect(item.open).toBeUndefined();
+      expect(item.zoom).toBeUndefined();
+      expect(item.download.tagName).toBe("A");
+    }
+    for (const [name, mime] of [["a.jpg", "image/jpeg"], ["B.JPEG", "image/jpeg"], ["c.webp", "image/webp"], ["d.gif", "image/gif"]]) {
+      const item = card(ctx, { ...PHONE, name, mime });
+      expect(item.open!.textContent).toBe("Öffnen");
+      expect(item.zoom).toBeDefined();
+    }
+    const expired = card(ctx, { ...PHONE, expired: true });
+    expect(expired.open).toBeUndefined();
+    expect(expired.download).toBeUndefined();
+  });
+
+  test("eigener Anhang im Web-Chat bleibt ohne Öffnen, die Vorschau öffnet den Betrachter", () => {
+    const ctx = setup({ userAgent: ANDROID });
+    const url = `/api/conversations/${WEB}/attachments/${ATTACHMENT_ID}`;
+    const wrap = ctx.app.attachmentCard({ id: ATTACHMENT_ID, name: "bild.png", size: 10, mime: "image/png", kind: "image", url, previewUrl: url + "?inline=1" })!;
+    expect(find(wrap, "file-open")).toBeUndefined();
+    expect(find(wrap, "file-zoom")).toBeDefined();
+  });
+
+  test("Knopf Vergrößern: Originalgröße in scrollbarer Bühne, noch einmal eingepasst", () => {
+    const ctx = setup({ userAgent: IPHONE, standalone: true });
+    card(ctx, PHONE).open!.dispatch("click");
+    const { stage, img, zoom } = layout(ctx);
+    expect(zoom.tagName).toBe("BUTTON");
+    expect(zoom.attributes.type).toBe("button");
+    expect(zoom.attributes["aria-label"]).toBe("Vergrößern");
+    expect(zoom.attributes["aria-pressed"]).toBe("false");
+    zoom.dispatch("click");
+    expect(stage.attributes["data-zoomed"]).toBe("");
+    expect(img.style.width).toBe("1170px");
+    expect(zoom.attributes["aria-label"]).toBe("Einpassen");
+    expect(zoom.attributes["aria-pressed"]).toBe("true");
+    // Die Mitte bleibt in der Mitte
+    expect(stage.scrollLeft).toBeCloseTo((1170 - 390) / 2, 0);
+    zoom.dispatch("click");
+    expect(stage.attributes["data-zoomed"]).toBeUndefined();
+    expect(img.style.width).toBe("");
+    expect(zoom.attributes["aria-label"]).toBe("Vergrößern");
+  });
+
+  test("Tipp aufs Bild vergrößert an der Stelle, ein zweiter passt wieder ein; der Dialog bleibt offen", () => {
+    const ctx = setup({ userAgent: DESKTOP });
+    card(ctx, PHONE).open!.dispatch("click");
+    const { dialog, stage, img } = layout(ctx);
+    img.dispatch("click", { clientX: 195, clientY: 60 });
+    dialog.dispatch("click", { target: img });
+    expect(dialog.open).toBe(true);
+    expect(img.style.width).toBe("1170px");
+    // Oberer Rand bleibt oben: nichts nach unten gescrollt
+    expect(stage.scrollTop).toBeCloseTo(0, 0);
+    img.dispatch("click", { clientX: 10, clientY: 10 });
+    expect(img.style.width).toBe("");
+  });
+
+  test("zwei Finger vergrößern das Bild statt der Seite, in Grenzen; ein Finger bleibt beim Browser", () => {
+    const ctx = setup({ userAgent: IPHONE, standalone: true });
+    card(ctx, PHONE).open!.dispatch("click");
+    const { stage, img } = layout(ctx);
+    const one = touch([[100, 100]]);
+    stage.dispatch("touchstart", one);
+    expect(one.prevented).toBe(false);
+    const start = touch([[145, 400], [245, 400]]);
+    stage.dispatch("touchstart", start);
+    expect(start.prevented).toBe(true);
+    // Abstand 100 → 300: dreifach von eingepasst (Höhe 760 / 2532)
+    const move = touch([[45, 400], [345, 400]]);
+    stage.dispatch("touchmove", move);
+    expect(move.prevented).toBe(true);
+    expect(img.style.width).toBe(Math.round(1170 * 3 * 760 / 2532) + "px");
+    expect(stage.attributes["data-zoomed"]).toBe("");
+    // Weit auseinander: höchstens doppelte Bildgröße
+    stage.dispatch("touchmove", touch([[-2000, 400], [2000, 400]]));
+    expect(img.style.width).toBe("2340px");
+    stage.dispatch("touchend", touch([[45, 400]]));
+    // Zusammenziehen bis unter eingepasst: wieder eingepasst, ohne Scrollen
+    stage.dispatch("touchstart", touch([[95, 400], [295, 400]]));
+    stage.dispatch("touchmove", touch([[190, 400], [200, 400]]));
+    expect(stage.attributes["data-zoomed"]).toBeUndefined();
+    expect(img.style.width).toBe("");
+    stage.dispatch("touchend", touch([]));
+    // Nach dem Loslassen gehört ein Finger wieder dem Scrollen
+    const after = touch([[100, 100]]);
+    stage.dispatch("touchmove", after);
+    expect(after.prevented).toBe(false);
+  });
+
+  test("Strg/Cmd + Mausrad oder Trackpad vergrößert, Rad allein scrollt", () => {
+    const ctx = setup({ userAgent: DESKTOP });
+    card(ctx, PHONE).open!.dispatch("click");
+    const { stage, img } = layout(ctx);
+    const plain = { deltaY: -100, clientX: 195, clientY: 400, ctrlKey: false, metaKey: false, prevented: false, preventDefault() { this.prevented = true; } };
+    stage.dispatch("wheel", plain);
+    expect(plain.prevented).toBe(false);
+    expect(img.style.width).toBe("");
+    const pinch = { ...plain, ctrlKey: true, prevented: false, preventDefault() { this.prevented = true; } };
+    stage.dispatch("wheel", pinch);
+    expect(pinch.prevented).toBe(true);
+    expect(img.style.width).toBe(Math.round(1170 * Math.E * 760 / 2532) + "px");
+  });
+
+  test("Schließen setzt zurück: das nächste Bild beginnt eingepasst; bei HTML kein Vergrößern", () => {
+    const ctx = setup({ userAgent: IPHONE, standalone: true });
+    const item = card(ctx, PHONE);
+    item.open!.dispatch("click");
+    const { dialog, stage, zoom, close } = layout(ctx);
+    zoom.dispatch("click");
+    expect(stage.attributes["data-zoomed"]).toBe("");
+    close.dispatch("click");
+    expect(dialog.open).toBe(false);
+    expect(stage.attributes["data-zoomed"]).toBeUndefined();
+    expect(zoom.attributes["aria-pressed"]).toBe("false");
+    item.zoom!.dispatch("click");
+    expect(stage.attributes["data-zoomed"]).toBeUndefined();
+    expect(find(stage, "viewer-image")!.style.width ?? "").toBe("");
+    close.dispatch("click");
+    card(ctx, REPORT).open!.dispatch("click");
+    expect(zoom.hidden).toBe(true);
+    // Schließen bleibt der Knopf mit dem Fokus beim Öffnen
+    expect(close.attributes.autofocus).toBe("");
+  });
+
+  test("vor dem Laden des Bildes tut Vergrößern nichts", () => {
+    const ctx = setup({ userAgent: DESKTOP });
+    card(ctx, PHONE).open!.dispatch("click");
+    const dialog = ctx.state.dialogs[0];
+    const stage = find(dialog, "viewer-stage")!;
+    stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 390, height: 760 });
+    find(dialog, "viewer-zoom")!.dispatch("click");
+    expect(stage.attributes["data-zoomed"]).toBeUndefined();
+  });
 });
 
 describe("installierte App auf dem iPhone: Herunterladen sichert über den Teilen-Dialog", () => {
@@ -500,7 +855,8 @@ describe("style.css", () => {
   }
 
   test("Schließen mit 44 px Tippfläche, Betrachter achtet auf die sicheren Ränder", () => {
-    const close = rule(".viewer-close");
+    // Vergrößern (Issue #1016) teilt sich die Regel mit Schließen
+    const close = rule(".viewer-close, .viewer-zoom");
     expect(close).toContain("width: 2.75rem");
     expect(close).toContain("height: 2.75rem");
     const viewer = rule(".viewer");
@@ -518,5 +874,18 @@ describe("style.css", () => {
     expect(image).toContain("max-width: 100%");
     expect(image).toContain("max-height: 100%");
     expect(rule(".viewer-page")).toContain("color-scheme: light");
+  });
+
+  test("Vergrößern macht die Seite selbst (Issue #1016): Browser darf nur verschieben, vergrößert scrollt die Bühne", () => {
+    expect(rule(".viewer-stage")).toContain("touch-action: pan-x pan-y");
+    // HTML-Datei im Betrachter behält das Verhalten des Browsers
+    expect(rule(".viewer-stage:has(.viewer-page)")).toContain("touch-action: auto");
+    const zoomed = rule(".viewer-stage[data-zoomed]");
+    expect(zoomed).toContain("overflow: auto");
+    expect(zoomed).toContain("overscroll-behavior: contain");
+    const image = rule(".viewer-stage[data-zoomed] .viewer-image");
+    expect(image).toContain("max-width: none");
+    expect(image).toContain("max-height: none");
+    expect(image).toContain("margin: auto");
   });
 });
