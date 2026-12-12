@@ -7,10 +7,10 @@
   <meta name="tybo-ui-version" id="ui-version" content="{{ui.version}}">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#1f2023" media="(prefers-color-scheme: dark)">
-  <script src="/theme.js"></script>
-  <script src="/shell.js"></script>
+  <script src="/theme.js?v={{ui.version}}"></script>
+  <script src="/shell.js?v={{ui.version}}"></script>
   <title>{{brand.name}}</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v={{ui.version}}">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
@@ -18,16 +18,16 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="{{brand.name}}">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <script src="/brand.js"></script>
-  <script src="/push.js" defer></script>
-  <script src="/speech.js" defer></script>
-  <script src="/call.js" defer></script>
-  <script src="/voice-clone.js" defer></script>
-  <script src="/settings.js" defer></script>
-  <script src="/jobs.js" defer></script>
-  <script src="/pipelines.js" defer></script>
-  <script src="/conversation-files.js" defer></script>
-  <script src="/app.js" defer></script>
+  <script src="/brand.js?v={{ui.version}}"></script>
+  <script src="/push.js?v={{ui.version}}" defer></script>
+  <script src="/speech.js?v={{ui.version}}" defer></script>
+  <script src="/call.js?v={{ui.version}}" defer></script>
+  <script src="/voice-clone.js?v={{ui.version}}" defer></script>
+  <script src="/settings.js?v={{ui.version}}" defer></script>
+  <script src="/jobs.js?v={{ui.version}}" defer></script>
+  <script src="/pipelines.js?v={{ui.version}}" defer></script>
+  <script src="/conversation-files.js?v={{ui.version}}" defer></script>
+  <script src="/app.js?v={{ui.version}}" defer></script>
 </head>
 <body class="app">
   <!--

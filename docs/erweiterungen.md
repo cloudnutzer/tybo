@@ -466,9 +466,9 @@ ebenfalls nicht auf agy umgestellt. Session-Rückblick, `/routine` und
 Rückfragen am Gesprächsmotor sind davon zu unterscheiden: Sie übernehmen
 Bindung und Abrechnung des Laufs. Nebenaufgaben auf eigenen Modellen
 (Richter von `/goal`, Destillat-Modell, offene Fäden, Zusammenfassungen)
-laufen nie über agy. Geprüft sind die CLI-Stände 1.5.18, 1.5.20, 1.5.21, 1.5.24 und 1.5.25 unter
+laufen nie über agy. Geprüft sind die CLI-Stände 1.5.18, 1.5.20, 1.5.21, 1.5.24, 1.5.25 und 1.5.27 unter
 macOS. Für Linux, Windows und andere Versionen gibt es keine Freigabe. tybo
-startet agy immer mit `AGY_CLI_DISABLE_AUTO_UPDATE=1`, damit sich agy nicht
+startet agy immer mit `AGY_CLI_DISABLE_AUTO_UPDATE=true`, damit sich agy nicht
 selbst aktualisiert. Auch `bun run updates --apply` lässt den Homebrew-Cask
 `antigravity-cli` aus. Eine andere Version meldet tybo als nicht unterstützt,
 und die nächste Stufe antwortet.
@@ -1473,6 +1473,70 @@ Die auf Datum, Versionen und Werkzeugnamen reduzierte Probe steht in
 | `Workflow` | nein | kein entsprechender Aufruf in der Liste |
 | `Write` | teilweise | Datei schreiben über `exec_command` oder `apply_patch` |
 
+## Bauordner
+
+**Was es bringt:** Ein eigener Ordner, in dem tybo im Chat für dich baut,
+etwa eine kleine Webseite. Claude Code darf dort ohne Rückfrage Dateien
+anlegen und ändern und, wo eine Sandbox bereitsteht, Befehle ausführen. Das
+Ergebnis kommt als Datei in den Chat. Außerhalb bleibt alles wie ohne
+Bauordner. Für Einsteiger erklärt:
+[Bauordner (optional)](einrichtung.md#12-bauordner-optional).
+
+**Was du brauchst:** Claude Code als Motor. Für Befehle macOS; unter Linux
+nur auf ausdrücklichen Wunsch mit `bubblewrap` und `socat`, unter Windows
+gibt es nur die Dateien.
+
+**Einrichten:** `tybo setup bauordner` am Rechner (auch in `tybo setup --web`).
+Der Schritt prüft den Pfad, legt den Ordner mit dem Unterordner `.tybo` an
+und schreibt `TYBO_BAUORDNER`, `TYBO_BAUORDNER_PFAD` und
+`TYBO_BAUORDNER_PAKETE` in die `.env`. Ein Pfad, den nur jemand in die
+`.env` geschrieben hat, gilt ohne `.tybo` nicht. Die WebUI zeigt den Stand,
+ändert ihn aber nicht. Danach den Bot neu starten.
+
+`TYBO_BAUORDNER_BEFEHLE` (nur in der `.env`): `auto` (Standard) nimmt die
+Sandbox, wo sie geprüft ist, `aus` lässt Befehle weg, `sandbox` verlangt sie
+ausdrücklich, auch unter Linux.
+
+**Prüfen:** `tybo pruefen`, Abschnitt „Rechte“, Zeilen „Bauordner“: Pfad,
+Rechte, ob die Sandbox verfügbar ist, Netzstufe. Dieselben Zeilen zeigt die
+WebUI unter Einstellungen, Status. Im Chat: „Bau mir eine kleine Webseite
+für meinen Gartenverein“.
+
+**Wie es funktioniert:** tybo gibt bei jedem Aufruf `claude --settings <json>`
+mit und schreibt in keine Einstellungsdatei von Claude Code. Darin stehen
+Lese- und Schreibregeln für den Bauordner und, im Sandbox-Betrieb, die
+Sandbox: Schreiben nur im Bauordner, kein Lesen im Home-Ordner (bis auf
+Werkzeug-Ordner wie `~/.bun`) und im Ordner von tybo, Netz nur zu
+`registry.npmjs.org`, `pypi.org` und `files.pythonhosted.org` (oder gar
+keins), kein zweiter Versuch ohne Sandbox, kein Befehl, wenn sie nicht
+startet. Variablen, die nach Geheimnis aussehen, sind für Befehle
+unsichtbar; Claude Code und seine MCP-Server behalten sie, und
+`TYBO_SUBPROCESS_ENV_ALLOW` gilt unverändert. Befehle bekommen ein eigenes
+HOME in `<bauordner>/.tybo/home`. Der Agent gibt eine Datei mit
+`[DATEI: <absoluter Pfad>]` in den Chat; tybo nimmt nur Dateien aus dem
+Bauordner, höchstens fünf je Antwort und je 50 MB.
+
+**Eigene Freigaben:** Wer in den Claude-Einstellungen selbst Befehle erlaubt
+hat (`Bash` oder `Bash(...)`, ein offener `defaultMode` oder eigene
+Sandbox-Einstellungen), bekommt keine Sandbox. Sie gälte für alle Befehle
+eines Gesprächs und nähme ihm diese Freigaben. tybo gibt dann nur die Regeln
+für die Dateien mit; Befehle laufen wie vorher. Verbote aus den eigenen
+Einstellungen gelten auch im Bauordner.
+
+**Wo der Bauordner nicht gilt:** bei Codex, OpenCode und agy, bei Agenten mit
+eigener Werkzeugliste, befragten Agenten, `/board`, Denkaufträgen,
+Hintergrund-Jobs und Routinen. Ins Internet stellt tybo aus dem Bauordner
+nichts, und Schlüssel gehören nicht hinein.
+
+**Restrisiken:** Die Paketquellen nehmen auch Veröffentlichungen an; wer das
+ausschließen will, schaltet „Pakete nachladen“ aus. Befehle dürfen den
+gemeinsamen Temp-Ordner von Claude Code (`/tmp/claude-<uid>`) benutzen. Die
+Grenze ist die Sandbox von Claude Code; nach einem Update der CLI prüft
+`TYBO_BAUORDNER_E2E=1 bun --no-env-file test --timeout 900000
+tests/bauordner.e2e.test.ts` sie am echten Programm (macOS, rund eine Minute,
+kleines Modell). Begründung und verworfene Wege:
+[Entscheidung 0035](webui/decisions/0035-bauordner.md).
+
 ## Server und Hybrid
 
 **Was es bringt:** tybo läuft auf einem Server rund um die Uhr. Im
@@ -1545,7 +1609,10 @@ Der eigene Abschnitt „Rechte“ zeigt die **Rechte im Chat**: Standard-Motor,
 Ersatzstufen in ihrer Reihenfolge, abweichende Motoren je Agent, Codex-Stufe,
 OpenCode-Stufe und die Grenze bei Claude Code. Er liest die Einstellungen
 des Projekts, startet dafür keinen Motor und prüft keine sudo-Rechte.
-Hintergrund-Jobs haben eigene Werkzeugrechte.
+Hintergrund-Jobs haben eigene Werkzeugrechte. Die Zeilen „Bauordner“
+nennen beim eingeschalteten [Bauordner](#bauordner) Pfad, Rechte, Sandbox
+und Netzstufe; ausgeschaltet steht dort „Aus“, und gilt er trotz
+Einschalten nicht, steht der Grund mit `~` da.
 
 - Codex auf `full` („Voller Zugriff“, ohne Sandbox) und OpenCode auf `auto`
   (Rückfragen automatisch bestätigen, auch außerhalb des Projekts) ergeben

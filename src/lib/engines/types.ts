@@ -61,6 +61,15 @@ export interface EngineRequest {
    */
   idleTimeoutMs?: number;
   cwd: string;
+  /**
+   * Bauordner (Issue #1061, Entscheidung 0035): Der Aufrufer nimmt
+   * [DATEI:]-Tags aus der Antwort und stellt die Dateien zu (takeBuildFiles).
+   * Nur dann gibt der Motor Claude Code die Rechte für den Bauordner mit. Ohne
+   * Angabe (Konsultation, /board, Befehl, Denkauftrag, Routine, jeder künftige
+   * Aufrufer) bleibt der Aufruf unverändert: die Freigabe muss ausdrücklich
+   * kommen, nicht das Verbot. Andere Motoren ignorieren das Feld.
+   */
+  buildFolder?: boolean;
   /** Schlüssel für /stop (abortEngineCalls); meist der Session-Schlüssel des Gesprächs */
   abortKey?: string;
   allowedTools?: string[];

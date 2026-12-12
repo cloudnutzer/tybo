@@ -86,6 +86,14 @@ Entscheidungen und Stand (Issue #930, M15-20):
   Dieselben vier Proben und der echte Prüferlauf lieferten dieselben Formate
   ([Probe](../agy-probe-2026-12-01.md#nachtrag-1525-vom-5122026)); 1.5.25 ist
   freigegeben.
+  Nachtrag 9.12.2026 (Issue #1058): Die Sperre war wirkungslos. agy erkennt
+  `AGY_CLI_DISABLE_AUTO_UPDATE` nur mit dem Wert `true`, tybo setzte `1`.
+  So hob sich agy am 8.12. auf 1.5.26 und am 9.12. auf 1.5.27, jeweils bei
+  der Kontingentmessung nach einem Neustart des Bots. tybo setzt seitdem
+  `true`. 1.5.27 hat dieselben vier Proben und den echten Prüfer- und
+  Eskalationslauf bestanden
+  ([Probe](../agy-probe-2026-12-01.md#nachtrag-1527-vom-9122026-update-sperre))
+  und ist freigegeben; 1.5.26 bleibt ungeprüft und gesperrt.
 - **Kontokatalog:** dieselben Modellnamen und Effort-Stufen wie beim
   Schlüssel, ohne Preisgrenze. Ob das Abo das gewählte Modell enthält, zeigt
   „agy Modell im Konto“ im Prüfbericht nach der Anmeldung.

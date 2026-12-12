@@ -9,13 +9,13 @@
     "file": "src/web/bot-commands.ts",
     "kind": "FunctionDeclaration",
     "name": "createBotCommands",
-    "lines": 440
+    "lines": 435
   },
   {
     "file": "src/web/bot-commands.ts",
     "kind": "FunctionDeclaration",
     "name": "createBotCommands/run",
-    "lines": 415
+    "lines": 410
   },
   {
     "file": "src/web/bot-telegram.ts",
@@ -27,13 +27,13 @@
     "file": "src/web/bot-turn.ts",
     "kind": "FunctionDeclaration",
     "name": "createTelegramChat",
-    "lines": 408
+    "lines": 381
   },
   {
     "file": "src/web/bot-turn.ts",
     "kind": "FunctionDeclaration",
     "name": "createTelegramChat/runTurn",
-    "lines": 337
+    "lines": 310
   },
   {
     "file": "src/web/bot-voice-agent-session.ts",
@@ -69,7 +69,7 @@
     "file": "src/web/public/settings.js",
     "kind": "FunctionDeclaration",
     "name": "createSettingsView",
-    "lines": 5374
+    "lines": 5363
   },
   {
     "file": "src/web/public/speech-worklet.js",

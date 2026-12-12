@@ -47,6 +47,7 @@ import { storeOr } from "./store";
 import type { LogLevel, Message } from "./store/types";
 import { sanitizeModelOutput, truncateBeforeSanitize } from "./telegram";
 import { formatSwitchTime } from "./engine-switch-text";
+import { takeBuildFiles } from "./bauordner-delivery";
 
 // Speicher (Issue #314): ohne Datenbank false bzw. still
 const saveMessage = (message: Message) => storeOr(false, store => store.messages.save(message));
@@ -134,6 +135,8 @@ export interface GoalEngineDeps {
   sendStatus: (target: GoalTarget, message: GoalStatusMessage) => Promise<void>;
   /** Antwort eines Ziel-Turns speichern; Standard getStore().messages.save (Tests reichen eine Attrappe herein) */
   saveMessage?: typeof saveMessage;
+  /** Dateien aus dem Bauordner aus der Antwort nehmen (Issue #1061); Standard takeBuildFiles (Tests reichen eine Attrappe herein) */
+  takeBuildFiles?: typeof takeBuildFiles;
   /**
    * Der Prozess fährt herunter (Neustart, SIGTERM). Ein Abbruch gilt dann
    * nicht als /stop: das Ziel bleibt aktiv und läuft nach dem Start weiter (Issue #190).
@@ -819,19 +822,23 @@ async function workLoop(sessionKey: string, goalId: number): Promise<void> {
       return;
     }
 
-    await deps.sendAsAgent(g, text);
+    // Dateien aus dem Bauordner (Issue #1061): Tags heraus, die Dateien gehen nach dem Text ins Gespraech
+    const built = (deps.takeBuildFiles ?? takeBuildFiles)(text);
+    const reply = built.reply;
+    await deps.sendAsAgent(g, reply);
     await (deps.saveMessage ?? saveMessage)({
       chat_id: g.chatId,
       role: "assistant",
-      content: text,
+      content: reply,
       metadata: { agent: g.agentName, topicId: g.topicId, type: "goal_turn" },
     }).catch(() => {});
-    await processTurnIntents(text, tools, { chatId: g.chatId, topicId: g.topicId, origin: "Ziel-Turn" }).catch(() => {});
+    await processTurnIntents(reply, tools, { chatId: g.chatId, topicId: g.topicId, origin: "Ziel-Turn" }).catch(() => {});
+    await built.deliver({ chatId: g.chatId, ...(g.topicId !== undefined ? { topicId: g.topicId } : {}) });
 
     // Gates + Judge auf diesen Turn — bei continue laeuft die Schleife weiter
     const current = await getGoal(sessionKey);
     if (!current || current.createdAt !== goalId) return;
-    if (!(await afterChecks(sessionKey, goalId, current, text))) return;
+    if (!(await afterChecks(sessionKey, goalId, current, reply))) return;
   }
 }
 

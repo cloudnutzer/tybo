@@ -551,7 +551,8 @@ describe("Verdrahtung", async () => {
 
   test("Ziel-Engine reicht die Werkzeuge durch", () => {
     expect(goal).not.toMatch(/\bprocessIntents\(/);
-    expect(goal).toContain('processTurnIntents(text, tools, { chatId: g.chatId, topicId: g.topicId, origin: "Ziel-Turn" })');
+    // Bauordner (Issue #1061): reply ist die Antwort ohne [DATEI:]-Tags
+    expect(goal).toContain('processTurnIntents(reply, tools, { chatId: g.chatId, topicId: g.topicId, origin: "Ziel-Turn" })');
     // Werkzeuge des Ziel-Turns aus dem Bot: goalAgentCall in tests/app-bot-turns.test.ts
   });
 

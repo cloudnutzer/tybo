@@ -75,7 +75,7 @@ test('Wahl „Hell" setzt color-scheme light und nimmt keine anderen Werte', () 
   expect(declarations(chosen[0])).toEqual(["color-scheme: light"]);
 });
 
-test("keine weiteren Stellen fragen prefers-color-scheme ab", () => {
+test("keine weiteren Stellen fragen prefers-color-scheme ab (Paletten setzt theme.js, Issue #1055)", () => {
   expect(code.match(/prefers-color-scheme/g)).toHaveLength(1);
 });
 
@@ -102,7 +102,7 @@ test("Gesprächstitel: der negative Rand sitzt an der Überschrift, der Knopf k�
 
 test("Titelknopf: der gemeinsame Akzentring liegt vollständig innen (Issue #592)", () => {
   const focus = asMap(declarations(blocks(code, ":focus-visible")[0]));
-  expect(focus.outline).toBe("2px solid var(--accent)");
+  expect(focus.outline).toBe("2px solid var(--accent-text)");
   const button = blocks(code, ".title-button:focus-visible");
   expect(button).toHaveLength(1);
   expect(declarations(button[0])).toEqual(["outline-offset: -2px"]);

@@ -279,6 +279,7 @@ function setup(options: Options = {}) {
   };
   const window: Record<string, any> = {
     TYBO_BRAND,
+    TyboConversationFiles: { create: () => ({ select() {}, live() {} }) },
     localStorage: {
       getItem: (key: string) => store[key] ?? null,
       setItem: (key: string, value: string) => { store[key] = value; },
@@ -760,12 +761,12 @@ describe("Einstellungsansicht: Einstieg, Adresse, Zurück", () => {
     expect(app.requests("GET", "/api/settings")).toHaveLength(1);
     expect(app.requests("GET", "/api/models")).toHaveLength(1);
 
-    // Reiter: Agenten gewählt, Modelle und Status seit Issue #39 frei, Schlüssel seit #63, Sprechen seit #248, Erinnerungen seit #323
+    // Reiter: Agenten gewählt, Modelle und Status seit Issue #39 frei, Schlüssel seit #63, Sprechen seit #248, Erinnerungen seit #323, Farben seit #1055
     const tabs = app.elements["settings-tabs"].children;
-    expect(tabs.map((t: Node) => t.textContent)).toEqual(["Agenten", "Modelle", "Sprechen", "Schlüssel", "Status", "Routinen", "Erinnerungen", "Gerät"]);
-    expect(tabs.map((t: Node) => t.attributes["role"])).toEqual(Array(8).fill("tab"));
-    expect(tabs.map((t: Node) => t.attributes["aria-selected"])).toEqual(["true", ...Array(7).fill("false")]);
-    expect(tabs.map((t: Node) => t.disabled)).toEqual(Array(8).fill(false));
+    expect(tabs.map((t: Node) => t.textContent)).toEqual(["Agenten", "Modelle", "Sprechen", "Schlüssel", "Status", "Routinen", "Erinnerungen", "Farben", "Gerät"]);
+    expect(tabs.map((t: Node) => t.attributes["role"])).toEqual(Array(9).fill("tab"));
+    expect(tabs.map((t: Node) => t.attributes["aria-selected"])).toEqual(["true", ...Array(8).fill("false")]);
+    expect(tabs.map((t: Node) => t.disabled)).toEqual(Array(9).fill(false));
 
     app.elements["settings-back"].dispatch("click");
     await settle();
@@ -823,7 +824,7 @@ describe("Einstellungsansicht: Einstieg, Adresse, Zurück", () => {
       expect(app.nav.replaced).toEqual([]);
       expect(app.elements["settings"].hidden).toBe(false);
       const tabs = app.elements["settings-tabs"].children;
-      expect(tabs.map((t: Node) => t.attributes["aria-selected"])).toEqual(["agenten", "modelle", "sprechen", "schluessel", "status", "routinen", "erinnerungen", "geraet"].map(id => String(id === tab)));
+      expect(tabs.map((t: Node) => t.attributes["aria-selected"])).toEqual(["agenten", "modelle", "sprechen", "schluessel", "status", "routinen", "erinnerungen", "farben", "geraet"].map(id => String(id === tab)));
       expect(app.elements["settings-panel"].attributes["aria-labelledby"]).toBe("settings-tab-" + tab);
     }
   });
@@ -853,6 +854,9 @@ describe("Einstellungsansicht: Einstieg, Adresse, Zurück", () => {
     await settle();
     expect(app.window.location.hash).toBe("#/einstellungen/erinnerungen");
     tab("erinnerungen").dispatch("keydown", { key: "ArrowRight", preventDefault() {} });
+    await settle();
+    expect(app.window.location.hash).toBe("#/einstellungen/farben");
+    tab("farben").dispatch("keydown", { key: "ArrowRight", preventDefault() {} });
     await settle();
     expect(app.window.location.hash).toBe("#/einstellungen/geraet");
     tab("geraet").dispatch("keydown", { key: "ArrowRight", preventDefault() {} });

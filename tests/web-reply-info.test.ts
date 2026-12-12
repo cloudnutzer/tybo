@@ -12,6 +12,7 @@ import type { HistoryRow } from "../src/lib/store/types";
 import { abortAllExecutions, abortExecutions } from "../src/lib/execution-context";
 import type { RunTurnOptions } from "../src/web/chat";
 import {
+  MIRROR_FAILED_TEXT,
   createBotChat,
   createTelegramChat,
   replyInfoFrom,
@@ -107,6 +108,13 @@ describe("pickReplyInfo", () => {
     expect(pickReplyInfo({ model: "<img src=x>" })).toEqual({ model: "<img src=x>" });
     expect(pickReplyInfo(null)).toEqual({});
     expect(pickReplyInfo("x")).toEqual({});
+  });
+
+  test("Vermerk zur Kopie nach Telegram (Issue #1049): nur failed oder partial", () => {
+    expect(pickReplyInfo({ mirror: "failed" })).toEqual({ mirror: "failed" });
+    expect(pickReplyInfo({ mirror: "partial" })).toEqual({ mirror: "partial" });
+    expect(pickReplyInfo({ mirror: "ok" })).toEqual({});
+    expect(pickReplyInfo({ mirror: true })).toEqual({});
   });
 
   test("Motor-Liste der WebUI entspricht ENGINE_IDS (Issue #125)", () => {
@@ -386,7 +394,7 @@ describe("API: Web-Gespräch", () => {
 });
 
 describe("API: Telegram-Gespräch", () => {
-  function setupTelegram() {
+  function setupTelegram(sendPlain: () => Promise<void> = async () => {}) {
     const rows: HistoryRow[] = [];
     let rowCounter = 0;
     const saved: WebSavedMessage[] = [];
@@ -414,7 +422,7 @@ describe("API: Telegram-Gespräch", () => {
       userId: USER,
       groupId: () => GROUP,
       agentForTopic: () => "finance",
-      sendPlain: async () => {},
+      sendPlain,
       sendAsAgent: async () => {},
     });
     const telegram = createTelegramSource({
@@ -452,6 +460,34 @@ describe("API: Telegram-Gespräch", () => {
     const history = (await (await api("/api/conversations/topic-443/messages")).json()).messages;
     const reply = history.find((m: any) => m.role === "assistant");
     expect(reply).toMatchObject({ id: live.id, agent: "finance", model: "minimax/minimax-m2.7", durationMs: 7_500, copyText: "Budget **ok**" });
+  });
+
+  test("Kopie nach Telegram gescheitert (Issue #1049): Vermerk live, im Verlauf nach dem Neuladen und in der Antwortkarte", async () => {
+    const t = setupTelegram(async () => {
+      throw Object.assign(new Error("Too Many Requests"), { error_code: 429, description: "Too Many Requests: retry after 60", parameters: { retry_after: 60 } });
+    });
+    const { api, listen } = await serve(join(root, `api-${++counter}`), { telegram: t.telegram, telegramChat: t.telegramChat, telegramLive: t.telegramLive });
+    const sse = await listen("topic-443");
+    expect((await api("/api/conversations/topic-443/messages", "POST", { text: "Langes Transkript" })).status).toBe(202);
+    await waitUntil(() => sse.events.some(e => e.event === "message" && e.data.role === "assistant"));
+    sse.close();
+    expect(sse.events.find(e => e.event === "notice")?.data.text).toBe(MIRROR_FAILED_TEXT);
+    const live = sse.events.find(e => e.event === "message" && e.data.role === "assistant")!.data;
+    expect(live).toMatchObject({ agent: "finance", mirror: "failed" });
+    const history = (await (await api("/api/conversations/topic-443/messages")).json()).messages;
+    expect(history.map((m: any) => [m.role, m.text, m.mirror])).toEqual([
+      ["user", "Langes Transkript", undefined],
+      ["assistant", "Budget **ok** [REMEMBER: Budget ok]", "failed"],
+    ]);
+
+    const source = readFileSync(new URL("../src/web/public/app.js", import.meta.url), "utf8");
+    const { mirrorNoteText, replyMetaText } = new Function("document", "window", `${source}\nreturn { mirrorNoteText, replyMetaText };`)({ getElementById: () => null }, { TYBO_BRAND });
+    expect(mirrorNoteText(live)).toBe("Kopie nach Telegram fehlgeschlagen, deine Nachricht steht nur hier.");
+    expect(mirrorNoteText({ ...live, mirror: "partial" })).toContain("nur teilweise");
+    expect(mirrorNoteText({ ...live, mirror: undefined })).toBe("");
+    expect(replyMetaText(live)).not.toContain("Telegram");
+    const css = readFileSync(new URL("../src/web/public/style.css", import.meta.url), "utf8");
+    expect(css).toContain(".msg-mirror-note {");
   });
 
   test("direkt in Telegram geschrieben: Live-Nachricht und Verlauf mit den Angaben aus metadata", async () => {

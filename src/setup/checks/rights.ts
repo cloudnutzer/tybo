@@ -1,5 +1,4 @@
 /** Rechte im Chat: nur Projekteinstellungen und Netzadressen lesen, keine Motoren starten. */
-import { BRAND } from "../../brand";
 import { codexSandbox } from "../../lib/engines/codex";
 import { agyRightsProblem } from "../../lib/engines/agy-release";
 import { AGY_RIGHTS_TEXT } from "../../web/tool-parity-types";
@@ -7,11 +6,12 @@ import { DEFAULT_OPENCODE_PERMISSION, engineBackups, type ConfiguredEngine } fro
 import { readSetupSettings, SETUP_ENGINE_LABELS, setupAgySelected, setupEngine } from "../engine";
 import { publicNetwork } from "../network";
 import type { Finding, SpecialCheck } from "./report";
+import { claudeRightsText, reportBuildFolder } from "./bauordner";
 
 export const rightsCheck: SpecialCheck = {
   id: "rechte",
   section: "Rechte",
-  async run({ ctx }) {
+  async run({ ctx, env }) {
     const found: Finding[] = [{
       label: "Geltung",
       status: "pass",
@@ -74,7 +74,7 @@ export const rightsCheck: SpecialCheck = {
     found.push({
       label: "Claude Code",
       status: "pass",
-      detail: `${BRAND.name} setzt im Chat keinen Rechte-Schalter. Es gelten ~/.claude/settings.json und .claude/settings*.json.`,
+      detail: claudeRightsText(reportBuildFolder(ctx, env)),
     });
 
     if (sandbox === "full") {

@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { presentValue } from "../env-values";
+import { AGY_NO_AUTO_UPDATE } from "./agy-version";
 
 export type AgyEnv = Readonly<Record<string, string | undefined>>;
 export type AgyAuthMode = "apiKey" | "account";
@@ -111,9 +112,8 @@ export function withAgyAuth(target: Readonly<Record<string, string>>, auth: AgyA
   for (const name of Object.keys(out)) if (isAgyProtectedEnv(name)) delete out[name];
   const key = keys.get(auth);
   if (auth.mode === "apiKey" && !auth.problem && key) out.GEMINI_API_KEY = key;
-  // Kein Selbst-Update während eines Laufs von tybo (siehe AGY_NO_AUTO_UPDATE in agy.ts).
-  out.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
-  return out;
+  // Kein Selbst-Update während eines Laufs von tybo (Wert und Beleg: AGY_NO_AUTO_UPDATE).
+  return { ...out, ...AGY_NO_AUTO_UPDATE };
 }
 
 /** Ausschließlich sitzungsbezogene Werte, laut Hilfe von agy 1.5.18 nie gespeichert. */

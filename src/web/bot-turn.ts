@@ -31,6 +31,7 @@ import { speechTurnOptions } from "../lib/speech/spoken-turn";
 import { approvalKeyForText, type ToolApprovalPresenter } from "../lib/tool-approval";
 import { CHOICE_SOURCES } from "../lib/telegram-choices";
 import { isTokenRejected } from "../lib/telegram-intake";
+import { logSecretsFromEnv, maskTelegramTokens } from "../lib/telegram-token-mask";
 import { consult, type ConsultRequest, type RecentMessages } from "../lib/agent-consult";
 import { createTurnStages, type ConsultRunner, type FinishedTurn, type TurnFinishDeps, type TurnStages } from "../lib/turn-finish";
 import {
@@ -53,6 +54,7 @@ import { agentLabel } from "./agents";
 import type { FollowUpOutput, MessageSource, RunTurnOptions, TurnResult, WebChat } from "./chat";
 import { stripControlTags } from "./markdown";
 import { pickReplyInfo, webSessionKey, type ReplyInfo } from "./store";
+import { MIRROR_FAILED_TEXT, MIRROR_PARTIAL_TEXT } from "./mirror-notice";
 import { newWebMessageId, parseTelegramConversationId } from "./telegram";
 import { runTimedTurn, timed, timingMetadata } from "../lib/turn-timing";
 
@@ -553,6 +555,9 @@ export function createBotChat(deps: BotChatDeps): BotChat {
                         asked.question = q;
                       },
                     }),
+                // Bauordner: der gemeinsame Abschluss nimmt die Dateien aus der Antwort (turn-finish.ts).
+                // Nicht für Denkaufträge und nicht für Job-Berichte (fremder Inhalt)
+                ...(noTelegram || jobReport ? {} : { buildFolder: true }),
               });
             },
             deps.allowedTools?.(agent)
@@ -650,8 +655,8 @@ export const MIRROR_PREFIXES: Record<MessageSource, string> = {
 };
 /** Vorsatz einer im Browser geschriebenen Nachricht */
 export const MIRROR_PREFIX = MIRROR_PREFIXES.web;
-export const MIRROR_FAILED_TEXT =
-  "Die Nachricht konnte nicht nach Telegram gesendet werden. Nichts wurde verarbeitet, bitte noch einmal versuchen.";
+/** Hinweise bei gescheiterter Kopie nach Telegram (Issue #1049), in ./mirror-notice.ts */
+export { MIRROR_FAILED_TEXT, MIRROR_PARTIAL_TEXT } from "./mirror-notice";
 export const TELEGRAM_UNAVAILABLE_TEXT = "Dieses Telegram-Gespräch ist gerade nicht erreichbar (Chat-ID fehlt).";
 /** Hinweis im Browser, wenn Telegram den Token ablehnt (401, Issue #562): der Turn läuft ohne Telegram */
 export const TELEGRAM_REJECTED_TEXT = "Telegram lehnt den Token ab (401). Nachricht und Antwort stehen nur hier in der WebUI.";
@@ -680,7 +685,7 @@ export interface TelegramChatDeps extends BotChatDeps {
   agentForTopic(topicId: number, chatId: string): string | undefined;
   /**
    * Haupt-Bot, ein Teil als Klartext (kein parse_mode). Wirft, wenn Telegram
-   * ihn nicht annimmt; dann läuft kein Turn.
+   * ihn nicht annimmt; der Turn läuft dann mit Hinweis weiter (Issue #1049).
    */
   sendPlain(chatId: string, text: string, threadId?: number): Promise<void>;
   /**
@@ -689,6 +694,8 @@ export interface TelegramChatDeps extends BotChatDeps {
    * scheitert ein Turn mit Anhängen.
    */
   sendFile?(chatId: string, file: MirrorFile, options: { as: "photo" | "document"; caption: string; threadId?: number }): Promise<void>;
+  /** Warten nach 429 beim Spiegeln (Issue #1049); Standard waitUnlessAborted, in Tests ersetzbar */
+  mirrorWait?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** botRegistry.sendAsAgent: Markdown zu Telegram-HTML, Aufteilen, Rückfall Klartext */
   sendAsAgent(agent: string, chatId: string, text: string, threadId?: number): Promise<void>;
   /**
@@ -981,6 +988,91 @@ export function mirrorChunks(text: string, source: MessageSource = "web"): strin
   ];
 }
 
+/**
+ * Drosselt Telegram die Kopie (429), wartet sie einmal je Nachricht die
+ * genannte Zeit ab, höchstens so viele Sekunden (Issue #1049). Nennt Telegram
+ * mehr, gilt die Kopie gleich als gescheitert.
+ */
+export const MIRROR_RETRY_MAX_SECONDS = 30;
+
+/** Wartezeit aus einer 429-Antwort von Telegram (GrammyError: error_code, parameters.retry_after), sonst undefined */
+export function telegramRetryAfter(error: unknown): number | undefined {
+  if (error === null || typeof error !== "object") return undefined;
+  const e = error as { error_code?: unknown; parameters?: { retry_after?: unknown } };
+  if (e.error_code !== 429) return undefined;
+  const seconds = e.parameters?.retry_after;
+  return typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+}
+
+/**
+ * Fehler von Telegram fürs Log (Issue #1049): Name, Fehlercode und
+ * Beschreibung von Telegram. Ohne Nachrichtentext (die Meldung des Fehlers
+ * fließt nicht ein) und mit maskierten Tokens; höchstens 160 Zeichen
+ * Beschreibung.
+ */
+export function telegramErrorDetail(error: unknown): string {
+  const name = errorName(error);
+  if (error === null || typeof error !== "object") return name;
+  const e = error as { error_code?: unknown; description?: unknown };
+  const code = typeof e.error_code === "number" ? String(e.error_code) : "";
+  const description = typeof e.description === "string"
+    ? maskTelegramTokens(e.description.replace(/\s+/g, " ").trim(), logSecretsFromEnv(process.env)).slice(0, 160)
+    : "";
+  const detail = [code, description].filter(Boolean).join(": ");
+  return detail ? `${name} ${detail}` : name;
+}
+
+/** Wartet ms Millisekunden; ein Abbruch beendet das Warten sofort */
+export function waitUnlessAborted(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
+export interface MirrorSender {
+  /** Ein Teil der Kopie; bei 429 einmal je Nachricht warten und noch einmal senden */
+  send(part: () => Promise<void>): Promise<void>;
+}
+
+/**
+ * Sendet die Teile einer Kopie nach Telegram (Issue #1049). Antwortet
+ * Telegram mit 429 und höchstens MIRROR_RETRY_MAX_SECONDS Wartezeit, wartet
+ * der erste solche Fall die Zeit ab und sendet den Teil noch einmal. Jeder
+ * weitere Fehler, auch ein zweites 429, geht an den Aufrufer. Nach einem
+ * Abbruch während des Wartens geht nichts mehr raus.
+ */
+export function createMirrorSender(options: {
+  wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  signal?: AbortSignal;
+  log: (m: string) => void;
+  where: string;
+}): MirrorSender {
+  const wait = options.wait ?? waitUnlessAborted;
+  let retried = false;
+  return {
+    async send(part) {
+      try {
+        await part();
+      } catch (e) {
+        const seconds = telegramRetryAfter(e);
+        if (retried || seconds === undefined || seconds > MIRROR_RETRY_MAX_SECONDS || options.signal?.aborted) throw e;
+        retried = true;
+        options.log(`Telegram drosselt die Kopie (${options.where}, ${telegramErrorDetail(e)}), neuer Versuch in ${seconds} s`);
+        await wait(seconds * 1000, options.signal);
+        if (options.signal?.aborted) throw e;
+        await part();
+      }
+    },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Anhänge spiegeln (Issue #72)
 // ---------------------------------------------------------------------------
@@ -996,8 +1088,6 @@ export const TELEGRAM_CAPTION_MAX = 1024;
 export const TELEGRAM_PHOTO_MAX_BYTES = 10 * 1_048_576;
 /** Telegram: Bots senden Dateien bis 50 MB; größere (Videos bis 95 MB) bleiben in der WebUI */
 export const TELEGRAM_UPLOAD_MAX_BYTES = 50 * 1_000_000;
-export const MIRROR_PARTIAL_TEXT =
-  "Die Nachricht ging nur teilweise nach Telegram. Nichts wurde verarbeitet, bitte noch einmal versuchen.";
 
 /** Eine Datei für Telegram */
 export interface MirrorFile {
@@ -1050,10 +1140,73 @@ export function attachmentMirrorPlan(
 }
 
 /**
+ * Sendet die Kopie einer Nachricht nach Telegram (Issue #72, #1049): Anhänge
+ * zuerst, dann Text in Teilen, zwischen den Teilen auf Stopp geprüft. Ein
+ * abgelehntes Foto geht als Dokument, nicht bei 429 oder 401. Ergebnis
+ * "sent" (alles da oder nichts zu senden), "failed" (nichts), "partial" (ein
+ * Teil), "rejected" (401) oder "aborted". Das Log nennt Code und Beschreibung
+ * von Telegram, nie den Text.
+ */
+async function sendMirrorPlan(o: {
+  deps: Pick<TelegramChatDeps, "sendPlain" | "sendFile" | "mirrorWait">;
+  plan: MirrorPlan;
+  files: { attachment: MessageAttachment; bytes: Uint8Array }[];
+  chatId: string;
+  topicId?: number;
+  signal?: AbortSignal;
+  wasAborted: () => boolean;
+  log: (m: string) => void;
+  conversationId: string;
+}): Promise<"sent" | "failed" | "partial" | "rejected" | "aborted"> {
+  const { deps, plan, files, chatId, topicId, wasAborted, log, conversationId } = o;
+  const sender = createMirrorSender({ wait: deps.mirrorWait, signal: o.signal, log, where: conversationId });
+  let sentParts = 0;
+  try {
+    for (const [i, step] of plan.files.entries()) {
+      if (wasAborted()) return "aborted";
+      if (step.as === "note") {
+        await sender.send(() => deps.sendPlain(chatId, step.caption, topicId));
+        sentParts++;
+        continue;
+      }
+      const { attachment, bytes } = files[i];
+      const file: MirrorFile = { bytes, name: attachment.name, mime: attachment.mime };
+      const as = step.as;
+      try {
+        await sender.send(() => deps.sendFile!(chatId, file, { as, caption: step.caption, threadId: topicId }));
+      } catch (e) {
+        // Foto abgelehnt (Maße, Format): als Dokument geht es meist trotzdem
+        if (as !== "photo" || wasAborted() || isTokenRejected(e) || telegramRetryAfter(e) !== undefined) throw e;
+        log(`Foto nach Telegram (${conversationId}) abgelehnt, sende als Dokument (${telegramErrorDetail(e)})`);
+        await sender.send(() => deps.sendFile!(chatId, file, { as: "document", caption: step.caption, threadId: topicId }));
+      }
+      sentParts++;
+    }
+    for (const chunk of plan.textChunks) {
+      if (wasAborted()) return "aborted";
+      await sender.send(() => deps.sendPlain(chatId, chunk, topicId));
+      sentParts++;
+    }
+    return "sent";
+  } catch (e) {
+    if (wasAborted()) return "aborted";
+    if (isTokenRejected(e)) {
+      log(`Telegram lehnt den Token ab (401), ${conversationId} läuft ohne Telegram weiter`);
+      return "rejected";
+    }
+    const total = plan.files.length + plan.textChunks.length;
+    log(`Spiegeln nach Telegram (${conversationId}) fehlgeschlagen nach ${sentParts} von ${total} Teilen (${telegramErrorDetail(e)}), Turn läuft ohne Kopie weiter`);
+    return sentParts > 0 ? "partial" : "failed";
+  }
+}
+
+/**
  * WebChat für Direktchat und Topics. Ablauf je Turn, alles unter dem
  * Telegram-Schlüssel (runCancelable, damit Stopp und /stop greifen):
- *  1. Haupt-Bot spiegelt „Du (Web): …" bzw. „Du (Terminal): …" als Klartext; scheitert das, endet
- *     der Turn ohne Speichern und ohne Claude-Aufruf
+ *  1. Haupt-Bot spiegelt „Du (Web): …" bzw. „Du (Terminal): …" als Klartext; bei 429 wartet
+ *     er einmal die genannte Zeit ab. Scheitert die Kopie trotzdem, läuft der Turn weiter
+ *     (Issue #1049): Hinweis im Browser, Vermerk mirror an der Antwort, Antwort und
+ *     Freigaben wie sonst auch in Telegram. Bei 401 läuft er ganz ohne Telegram (Issue #562)
  *  2. Claude-Aufruf in runExecution(Schlüssel, Agent): dieselbe Warteschlange
  *     wie ein Telegram-Turn desselben Agenten im selben Gespräch
  *  3. verbindlich: Nutzernachricht (msgId = ID aus dem ChatHub) speichern,
@@ -1230,41 +1383,14 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
           : files.length
             ? attachmentMirrorPlan(text, source, files.map(f => f.attachment))
             : { files: [], textChunks: mirrorChunks(text, source) };
-        let sentParts = 0;
-        try {
-          // Zwischen den Teilen prüfen: nach angenommenem Stopp geht kein weiterer Teil raus
-          for (const [i, step] of plan.files.entries()) {
-            if (wasAborted()) return aborted();
-            if (step.as === "note") {
-              await deps.sendPlain(chatId, step.caption, topicId);
-              sentParts++;
-              continue;
-            }
-            const { attachment, bytes } = files[i];
-            const file: MirrorFile = { bytes, name: attachment.name, mime: attachment.mime };
-            try {
-              await deps.sendFile!(chatId, file, { as: step.as, caption: step.caption, threadId: topicId });
-            } catch (e) {
-              // Foto abgelehnt (Maße, Format): als Dokument geht es meist trotzdem
-              if (step.as !== "photo" || wasAborted()) throw e;
-              log(`Foto nach Telegram (${conversationId}) abgelehnt, sende als Dokument (${errorName(e)})`);
-              await deps.sendFile!(chatId, file, { as: "document", caption: step.caption, threadId: topicId });
-            }
-            sentParts++;
-          }
-          for (const chunk of plan.textChunks) {
-            if (wasAborted()) return aborted();
-            await deps.sendPlain(chatId, chunk, topicId);
-            sentParts++;
-          }
-        } catch (e) {
-          if (wasAborted()) return aborted();
-          if (!isTokenRejected(e)) {
-            log(`Spiegeln nach Telegram (${conversationId}) fehlgeschlagen (${errorName(e)})`);
-            return { text: files.length && sentParts > 0 ? MIRROR_PARTIAL_TEXT : MIRROR_FAILED_TEXT, failed: true };
-          }
+        // Kopie gescheitert (Issue #1049): der Turn läuft trotzdem, die Antwortkarte trägt den Hinweis
+        const copy = await sendMirrorPlan({ deps, plan, files, chatId, topicId, signal, wasAborted, log, conversationId });
+        if (copy === "aborted") return aborted();
+        const mirrorIssue = copy === "failed" || copy === "partial" ? copy : undefined;
+        // Antwort, Freigaben und Rückfragen gehen dabei weiter wie sonst nach Telegram
+        if (mirrorIssue) await webSink.notice(mirrorIssue === "partial" ? MIRROR_PARTIAL_TEXT : MIRROR_FAILED_TEXT);
+        if (copy === "rejected") {
           // Token abgelehnt: Telegram ist für diesen Prozess aus, der Browser bleibt nutzbar
-          log(`Telegram lehnt den Token ab (401), ${conversationId} läuft ohne Telegram weiter`);
           mirror = false;
           telegramRejected = true;
           unregister();
@@ -1340,8 +1466,8 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
                 // Denkauftrag aus dem Telefonhörer (Issue #260): der Hinweis aufs Gespräch bleibt für den nächsten getippten Turn
                 // und Erinnerungen der Planungswerkzeuge (Motor api) kommen nur in der WebUI an (Issue #348)
                 ...(noTelegram ? { skipCallRecap: true } : {}),
-                // Nach 401 (Issue #562) ebenso nur in die WebUI, auch ohne Rückfragen über Telegram
-                ...(webOnly() ? { noTelegram: { conversationId } } : {}),
+                // Nach 401 (Issue #562) ebenso nur in die WebUI, ohne Rückfragen über Telegram und ohne Bauordner; sonst Bauordner (Dateien stellt turn-finish.ts zu), nur nicht für Job-Berichte (fremder Inhalt)
+                ...(webOnly() ? { noTelegram: { conversationId } } : jobReport ? {} : { buildFolder: true }),
                 onInfo: i => {
                   turnInfo = i;
                 },
@@ -1377,7 +1503,7 @@ export function createTelegramChat(deps: TelegramChatDeps): WebChat {
         if (!response.trim()) return { text: "" };
 
         const replyId = newWebMessageId();
-        const info = replyInfoFrom(agent, turnInfo);
+        const info: ReplyInfo = { ...replyInfoFrom(agent, turnInfo), ...(mirrorIssue ? { mirror: mirrorIssue } : {}) };
         // Gemeinsamer Abschluss (Issue #340): speichern, nach Telegram, Merk-Tags, /goal, dann
         // Konsultationen in der Nacharbeit und Rückfrage samt Fäden nach dem Veröffentlichen
         const commit = (deps.finishStages ?? createTurnStages)(

@@ -118,7 +118,7 @@ Account mode targets paid personal Pro/Ultra subscriptions, distinct from [Works
 
 Dollar budgets apply only to `apiKey`: agy defaults to $5 per day and $0.50 per run. For the global budget, tybo recommends `DAILY_API_BUDGET=8`; the default stays $5 per UTC day (Coordinated Universal Time). Account runs use subscription quotas; no token invoice, extra credits disabled, unknown measurements stay unknown.
 
-Only CLI 1.5.18, 1.5.20, 1.5.21, 1.5.24 and 1.5.25 on macOS are tested, with full access; tybo starts agy with its self-update switched off (`AGY_CLI_DISABLE_AUTO_UPDATE=1`). Background jobs with agy are outside this milestone, and side tasks such as summaries or the `/goal` judge never run on agy. [Setup and identity](docs/einrichtung.md#agy-anmeldung-und-grenzen), [tools and limits](docs/erweiterungen.md#agy-werkzeuge-und-betriebsgrenzen), [sessions and stop](docs/topic-sessions.md#agy-session-bindung-und-stop) (German; sources checked 1.12.2026).
+Only CLI 1.5.18, 1.5.20, 1.5.21, 1.5.24, 1.5.25 and 1.5.27 on macOS are tested, with full access; tybo starts agy with its self-update switched off (`AGY_CLI_DISABLE_AUTO_UPDATE=true`). Background jobs with agy are outside this milestone, and side tasks such as summaries or the `/goal` judge never run on agy. [Setup and identity](docs/einrichtung.md#agy-anmeldung-und-grenzen), [tools and limits](docs/erweiterungen.md#agy-werkzeuge-und-betriebsgrenzen), [sessions and stop](docs/topic-sessions.md#agy-session-bindung-und-stop) (German; sources checked 1.12.2026).
 
 ## tybo on your phone
 

@@ -7,6 +7,7 @@
 
 import type { RunTurnOptions, WebChat } from "./chat";
 import type { ReplyInfo } from "./store";
+import { MIRROR_FAILED_TEXT, MIRROR_PARTIAL_TEXT } from "./mirror-notice";
 
 export const FAKE_REPLY = [
   "## Antwort der Attrappe",
@@ -38,6 +39,8 @@ export interface FakeChatOptions {
   /** Im Prüf-Server keine vorgetäuschten Werkzeuge oder Gedanken anzeigen. */
   progress?: boolean;
   replyInfo?: Pick<ReplyInfo, "engine" | "model" | "accounting"> | ((conversationId: string, agent: string) => ReplyInfo);
+  /** Gescheiterte Kopie nach Telegram vortäuschen (Issue #1049): Hinweis im Browser und Vermerk an der Antwort */
+  mirror?: ReplyInfo["mirror"];
 }
 
 export function createFakeChat(options: FakeChatOptions = {}): WebChat {
@@ -69,6 +72,7 @@ export function createFakeChat(options: FakeChatOptions = {}): WebChat {
       running.set(conversationId, controller);
       const { signal } = controller;
       try {
+        if (options.mirror) await sink.notice(options.mirror === "partial" ? MIRROR_PARTIAL_TEXT : MIRROR_FAILED_TEXT);
         if (!(await wait(typeof delayMs === "function" ? delayMs(text) : delayMs, signal))) return { text: "", aborted: true };
         if (options.progress !== false) await sink.progress({ kind: "tool", text: "Read" });
         if (!(await wait(stepMs, signal))) return { text: "", aborted: true };
@@ -77,7 +81,8 @@ export function createFakeChat(options: FakeChatOptions = {}): WebChat {
         if (!(await wait(stepMs, signal))) return { text: "", aborted: true };
         // Angaben unter der Antwort (Issue #22): echte Dauer, als Modell die Attrappe selbst
         const reply = typeof options.reply === "function" ? options.reply(text) : options.reply ?? FAKE_REPLY;
-        return { text: reply, info: { agent, model: FAKE_MODEL, ...replyInfo, durationMs: Date.now() - startedAt } };
+        const mirror = options.mirror ? { mirror: options.mirror } : {};
+        return { text: reply, info: { agent, model: FAKE_MODEL, ...replyInfo, ...mirror, durationMs: Date.now() - startedAt } };
       } finally {
         if (running.get(conversationId) === controller) running.delete(conversationId);
       }

@@ -1,6 +1,7 @@
 /** Aufbau des Web-Servers; öffentliche Laufzeit- und Typ-Exporte bleiben hier erreichbar. */
 import { ChatHub } from "./chat";
 import { assertReviewConfig } from "./review-config";
+import { AppearanceStore } from "./appearance";
 import { createAskRoute } from "./ask";
 import { createCliToken } from "./cli-token";
 import type { WebConfig } from "./config";
@@ -166,8 +167,10 @@ export async function createWebServer(config: WebConfig, deps: WebServerDeps = {
   const voiceWizardRoutes = createVoiceWizardRoutes({ deps });
 
   const { pushRoutes, presenceRoute } = createPushRoutes({ pushApi, apnsApi, presence });
+  // Farbpalette (Issue #1055): neben den übrigen Daten der WebUI
+  const appearance = new AppearanceStore({ file: AppearanceStore.fileIn(store.dir), now: deps.now });
   const apiRoutes = { apis, deps, topicRoutes, voiceRoutes, callProbeRoutes, ttsRoutes, pushRoutes, presenceRoute,
-    messageRoutes, fileRoutes, chatRoutes, askRoute: askRoute.handle };
+    messageRoutes, fileRoutes, chatRoutes, askRoute: askRoute.handle, appearance };
   const context = { config, deps, accessState, callManager, hubs, presence, publicDir, uiVersion,
     fileRoutes, inboxRoute, speechRoutes, voiceRoutes, voiceWizardRoutes, voiceAgentRoutes, apiRoutes, log };
   let server: ReturnType<typeof startServerListener>;

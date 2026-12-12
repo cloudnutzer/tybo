@@ -54,7 +54,7 @@ function harness(reply: (request: EngineRequest) => Promise<Partial<EngineResult
     topicPurposes: () => ({}), topicName: async () => undefined, searchScope: () => "chat", ownChatIds: () => [],
     agent: () => undefined, overrides: () => "", consultation: () => "", profile: async () => "", core: async () => "",
     memory: async () => "", knowledge: async () => "", followUpKnowledge: async () => [], claudeNotes: async () => "",
-    agyRules: async () => "", recentIds: async () => [], similar: async () => [], memorySince: async () => "",
+    agyRules: async () => "", buildFolder: () => "", recentIds: async () => [], similar: async () => [], memorySince: async () => "",
     followUp: async () => ({ messages: [], facts: [] }), now: () => new Date(), timeZone: () => "UTC",
     recent: async (_chat, limit) => Array.from({ length: 32 }, (_, i) => ({
       chat_id: CHAT, role: i % 2 ? "assistant" as const : "user" as const,

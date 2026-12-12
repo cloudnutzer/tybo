@@ -52,6 +52,11 @@ export interface ReplyInfo {
   durationMs?: number;
   /** Abrechnung des damaligen Laufs; niemals aus der aktuellen Anmeldung ableiten. */
   accounting?: "usage" | "subscription";
+  /**
+   * Kopie der Nutzernachricht nach Telegram gescheitert bzw. nur teilweise
+   * angekommen (Issue #1049); der Turn lief trotzdem. Fehlt, wenn alles ankam.
+   */
+  mirror?: "failed" | "partial";
 }
 
 export interface StoredMessage extends ReplyInfo {
@@ -148,6 +153,7 @@ export function pickReplyInfo(value: unknown): ReplyInfo {
     info.durationMs = Math.round(v.durationMs);
   }
   if (v.accounting === "usage" || v.accounting === "subscription") info.accounting = v.accounting;
+  if (v.mirror === "failed" || v.mirror === "partial") info.mirror = v.mirror;
   return info;
 }
 

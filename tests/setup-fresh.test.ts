@@ -401,6 +401,7 @@ const RUN_A = [
   "n", // Sprache: Nein (Issue #251)
   "n", // WebUI: Nein
   "n", // Google-Kalender und Gmail: Nein (Issue #356)
+  "n", // Bauordner: Nein (Issue #1061)
   "j", // Autostart jetzt einrichten?
 ];
 
@@ -451,19 +452,20 @@ const RUN_B = [
   "3", // Nur auf diesem Rechner, keinen zusätzlichen Zugang einrichten
   "", // Speichern? (ändert nichts)
   "n", // Google-Kalender und Gmail: Nein (Issue #356)
+  "n", // Bauordner: Nein (Issue #1061)
   "j", // Autostart jetzt einrichten?
 ];
 
 describe("frischer Rechner: tybo setup bis zur ersten Antwort", () => {
   test("frische Einrichtung mit Vorschlagswerten im optionalen Schritt modelle schaltet Sessions ein", async () => {
     const guarded = await isolated(async () => {
-      // RUN_A endet mit Modelle, Sprache, WebUI, Google und Autostart.
+      // RUN_A endet mit Modelle, Sprache, WebUI, Google, Bauordner und Autostart.
       const answers = [
-        ...RUN_A.slice(0, -5),
+        ...RUN_A.slice(0, -6),
         "", // Jetzt einrichten? Vorschlag Ja
         ...Array<string>(10).fill(""), // sichtbare Modellfelder, agy bleibt ohne neue Wahl
         "", // Speichern? Vorschlag Ja
-        ...RUN_A.slice(-4),
+        ...RUN_A.slice(-5),
       ];
       const fresh = await runFresh("linux", answers);
       const env = await readEnvFile(fresh.ctx.envPath);
@@ -590,8 +592,8 @@ describe("frischer Rechner: tybo setup bis zur ersten Antwort", () => {
     expect(fresh.code).toBe(0);
     expect(fresh.left).toBe(0);
     expect(overview.complete).toBe(true);
-    // Semantische Suche übersprungen, Zugang vom Handy „nur dieser Rechner“: bleiben offen, ohne „fertig“ zu verhindern
-    expect(overview.open).toEqual(["suche", "sprache", "zugang", "google"]);
+    // Semantische Suche übersprungen, Zugang vom Handy „nur dieser Rechner“: bleiben offen, ohne „fertig“ zu verhindern; ebenso der abgelehnte Bauordner (Issue #1061)
+    expect(overview.open).toEqual(["suche", "sprache", "zugang", "google", "bauordner"]);
     expect(fresh.out).toContain("Kein zusätzlicher Zugang eingerichtet.");
     expect(fresh.out).toContain("Geprüft, unverändert: Zugang vom Handy");
     expect(check.ok).toBe(true);

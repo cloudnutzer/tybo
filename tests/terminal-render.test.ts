@@ -165,6 +165,13 @@ describe("Terminal-Steuerzeichen entschärfen", () => {
     const withCopy: Message = { ...m, copyText: "Aus copyText" };
     expect(formatMessage(withCopy, plain)).toContain("Aus copyText");
   });
+
+  test("Kopie nach Telegram gescheitert (Issue #1049): Hinweis unter der Antwort", () => {
+    const m: Message = { id: "1", role: "assistant", text: "Antwort", createdAt: "2026-12-08T10:00:00.000Z" };
+    expect(formatMessage({ ...m, mirror: "failed" }, plain)).toContain("[Kopie nach Telegram fehlgeschlagen, deine Nachricht steht nur hier.]");
+    expect(formatMessage({ ...m, mirror: "partial" }, plain)).toContain("[Kopie nach Telegram nur teilweise angekommen.]");
+    expect(formatMessage(m, plain)).not.toContain("Telegram");
+  });
 });
 
 describe("Rückfragen als nummerierte Auswahl (Issue #120)", () => {

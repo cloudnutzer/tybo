@@ -6,8 +6,10 @@
 import { describe, expect, test } from "bun:test";
 import { join, resolve } from "node:path";
 import { AGENT_TOKEN_MAP } from "../src/channels/telegram/identities";
+import { BUILD_FOLDER_ENV_NAMES } from "../src/lib/bauordner";
 import { ENV_NAME_PATTERN } from "../src/lib/env-file";
 import {
+  BUILD_FOLDER_KEY_PREFIX,
   catalogEntry,
   catalogGroup,
   isLockedKey,
@@ -83,5 +85,44 @@ describe("Katalog", () => {
   test("unbekannte Namen haben keine Gruppe (Einfügen am Dateiende)", () => {
     expect(catalogGroup("EIGENER_SCHLUESSEL")).toBeUndefined();
     expect(catalogGroup("OPENAI_API_KEY")).toBe("LLM-Anbieter");
+  });
+});
+
+// Issue #1061: Der Pfad des Bauordners entscheidet über Schreibrechte von
+// Claude Code. Einschalten und Pfad gehen deshalb nur über die Einrichtung am
+// Rechner, nie über die Schlüssel-Seite der WebUI.
+describe("Bauordner (Issue #1061)", () => {
+  const NAMES = ["TYBO_BAUORDNER", "TYBO_BAUORDNER_PFAD", "TYBO_BAUORDNER_PAKETE", "TYBO_BAUORDNER_BEFEHLE"];
+
+  test("gesperrt sind alle Variablen des Bauordners", () => {
+    for (const name of NAMES) expect(isLockedKey(name)).toBe(true);
+    // Was das Kernmodul liest, beginnt mit dem gesperrten Anfang: keine Variable rutscht an der Sperre vorbei
+    expect(BUILD_FOLDER_KEY_PREFIX).toBe("TYBO_BAUORDNER");
+    expect([...BUILD_FOLDER_ENV_NAMES].sort()).toEqual([...NAMES].sort());
+    for (const name of BUILD_FOLDER_ENV_NAMES) {
+      expect(name.startsWith(BUILD_FOLDER_KEY_PREFIX)).toBe(true);
+      expect(isValidKeyName(name)).toBe(true);
+      expect(isLockedKey(name)).toBe(true);
+    }
+  });
+
+  test("gesperrt ist auch jeder weitere Name mit diesem Anfang", () => {
+    for (const name of ["TYBO_BAUORDNER_NEU", "TYBO_BAUORDNER_PFAD_2", "TYBO_BAUORDNER_", "TYBO_BAUORDNERX", "TYBO_BAUORDNER2"]) {
+      expect(isLockedKey(name)).toBe(true);
+    }
+    // Eine Ausnahme für andere Namen hebt die Sperre nicht auf
+    const setup = new Set(["TELEGRAM_BOT_TOKEN", "WEB_PASSWORD"]);
+    for (const name of NAMES) expect(isLockedKey(name, setup)).toBe(true);
+  });
+
+  test("andere TYBO_*-Namen bleiben wie vorher", () => {
+    for (const name of ["TYBO_ENGINE", "TYBO_PROFILE", "TYBO_SUBPROCESS_ENV_ALLOW", "TYBO_BAU", "TYBO_BAUORDNE", "TYBO_BAU_ORDNER", "MEIN_TYBO_BAUORDNER", "X_TYBO_BAUORDNER_PFAD", "BAUORDNER"]) {
+      expect(isLockedKey(name)).toBe(false);
+    }
+    // Die bisherigen Sperren gelten unverändert
+    expect(isLockedKey("WEB_PASSWORD")).toBe(true);
+    expect(isLockedKey("TELEGRAM_BOT_TOKEN")).toBe(true);
+    expect(isLockedKey("TELEGRAM_BOT_TOKEN_NEU")).toBe(false);
+    expect(isLockedKey("ANTHROPIC_API_KEY")).toBe(false);
   });
 });

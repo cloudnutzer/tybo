@@ -208,14 +208,14 @@ describe("Aufbau", () => {
     const app = await openApp({ env: "" });
     const buttons = app.stepButtons();
     expect(buttons.map(b => b.attributes["data-step"])).toEqual([
-      "voraussetzungen", "telegram", "gruppe", "datenbank", "suche", "profil", "modelle", "sprache", "webui", "zugang", "google", "autostart", "pruefung",
+      "voraussetzungen", "telegram", "gruppe", "datenbank", "suche", "profil", "modelle", "sprache", "webui", "zugang", "google", "bauordner", "autostart", "pruefung",
     ]);
     expect(buttons[0].attributes["data-state"]).toBe("erledigt");
     expect(buttons[1].attributes["data-state"]).toBe("fehlt");
     expect(all(buttons[2]).map(n => n.textContent)).toContain("fehlt, optional");
     expect(buttons.filter(b => b.attributes["aria-current"] === "step").map(b => b.attributes["data-step"])).toEqual(["telegram"]);
     expect(app.view.state().current).toBe("telegram");
-    expect(app.text()).toContain("Schritt 2 von 13");
+    expect(app.text()).toContain("Schritt 2 von 14");
     expect(app.text()).toContain("Noch kein Telegram-Bot eingerichtet.");
     expect(htmlWrites).toEqual([]);
   });
@@ -342,11 +342,12 @@ describe("Testen und Speichern", () => {
     // Zurück zu den ausgelassenen offenen Schritten, nicht direkt zum Autostart
     expect(app.view.state().current).toBe("datenbank");
     const order: string[] = [];
-    for (let i = 0; i < 7 && app.button("next"); i++) {
+    // Acht Schritte bis zur Gesamtprüfung, seit Issue #1061 mit dem Bauordner
+    for (let i = 0; i < 8 && app.button("next"); i++) {
       await app.click("next");
       order.push(app.view.state().current);
     }
-    expect(order).toEqual(["suche", "profil", "modelle", "sprache", "google", "autostart", "pruefung"]);
+    expect(order).toEqual(["suche", "profil", "modelle", "sprache", "google", "bauordner", "autostart", "pruefung"]);
   });
 
   test("Issue #231: nach der WebUI kommt der Zugang vom Handy, ohne WebUI wird er übersprungen", async () => {

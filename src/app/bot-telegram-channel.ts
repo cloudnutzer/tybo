@@ -124,6 +124,8 @@ export function wireTelegramChannel(deps: BotTelegramChannelDeps) {
         currentMessageId: run.currentMessageId,
         foreignInput: run.foreignInput,
         onQuestion: run.onQuestion,
+        // Bauordner: finishTurn nimmt die Dateien aus der Antwort (turn-finish.ts)
+        buildFolder: true,
       }),
     typing,
     reply: (ctx, text) => ctx.reply(text),
@@ -209,7 +211,8 @@ export function wireTelegramChannel(deps: BotTelegramChannelDeps) {
       agentFor,
       turnHint: threadHint,
       runTurn: (ctx, prompt, chatId, agent, topicId, turn, hint, onQuestion, foreignInput, currentMessageId) =>
-        turns.askWithProgress(ctx, prompt, chatId, agent, topicId, { onInfo: turn.onInfo, onTools: turn.onTools, turnHint: hint, onQuestion, foreignInput, currentMessageId }),
+        // Bauordner: finishTurn nimmt die Dateien aus der Antwort (turn-finish.ts)
+        turns.askWithProgress(ctx, prompt, chatId, agent, topicId, { onInfo: turn.onInfo, onTools: turn.onTools, turnHint: hint, onQuestion, foreignInput, currentMessageId, buildFolder: true }),
       newTurn: turnInfoCollector,
       finishTurn,
       send: (ctx, response) => sendResponse(ctx, response),

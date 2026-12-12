@@ -132,6 +132,9 @@ export function formatMessage(m: Message, style: Style, fallbackAgent = ""): str
     const meta = [time, engine, sanitizeLine(m.model ?? ""), durationText(m.durationMs)].filter(Boolean).join(sep);
     head = [style.cyan(style.bold(agent ? agentLabel(agent) : BRAND.name)), meta].filter(Boolean).join(sep);
     body = renderTerminalMarkdown(typeof m.copyText === "string" ? m.copyText : stripControlTags(m.text), style);
+    // Kopie nach Telegram gescheitert (Issue #1049): Hinweis unter der Antwort
+    if (m.mirror === "failed") body += `\n${style.dim("[Kopie nach Telegram fehlgeschlagen, deine Nachricht steht nur hier.]")}`;
+    else if (m.mirror === "partial") body += `\n${style.dim("[Kopie nach Telegram nur teilweise angekommen.]")}`;
   } else {
     head = [style.red(style.bold("Fehler")), time].filter(Boolean).join(sep);
     body = sanitizeTerminal(m.text);

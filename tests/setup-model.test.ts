@@ -48,13 +48,14 @@ describe("Schrittliste", () => {
       "webui",
       "zugang",
       "google",
+      "bauordner",
       "autostart",
       "pruefung",
     ]);
   });
 
-  test("optional sind genau telegram, gruppe, suche, modelle, sprache, webui, zugang und google (Telegram seit Issue #228, zugang seit #231, sprache seit #251, google seit #356)", () => {
-    expect(SETUP_STEPS.filter(s => s.optional).map(s => s.id)).toEqual(["telegram", "gruppe", "suche", "modelle", "sprache", "webui", "zugang", "google"]);
+  test("optional sind genau telegram, gruppe, suche, modelle, sprache, webui, zugang, google und bauordner (Telegram seit Issue #228, zugang seit #231, sprache seit #251, google seit #356, bauordner seit #1061)", () => {
+    expect(SETUP_STEPS.filter(s => s.optional).map(s => s.id)).toEqual(["telegram", "gruppe", "suche", "modelle", "sprache", "webui", "zugang", "google", "bauordner"]);
     expect(getStep("telegram")!.description).toContain("Ohne Telegram erreichst du tybo über die WebUI");
   });
 
@@ -72,7 +73,7 @@ describe("Schrittliste", () => {
 
   test("Schritte ohne Schreiben und ohne Test sind die erwarteten", () => {
     expect(SETUP_STEPS.filter(s => !s.apply).map(s => s.id)).toEqual(["suche", "sprache", "google", "pruefung"]);
-    expect(SETUP_STEPS.filter(s => !s.test).map(s => s.id)).toEqual(["profil", "webui"]);
+    expect(SETUP_STEPS.filter(s => !s.test).map(s => s.id)).toEqual(["profil", "webui", "bauordner"]);
   });
 
   test("getStep findet Schritte, unbekannte nicht", () => {
@@ -159,16 +160,16 @@ describe("Gesamtstatus", () => {
     const o = overallStatus(steps, {});
     expect(o.complete).toBe(false);
     expect(o.missing).toEqual(["voraussetzungen", "datenbank", "profil", "autostart"]);
-    expect(o.open).toEqual(["telegram", "gruppe", "suche", "modelle", "sprache", "webui", "zugang", "google"]);
+    expect(o.open).toEqual(["telegram", "gruppe", "suche", "modelle", "sprache", "webui", "zugang", "google", "bauordner"]);
   });
 
   test("Pflicht erledigt, optionale übersprungen: fertig", () => {
     const o = overallStatus(
       steps,
       { voraussetzungen: "erledigt", telegram: "erledigt", datenbank: "erledigt", profil: "erledigt", autostart: "erledigt" },
-      ["gruppe", "suche", "modelle", "sprache", "webui", "zugang", "google"],
+      ["gruppe", "suche", "modelle", "sprache", "webui", "zugang", "google", "bauordner"],
     );
-    expect(o).toEqual({ complete: true, missing: [], open: [], skipped: ["gruppe", "suche", "modelle", "sprache", "webui", "zugang", "google"], channels: null });
+    expect(o).toEqual({ complete: true, missing: [], open: [], skipped: ["gruppe", "suche", "modelle", "sprache", "webui", "zugang", "google", "bauordner"], channels: null });
   });
 
   test("Pflichtschritt lässt sich nicht überspringen, teilweise zählt nicht", () => {
@@ -245,6 +246,8 @@ describe("Status auf leerer und fertiger Konfiguration", () => {
       zugang: "fehlt",
       // Ohne Google-Zugang (Issue #356): optional, offen
       google: "fehlt",
+      // Bauordner ist aus (Issue #1061): optional, offen
+      bauordner: "fehlt",
       autostart: "erledigt",
       pruefung: "erledigt",
     });

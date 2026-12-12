@@ -196,6 +196,7 @@ function setup(options: Options = {}) {
   const window: Record<string, any> = {
     document: { documentElement: { getAttribute: () => options.shell ? "ios" : null } },
     TYBO_BRAND,
+    TyboConversationFiles: { create: () => ({ select() {}, live() {} }) },
     isSecureContext: options.secure ?? true,
     navigator: {
       ...(options.serviceWorker ? { serviceWorker: options.serviceWorker } : {}),
@@ -498,6 +499,10 @@ describe("Vergleich der Version (Issue #111, Schritt 2)", () => {
     app.advance(1_000);
     await settle();
     expect(app.server.versionCalls).toBe(2);
+    // Nach 90 s im Hintergrund baut die Seite den Gesprächsstrom neu auf (Issue #1074);
+    // steht er, entfällt die Frist für den Verbindungsbalken
+    app.conversationSource().emit("open");
+    await settle();
     // Übrig bleibt nur der Timer auf kurz nach Mitternacht für die Zeitstempel (Issue #186)
     const atMidnight = (at: number) => { const d = new Date(at - 1000); return d.getHours() + d.getMinutes() + d.getSeconds() + d.getMilliseconds() === 0; };
     expect([...app.timers.values()].filter(t => !atMidnight(t.at))).toHaveLength(0);

@@ -26,7 +26,7 @@ import { abortAllExecutions, abortExecutions, blockExecutions, currentExecution,
 import type { SendAndRecordInput } from "../src/lib/outbox";
 import type { HistoryRow } from "../src/lib/store/types";
 import { ABORTED_TEXT, type RunTurnOptions, type TurnResult, type WebChat } from "../src/web/chat";
-import { createBotCommands } from "../src/web/bot-commands";
+import { COMMAND_MIRROR_REJECTED_TEXT, createBotCommands } from "../src/web/bot-commands";
 import { createTelegramLiveFeed, createTelegramSource } from "../src/web/bot-telegram";
 import {
   conversationSessionKey,
@@ -120,6 +120,8 @@ interface Ctx {
   core: () => Promise<string>;
   claudeStarted: number;
   mirrorFails: boolean;
+  /** Statt „Telegram weg“ dieser Fehler beim Spiegeln, etwa 401 */
+  mirrorError?: unknown;
   goalActive: boolean;
   resetResult: SessionResetResult;
   /** Vor jedem Spiegel-Teil abgewartet (Standard: sofort) */
@@ -234,6 +236,7 @@ async function start(options: { realReset?: boolean; realWebChat?: boolean; gate
     agentForTopic: (topicId: number) => (topicId === 443 ? "finance" : undefined),
     sendPlain: async (chatId: string, text: string, threadId?: number) => {
       await ctx.mirrorGate();
+      if (ctx.mirrorError) throw ctx.mirrorError;
       if (ctx.mirrorFails) throw new Error("Telegram weg");
       ctx.plain.push({ chatId, text, threadId });
     },
@@ -575,9 +578,23 @@ describe("/new aus dem Browser", () => {
     release();
   });
 
-  test("Spiegeln scheitert: keine Wirkung, Fehler im Verlauf", async () => {
+  // Issue #1049: Die Kopie nach Telegram verhindert keinen Befehl mehr
+  test("Spiegeln scheitert: Befehl wirkt trotzdem, Hinweis im Browser, kein Fehler", async () => {
     const ctx = await start();
     ctx.mirrorFails = true;
+    const sse = await listen(ctx, "topic-443");
+    await post(ctx, "topic-443", "/new");
+    await sse.settled();
+    await sse.close();
+    expect(ctx.resets).toEqual(["topic-443"]);
+    expect(ctx.saved.map(m => [m.role, m.content])).toEqual([["user", "/new"]]);
+    expect(sse.events.find(e => e.event === "notice")?.data.text).toBe(MIRROR_FAILED_TEXT);
+    expect(sse.events.some(e => e.event === "error")).toBe(false);
+  });
+
+  test("Token abgelehnt (401) beim Spiegeln: wie bisher keine Wirkung, Fehler im Verlauf", async () => {
+    const ctx = await start();
+    ctx.mirrorError = Object.assign(new Error("Unauthorized"), { error_code: 401, description: "Unauthorized" });
     const sse = await listen(ctx, "topic-443");
     await post(ctx, "topic-443", "/new");
     await sse.settled();
@@ -585,7 +602,7 @@ describe("/new aus dem Browser", () => {
     expect(ctx.resets).toEqual([]);
     expect(ctx.records).toEqual([]);
     expect(ctx.saved).toEqual([]);
-    expect(sse.events.find(e => e.event === "error")?.data.text).toBe(MIRROR_FAILED_TEXT);
+    expect(sse.events.find(e => e.event === "error")?.data.text).toBe(COMMAND_MIRROR_REJECTED_TEXT);
   });
 
   test("Session gerade belegt: Hinweis statt Reset-Meldung", async () => {

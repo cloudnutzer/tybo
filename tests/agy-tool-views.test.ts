@@ -156,7 +156,7 @@ test("Bereitschaft aus setup-env: --version mit bereinigter Umgebung, im Kontomo
   file(join(root, ".env"), "AGY_AUTH=apiKey\nGEMINI_API_KEY=synthetischer-schluessel\nTYBO_AGY_PATH=/attrappe/agy\n");
   const ctx = createSetupContext({ root, home, platform: "darwin", run: async (cmd, options) => {
     calls.push([...cmd]);
-    expect(options!.env).toEqual({ HOME: home, PATH: "/attrappe/bin", AGY_CLI_DISABLE_AUTO_UPDATE: "1" });
+    expect(options!.env).toEqual({ HOME: home, PATH: "/attrappe/bin", AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
     if (cmd[1] === "--log-file") {
       expect(options!.cwd).not.toBe(root); expect(options!.timeoutMs).toBe(15_000);
       return { code: 1, stdout: "", stderr: "Error: Please sign in to view available models. Launch the CLI without arguments to sign in.\n" };

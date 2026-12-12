@@ -69,7 +69,7 @@ function sources() {
     topicPurposes: () => ({}),
     searchScope: () => "chat", ownChatIds: () => [], topicName: async () => undefined,
     agent: () => undefined, overrides: () => "", consultation: () => "",
-    profile: async () => "Profil", core: async () => "Kern", claudeNotes: async () => "", agyRules: async () => "",
+    profile: async () => "Profil", core: async () => "Kern", claudeNotes: async () => "", agyRules: async () => "", buildFolder: () => "",
     memory: async query => { queries.memory.push(query); return { context: MEMORY, factIds: ["known"] }; },
     knowledge: async query => { queries.knowledge.push(query); return KNOWLEDGE; },
     followUpKnowledge: async query => {

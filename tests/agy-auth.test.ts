@@ -45,7 +45,7 @@ test("account gilt ausschließlich ausdrücklich und übernimmt keinen Schlüsse
     const auth = resolveAgyAuth({ ...base, AGY_AUTH: "account", GEMINI_API_KEY });
     expect(auth).toMatchObject({ mode: "account", source: "setting", keyPresent: false });
     expect(agyAuthSettingsArgs(auth)).toEqual(["--settings", '{"modelProvider":"","useG1Credits":false}']);
-    expect(withAgyAuth({ GEMINI_API_KEY: KEY }, auth)).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "1" });
+    expect(withAgyAuth({ GEMINI_API_KEY: KEY }, auth)).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
   }
 });
 
@@ -55,7 +55,7 @@ test("ungültige Einstellung blockiert ohne Rohwert, Länge, Präfix oder stille
     expect(auth).toMatchObject({ mode: null, source: "setting", problem: AGY_AUTH_INVALID, keyPresent: false });
     expect(() => agyAuthSettingsArgs(auth)).toThrow(AGY_AUTH_INVALID);
     expect(JSON.stringify(auth).includes(AGY_AUTH)).toBe(false);
-    expect(withAgyAuth({ GEMINI_API_KEY: KEY }, auth)).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "1" });
+    expect(withAgyAuth({ GEMINI_API_KEY: KEY }, auth)).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
   }
 });
 

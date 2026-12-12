@@ -100,7 +100,7 @@ describe("Eingabe und Umgebung", () => {
   test("Kontomodus: Selbst-Update aus, kein Schlüssel und kein zweiter Anmeldeweg, Eingabe unverändert", () => {
     const base = { PATH: "/bin", HOME: "/h", GH_TOKEN: "gh", GEMINI_API_KEY: "g", GOOGLE_API_KEY: "g2", AGY_AUTH: "apiKey", GOOGLE_CLOUD_PROJECT: "p", OPENAI_API_KEY: "o" };
     const env = agyHeadlessEnv(base);
-    expect(env).toEqual({ PATH: "/bin", HOME: "/h", GH_TOKEN: "gh", AGY_CLI_DISABLE_AUTO_UPDATE: "1" });
+    expect(env).toEqual({ PATH: "/bin", HOME: "/h", GH_TOKEN: "gh", AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
     expect(base.GEMINI_API_KEY).toBe("g");
   });
 });

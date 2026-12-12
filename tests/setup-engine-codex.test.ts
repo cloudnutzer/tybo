@@ -182,6 +182,7 @@ describe("tybo setup im Terminal: frischer Server, Motor erst im Schritt Modelle
     "n", // Sprache
     "n", // WebUI
     "n", // Google
+    "n", // Bauordner (optional, Issue #1061)
     "j", // Autostart
   ];
 
@@ -195,7 +196,7 @@ describe("tybo setup im Terminal: frischer Server, Motor erst im Schritt Modelle
     expect(prompter.left()).toBe(0);
     expect(r.out).toContain("Ohne Claude-Konto geht es mit einem anderen Motor, etwa Codex. Der Schritt Modelle kommt als nächster;");
     // Modelle direkt nach den Voraussetzungen, vor Telegram
-    expect(r.out.indexOf("Schritt 2 von")).toBe(r.out.indexOf("Schritt 2 von 12: Modelle und Fallback"));
+    expect(r.out.indexOf("Schritt 2 von")).toBe(r.out.indexOf("Schritt 2 von 13: Modelle und Fallback"));
     expect(r.out).toContain("Verbindungstest: bestanden. Codex 0.155.1 ist angemeldet.");
     const settings = JSON.parse(await readFile(ctx.settingsPath, "utf8"));
     expect(settings.engine).toEqual({ default: "codex" });

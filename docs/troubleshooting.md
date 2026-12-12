@@ -695,6 +695,37 @@ soll.
 **Danach:** `ps` zeigt einen Bot, und jede Nachricht bekommt genau eine
 Antwort.
 
+### „Kopie nach Telegram fehlgeschlagen“
+
+**Symptom:** Eine Nachricht aus der WebUI oder dem Terminal in den Direktchat
+oder ein Topic zeigt „Kopie nach Telegram fehlgeschlagen, die Nachricht steht
+nur hier“ (bzw. „nur teilweise angekommen“), unter der Antwort steht derselbe
+Hinweis. In Telegram fehlt „Du (Web): …“ ganz oder ab einem Teil, die Antwort
+des Agenten steht dort trotzdem.
+
+**Ursache:** Telegram hat die Kopie der Nachricht nicht angenommen. Häufig
+ist es die Drosselung in Gruppen (rund 20 Nachrichten je Minute): Ein langes
+Transkript geht in bis zu acht Teilen raus, mehrere davon kurz nacheinander
+überschreiten die Grenze. Bei 429 wartet der Bot einmal die von Telegram
+genannte Zeit (höchstens 30 Sekunden) ab und sendet weiter; scheitert es
+danach, gibt er auf. Seit Issue #1049 läuft der Turn trotzdem: Die Nachricht
+ist gespeichert, die Antwort kommt in WebUI und Telegram, Freigaben und
+Rückfragen gehen wie sonst auch über Telegram. Nichts muss neu geschickt
+werden. Nur bei 401 (Token abgelehnt) läuft der Turn ganz ohne Telegram
+(„Telegram lehnt den Token ab“).
+
+**Nachsehen:** Im Log steht Fehlercode und Beschreibung von Telegram, nie der
+Nachrichtentext:
+
+```bash
+grep "Spiegeln nach Telegram\|Telegram drosselt die Kopie" logs/telegram-relay.log | tail -5
+```
+
+`Error 429: Too Many Requests: retry after 35` heißt Drosselung mit längerer
+Wartezeit als 30 Sekunden, `Error 400: Bad Request: …` eine Ablehnung des
+Inhalts. Hält die Drosselung an, sendet in dieser Gruppe gerade etwas
+anderes viel (Routinen, Jobs, Meldungen).
+
 ---
 
 ## WebUI: Handy verloren oder alle Geräte abmelden
@@ -2678,7 +2709,7 @@ Stand 1.12.2026: agy ist mit `apiKey` und `account` als Motor freigegeben
 und wird nur dort genutzt, wo man ihn selbst wählt (`/motor agy`, WebUI).
 Der Prüfbericht `tybo pruefen` trennt Installation, Anmeldung, Zugang,
 Werkzeuge und Startbereitschaft. Für einen fehlenden Dienst-Suchpfad gibt es
-`TYBO_AGY_PATH`; geprüft sind die Stände 1.5.18, 1.5.20, 1.5.21, 1.5.24 und 1.5.25 des
+`TYBO_AGY_PATH`; geprüft sind die Stände 1.5.18, 1.5.20, 1.5.21, 1.5.24, 1.5.25 und 1.5.27 des
 Kommandozeilenprogramms (Command Line Interface, CLI) unter macOS. Kein
 automatisches agy-Update.
 
@@ -2709,7 +2740,7 @@ keine automatische Anmeldung aus.
 | Letzter Schlüsselstatus (`AGY_KEY_REJECTED`) | agy: GEMINI_API_KEY gesetzt, zuletzt abgelehnt. Schlüssel im Schritt Suche oder Sprache ersetzen; kein Wechsel zur Kontoanmeldung. | „Gesetzt“ beweist keine Gültigkeit. Der Status gehört zum jeweiligen Schlüssel. |
 | Schlüsselstatus unlesbar (`AGY_KEY_STATUS_UNREADABLE`) | agy: GEMINI_API_KEY gesetzt; letzter Schlüsselstatus nicht sicher lesbar. data/agy-key-status prüfen, Gültigkeit nicht geprüft. | Die lokale Ablage und ihre Leserechte prüfen lassen; daraus keine erfolgreiche Prüfung ableiten. |
 | Nicht angemeldet (`not_signed_in`) | agy nicht angemeldet: im Terminal `agy` starten und im Browser anmelden. | Kommt beim ersten Lauf ohne Anmeldung und im Prüfbericht unter „agy Anmeldung“. Im Terminal `agy` starten, im Browser mit dem Google-Konto anmelden, danach `tybo pruefen`. Bis dahin antwortet die nächste Stufe, ohne Ersatzstufen Claude Code. |
-| Version nicht geprüft | agy: nicht unterstützte Version 1.5.22; geprüft sind ausschließlich 1.5.18, 1.5.20, 1.5.21, 1.5.24 und 1.5.25 unter macOS. | Beispiel mit 1.5.22. agy auf einen geprüften Stand bringen oder auf eine Freigabe der neuen Version warten; tybo aktualisiert agy nicht. |
+| Version nicht geprüft | agy: nicht unterstützte Version 1.5.22; geprüft sind ausschließlich 1.5.18, 1.5.20, 1.5.21, 1.5.24, 1.5.25 und 1.5.27 unter macOS. | Beispiel mit 1.5.22. agy auf einen geprüften Stand bringen oder auf eine Freigabe der neuen Version warten; tybo aktualisiert agy nicht. |
 | Solladresse fehlt | AGY_ACCOUNT_EMAIL fehlt. Ohne Solladresse zeigt tybo pruefen das angemeldete Konto nur an; die Solladresse wählt kein Konto. | Optional `AGY_ACCOUNT_EMAIL` setzen, damit der Bericht das angemeldete Konto abgleicht. |
 | Identität ohne Anmeldeprüfung | Kontoidentität ohne Anmeldeprüfung nicht bekannt. tybo pruefen fragt agy nach der Anmeldung. | `tybo pruefen` ausführen; der Befund „agy Kontoidentität“ zeigt das Konto maskiert. |
 | Adresse nicht erkennbar | Angemeldet; die Adresse war nicht erkennbar. Im Terminal mit agy und /usage selbst nachsehen. | Warnung, kein Fehler. Ob agy die Adresse im Protokoll nennt, ist erst nach einer echten Anmeldung belegt. |

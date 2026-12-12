@@ -212,6 +212,8 @@ const FULL_RUN = [
   "n",
   // Google-Kalender und Gmail (optional, Issue #356)
   "n",
+  // Bauordner (optional, Issue #1061)
+  "n",
   // Autostart
   "j",
 ];
@@ -246,8 +248,8 @@ describe("tybo setup: Durchlauf", () => {
     expect(r.out).toMatch(/1\. Voraussetzungen\s+erledigt/);
     expect(r.out).toMatch(/2\. Telegram \(optional\)\s+fehlt/);
     expect(r.out).toMatch(/3\. Forum-Gruppe \(optional\)\s+fehlt/);
-    expect(r.out).toContain("13. Gesamtprüfung");
-    expect(r.out.indexOf("13. Gesamtprüfung")).toBeLessThan(r.out.indexOf("Schritt 1 von"));
+    expect(r.out).toContain("14. Gesamtprüfung");
+    expect(r.out.indexOf("14. Gesamtprüfung")).toBeLessThan(r.out.indexOf("Schritt 1 von"));
 
     // Verbindungstests mit Ergebnis, Gesamtprüfung am Ende
     expect(r.out).toContain("Verbindungstest: bestanden. Verbunden mit @test_bot");
@@ -275,7 +277,7 @@ describe("tybo setup: Durchlauf", () => {
     const before = await readFile(ctx.envPath, "utf8");
 
     // Nur noch die offenen optionalen Schritte werden angeboten
-    const prompter = scripted(["", "n", "n", "n", "n", "n", "n"]);
+    const prompter = scripted(["", "n", "n", "n", "n", "n", "n", "n"]);
     const r = await runWith({ mode: "all" }, ctx, prompter);
     expect(r.code).toBe(0);
     expect(prompter.left()).toBe(0);
@@ -287,13 +289,15 @@ describe("tybo setup: Durchlauf", () => {
       "Jetzt einrichten? [J/n] ",
       "Jetzt einrichten? [J/n] ",
       "Jetzt einrichten? [J/n] ",
+      "Jetzt einrichten? [J/n] ",
     ]);
-    expect(r.out).toContain("Schritt 1 von 6: Forum-Gruppe (optional)");
-    expect(r.out).toContain("Schritt 2 von 6: Semantische Suche (optional)");
-    expect(r.out).toContain("Schritt 3 von 6: Modelle und Fallback (optional)");
-    expect(r.out).toContain("Schritt 4 von 6: Sprache (optional)");
-    expect(r.out).toContain("Schritt 5 von 6: Zugang vom Handy (optional)");
-    expect(r.out).toContain("Schritt 6 von 6: Google-Kalender und Gmail (optional)");
+    expect(r.out).toContain("Schritt 1 von 7: Forum-Gruppe (optional)");
+    expect(r.out).toContain("Schritt 2 von 7: Semantische Suche (optional)");
+    expect(r.out).toContain("Schritt 3 von 7: Modelle und Fallback (optional)");
+    expect(r.out).toContain("Schritt 4 von 7: Sprache (optional)");
+    expect(r.out).toContain("Schritt 5 von 7: Zugang vom Handy (optional)");
+    expect(r.out).toContain("Schritt 6 von 7: Google-Kalender und Gmail (optional)");
+    expect(r.out).toContain("Schritt 7 von 7: Bauordner (optional)");
     expect(r.out).not.toContain("Bot-Token");
     expect(await readFile(ctx.envPath, "utf8")).toBe(before);
     // Gesamtprüfung läuft trotzdem mit den gespeicherten Werten
@@ -303,12 +307,12 @@ describe("tybo setup: Durchlauf", () => {
   test("erledigten Schritt auswählen: wird gezeigt, leere Eingaben behalten die Werte", async () => {
     const ctx = await linuxCtx({ env: FULL_ENV, profile: "# Testperson\n" });
     const before = await readFile(ctx.envPath, "utf8");
-    // Auswahl 2 = Telegram; Enter behält Token und Nutzer-ID; offen sind noch Semantische Suche, Sprache, Zugang vom Handy, Google und Autostart (alle abgelehnt)
-    const prompter = scripted(["2", "", "", "n", "n", "n", "n", "n"]);
+    // Auswahl 2 = Telegram; Enter behält Token und Nutzer-ID; offen sind noch Semantische Suche, Sprache, Zugang vom Handy, Google, Bauordner und Autostart (alle abgelehnt)
+    const prompter = scripted(["2", "", "", "n", "n", "n", "n", "n", "n"]);
     const r = await runWith({ mode: "all" }, ctx, prompter);
     expect(r.code).toBe(0);
     expect(prompter.left()).toBe(0);
-    expect(r.out).toContain("Schritt 1 von 6: Telegram");
+    expect(r.out).toContain("Schritt 1 von 7: Telegram");
     expect(r.out).toContain("Ist gesetzt. Enter behält den bisherigen Wert.");
     expect(r.out).toContain("Keine neuen Eingaben, alles bleibt, wie es ist.");
     // Gesetzte Werte werden nie angezeigt
@@ -380,6 +384,7 @@ const WEB_ONLY_RUN = [
   "n", // Sprache (Issue #251)
   "n", // Zugang vom Handy (Issue #231)
   "n", // Google-Kalender und Gmail (Issue #356)
+  "n", // Bauordner (Issue #1061)
   "j", // Autostart
 ];
 
@@ -395,7 +400,7 @@ describe("Issue #228: tybo setup ohne Telegram", () => {
     expect(env.WEB_ENABLED).toBe("true");
     // Die WebUI kommt direkt nach Telegram, vor Forum-Gruppe und Datenbank
     expect(r.out).toContain("Ohne Telegram brauchst du die WebUI, sonst erreicht dich tybo nirgends. Sie kommt als nächster Schritt.");
-    expect(r.out).toContain("Schritt 2 von 11: WebUI (optional)");
+    expect(r.out).toContain("Schritt 2 von 12: WebUI (optional)");
     expect(r.out).toContain("Ohne Telegram gibt es keine Forum-Gruppe: übersprungen.");
     expect(r.out.indexOf("WebUI (optional)")).toBeLessThan(r.out.indexOf("Forum-Gruppe (optional)\n"));
     expect(r.out).toContain("Alle Pflichtschritte sind erledigt.");
@@ -412,7 +417,7 @@ describe("Issue #228: tybo setup ohne Telegram", () => {
     const answers = [...WEB_ONLY_RUN];
     // WebUI: nein, dann „Trotzdem überspringen?“ ja
     answers.splice(2, 6, "n", "j");
-    answers.splice(answers.length - 3, 1); // ohne WebUI kommt der Zugang vom Handy ohne Frage
+    answers.splice(answers.length - 4, 1); // ohne WebUI kommt der Zugang vom Handy ohne Frage
     answers[answers.length - 1] = "n"; // Autostart ablehnen
     const prompter = scripted(answers);
     const r = await runWith({ mode: "all" }, ctx, prompter);
@@ -441,8 +446,8 @@ describe("Issue #228: tybo setup ohne Telegram", () => {
   test("Telegram halb eingerichtet und übersprungen: offen, auch mit WebUI", async () => {
     const env = FULL_ENV.split("\n").filter(l => !l.startsWith("TELEGRAM_USER_ID=")).join("\n");
     const ctx = await linuxCtx({ env, profile: "# Testperson\n" });
-    // Auswahl Enter, Telegram nein, Semantische Suche nein, Sprache nein, Zugang vom Handy nein, Google nein, Autostart nein
-    const prompter = scripted(["", "n", "n", "n", "n", "n", "n"]);
+    // Auswahl Enter, Telegram nein, Semantische Suche nein, Sprache nein, Zugang vom Handy nein, Google nein, Bauordner nein, Autostart nein
+    const prompter = scripted(["", "n", "n", "n", "n", "n", "n", "n"]);
     const r = await runWith({ mode: "all" }, ctx, prompter);
     expect(r.code).toBe(0);
     expect(prompter.left()).toBe(0);
@@ -474,8 +479,8 @@ describe("Gesamtprüfung schlägt fehl", () => {
 
   test("Durchlauf: gespeichertes Token ungültig, erneut eingeben, danach bestanden", async () => {
     const ctx = await staleTokenCtx();
-    // Auswahl Enter, Semantische Suche, Sprache, Zugang vom Handy, Google und Autostart ablehnen, dann Telegram erneut: neues Token, Nutzer-ID behalten, speichern
-    const prompter = scripted(["", "n", "n", "n", "n", "n", "e", NEW_TOKEN, "", ""]);
+    // Auswahl Enter, Semantische Suche, Sprache, Zugang vom Handy, Google, Bauordner und Autostart ablehnen, dann Telegram erneut: neues Token, Nutzer-ID behalten, speichern
+    const prompter = scripted(["", "n", "n", "n", "n", "n", "n", "e", NEW_TOKEN, "", ""]);
     const r = await runWith({ mode: "all" }, ctx, prompter);
     expect(r.code).toBe(0);
     expect(prompter.left()).toBe(0);
@@ -492,7 +497,8 @@ describe("Gesamtprüfung schlägt fehl", () => {
   test("Durchlauf: ungültiges Token übersprungen, Fehler steht in der Zusammenfassung", async () => {
     const ctx = await staleTokenCtx();
     const before = await readFile(ctx.envPath, "utf8");
-    const prompter = scripted(["", "n", "n", "n", "n", "n", "ü"]);
+    // Auswahl Enter, Semantische Suche, Sprache, Zugang vom Handy, Google, Bauordner und Autostart ablehnen, dann Telegram überspringen
+    const prompter = scripted(["", "n", "n", "n", "n", "n", "n", "ü"]);
     const r = await runWith({ mode: "all" }, ctx, prompter);
     expect(r.code).toBe(0);
     expect(prompter.left()).toBe(0);
@@ -544,7 +550,8 @@ describe("Eingaben deuten", () => {
     expect(parseSelection("2, 6 telegram")).toEqual(["telegram", "profil"]);
     expect(parseSelection("5 suche")).toEqual(["suche"]);
     expect(parseSelection("11 google")).toEqual(["google"]);
-    expect(parseSelection("13")).toBeNull();
+    expect(parseSelection("12 bauordner")).toEqual(["bauordner"]);
+    expect(parseSelection("14")).toBeNull();
     expect(parseSelection("quatsch")).toBeNull();
   });
 });

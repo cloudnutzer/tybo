@@ -193,7 +193,7 @@ describe("Übersicht und Schritte", () => {
     expect(res.headers.get("cache-control")).toBe("no-store");
     const { text, data } = await body(res);
     expect(data.steps.map((x: any) => x.id)).toEqual([
-      "voraussetzungen", "telegram", "gruppe", "datenbank", "suche", "profil", "modelle", "sprache", "webui", "zugang", "google", "autostart", "pruefung",
+      "voraussetzungen", "telegram", "gruppe", "datenbank", "suche", "profil", "modelle", "sprache", "webui", "zugang", "google", "bauordner", "autostart", "pruefung",
     ]);
     expect(data.steps.find((x: any) => x.id === "telegram")).toEqual({
       id: "telegram", title: "Telegram", optional: true, state: "erledigt", detail: "Token und Nutzer-ID sind gesetzt.",
@@ -442,8 +442,8 @@ describe("kein Claude-Aufruf, kein Autostart über „Speichern“", () => {
     expect(summary.items.find((i: any) => i.label === "Autostart")).toEqual({
       label: "Autostart", ok: false, optional: true, detail: "Noch kein Autostart über launchd. Kann bei „Fertig“ eingerichtet werden.",
     });
-    // Semantische Suche ohne Nachweis optional und offen (Issue #166); Sprache (Issue #251), Zugang vom Handy (Issue #231) und Google (Issue #356) optional und offen
-    expect(summary.items.filter((i: any) => !i.ok).map((i: any) => i.label)).toEqual(["Semantische Suche", "Sprache", "Zugang vom Handy", "Google-Kalender und Gmail", "Autostart"]);
+    // Semantische Suche ohne Nachweis optional und offen (Issue #166); Sprache (Issue #251), Zugang vom Handy (Issue #231), Google (Issue #356) und Bauordner (Issue #1061) optional und offen
+    expect(summary.items.filter((i: any) => !i.ok).map((i: any) => i.label)).toEqual(["Semantische Suche", "Sprache", "Zugang vom Handy", "Google-Kalender und Gmail", "Bauordner", "Autostart"]);
     expect(summary.items.find((i: any) => i.label === "Semantische Suche")).toMatchObject({ ok: false, optional: true });
     expect(summary.items.find((i: any) => i.label === "Telegram")).toMatchObject({ ok: true, optional: false });
     expect(s.ctx.providers.calls.some(c => c.method === "claudeProbe")).toBe(false);

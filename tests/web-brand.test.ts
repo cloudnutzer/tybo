@@ -79,9 +79,9 @@ describe("HTML-Dateien", () => {
     const html = await readFile(join(folder, file), "utf8");
     expect(html).toMatch(/<title>\{\{brand\.name\}\}[^<]*<\/title>/);
     expect(html).toMatch(/class="wordmark[^"]*">\{\{brand\.name\}\}</);
-    const brandAt = html.indexOf('<script src="/brand.js"></script>');
+    const brandAt = html.search(/<script src="\/brand\.js(\?v=\{\{ui\.version\}\})?"><\/script>/);
     expect(brandAt).toBeGreaterThan(0);
-    expect(brandAt).toBeLessThan(html.indexOf(`<script src="/${firstScript}" defer>`));
+    expect(brandAt).toBeLessThan(html.indexOf(`<script src="/${firstScript}`));
     expect(html).not.toMatch(OLD_NAMES);
   });
 
@@ -101,7 +101,8 @@ describe("HTML-Dateien", () => {
     // tybo-call-device: Einstellungen des Telefonhörers auf diesem Gerät (Issue #258)
     // tybo-sprachagent-gespraech: kein Speicher, Name der Web-Lock-Sperre für ein Gespräch je Browser (Issue #495)
     // tybo-sprachagent-wizard-neu: Eingaben eines neuen Wizard-Entwurfs, bevor es eine Kennung gibt (Issue #515)
-    expect(keys.sort()).toEqual(["tybo-call-device", "tybo-last-conversation", "tybo-push-device", "tybo-push-off-pending", "tybo-reload-drafts", "tybo-speech-device", "tybo-sprachagent-gespraech", "tybo-sprachagent-wizard-neu", "tybo-theme", "tybo-unread"]);
+    // tybo-palette: Farbpalette, lokale Kopie der Wahl beim Server (Issue #1055); tybo-orange ist kein Schlüssel, sondern eine Palette
+    expect(keys.filter(k => k !== "tybo-orange").sort()).toEqual(["tybo-call-device", "tybo-last-conversation", "tybo-palette", "tybo-push-device", "tybo-push-off-pending", "tybo-reload-drafts", "tybo-speech-device", "tybo-sprachagent-gespraech", "tybo-sprachagent-wizard-neu", "tybo-theme", "tybo-unread"]);
   });
 });
 

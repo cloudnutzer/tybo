@@ -1591,4 +1591,12 @@ describe("Oberfläche statisch (Issue #73)", () => {
     const rules = block.replace(/\/\*[\s\S]*?\*\//g, "");
     expect(rules).not.toMatch(/#[0-9a-f]{3,6}\b|animation|transition/i);
   });
+
+  test("style.css: Anhangliste höchstens ein Viertel des sichtbaren Bereichs, scrollt darüber (Hotfix #1071)", () => {
+    const start = css.indexOf(".attachment-list {");
+    const rule = css.slice(start, css.indexOf("}", start));
+    expect(start).toBeGreaterThan(0);
+    expect(rule).toContain("max-height: max(3.75rem, calc(var(--app-height, 100dvh) * 0.25));");
+    expect(rule).toContain("overflow-y: auto;");
+  });
 });

@@ -50,6 +50,17 @@ const VIEWPORT_SETTLE_MS = 300;
 /** Text, den der Server nach einem Stopp speichert (ABORTED_TEXT in src/web/chat.ts) */
 const STOPPED_TEXT = "Abgebrochen.";
 const RECONNECT_MAX_MS = 10_000;
+/** Balken „Verbindung unterbrochen“ erst nach dieser Frist ohne Verbindung (Issue #1074) */
+const CONNECTION_NOTICE_MS = 3000;
+/** Länger verborgen: auch eine scheinbar offene Leitung neu aufbauen, iOS legt sie oft stumm tot (Issue #1074) */
+const RESUME_STALE_MS = 30_000;
+/** Ein so junger Verbindungsversuch läuft noch; Sichtbar und pageshow kurz hintereinander bauen nicht doppelt auf */
+const RESUME_FRESH_MS = 2000;
+/** Text des Verbindungsbalkens bei Abriss des Ereignisstroms */
+const CONNECTION_LOST_TEXT = "Verbindung unterbrochen, verbinde neu";
+/** readyState einer EventSource */
+const EVENTS_OPEN = 1;
+const EVENTS_CLOSED = 2;
 /** Höchstzahl Rückfragen je Stand-Abfrage, wie MAX_CHOICE_SNAPSHOT in server.ts */
 const CHOICE_SNAPSHOT_MAX = 200;
 /** Kennung einer Rückfrage, wie CHOICE_ID_PATTERN in src/web/store.ts */
@@ -2258,11 +2269,30 @@ function messageElement(message, agent, ui) {
     name.textContent = agentLabel(speaker) || brandName();
     head.appendChild(name);
     item.appendChild(head);
+    // Kopie nach Telegram gescheitert (Issue #1049): Hinweis unter dem Inhalt, vor der Fußzeile
+    const mirrorNote = mirrorNoteText(message);
+    if (mirrorNote) {
+      const note = document.createElement("p");
+      note.className = "msg-mirror-note";
+      note.setAttribute("data-mirror", message.mirror);
+      note.textContent = mirrorNote;
+      item.appendChild(note);
+    }
     // Hinter dem Kopf, per CSS aber unter dem Inhalt (der Kopf steht mit order -1 davor)
     const foot = replyFooter(message);
     if (foot) item.appendChild(foot);
   }
   return item;
+}
+
+/**
+ * Hinweis an der Antwortkarte, wenn die eigene Nachricht nicht oder nur
+ * teilweise nach Telegram kam (Issue #1049, mirror an der Antwort). Leer ohne Angabe.
+ */
+function mirrorNoteText(message) {
+  if (message.mirror === "failed") return "Kopie nach Telegram fehlgeschlagen, deine Nachricht steht nur hier.";
+  if (message.mirror === "partial") return "Kopie nach Telegram nur teilweise angekommen, vollständig steht deine Nachricht nur hier.";
+  return "";
 }
 
 // ---------------------------------------------------------------------------
@@ -2715,6 +2745,108 @@ function consumeRecordingLink({ state, replaceHash }) {
 // Seite
 // ---------------------------------------------------------------------------
 
+/** Daten eines Server-Ereignisses als JSON; kaputt oder leer ergibt null. */
+function parseEventData(event) {
+  try {
+    return JSON.parse(event.data);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ereignisströme beim Öffnen der App (Issue #1074). iOS trennt Gesprächs- und
+ * Aktivitätsstrom im Hintergrund. Sichtbar, pageshow und online bauen ohne
+ * Wartezeit neu auf, wenn keine offene Leitung steht, nach langem Verbergen
+ * auch eine scheinbar offene. Der Balken „Verbindung unterbrochen“ erscheint
+ * erst, wenn nach CONNECTION_NOTICE_MS noch keine Verbindung steht.
+ */
+function createLiveResume({ state, el, showConnection, connectEvents, connectActivity }) {
+  let noticeTimer = null;
+  let noticeGeneration = 0;
+  let hiddenAt = null;
+  let eventsSince = 0;
+  let activitySince = 0;
+  let activityStarted = false;
+  const hidden = () => document.visibilityState === "hidden";
+
+  function clearNotice() {
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = null;
+  }
+
+  /** Ein laufender Timer bleibt: wiederholte Fehlschläge schieben die Frist nicht hinaus */
+  function scheduleNotice() {
+    if (noticeTimer || state.leaving) return;
+    const generation = state.generation;
+    noticeGeneration = generation;
+    noticeTimer = setTimeout(() => {
+      noticeTimer = null;
+      if (generation !== state.generation || state.leaving || state.connected) return;
+      // Verborgen zählt nicht: beim Zurückkehren beginnt die Frist neu
+      if (hidden()) return;
+      showConnection(CONNECTION_LOST_TEXT);
+    }, CONNECTION_NOTICE_MS);
+  }
+
+  /** Neuer Gesprächsstrom; der Balken-Timer eines anderen Gesprächs gilt nicht mehr */
+  function eventsStarted() {
+    if (noticeGeneration !== state.generation) clearNotice();
+    eventsSince = Date.now();
+  }
+
+  function activityConnecting() {
+    activityStarted = true;
+    activitySince = Date.now();
+  }
+
+  function markHidden() {
+    if (hiddenAt === null) hiddenAt = Date.now();
+  }
+
+  function resume() {
+    if (state.leaving || hidden()) return;
+    const now = Date.now();
+    const returning = hiddenAt !== null;
+    const stale = returning && now - hiddenAt >= RESUME_STALE_MS;
+    hiddenAt = null;
+    if (state.conversation) {
+      // Ein Balken aus der Zeit im Hintergrund gilt nicht: neue Frist ab jetzt.
+      // Bei online ohne Pause bleibt die laufende Frist.
+      if (returning) {
+        clearNotice();
+        if (el.connection.textContent === CONNECTION_LOST_TEXT) showConnection("");
+      }
+      const source = state.events;
+      const dead = !source || source.readyState === EVENTS_CLOSED;
+      const hanging = !state.connected && now - eventsSince >= RESUME_FRESH_MS;
+      if (dead || hanging || stale) {
+        state.reconnectDelay = 1000;
+        connectEvents();
+      }
+      if (!state.connected) scheduleNotice();
+    }
+    if (activityStarted) {
+      const source = state.activityEvents;
+      const dead = !source || source.readyState === EVENTS_CLOSED;
+      const hanging = (!source || source.readyState !== EVENTS_OPEN) && now - activitySince >= RESUME_FRESH_MS;
+      if (dead || hanging || stale) {
+        state.activityDelay = 1000;
+        connectActivity();
+      }
+    }
+  }
+
+  // Vor den übrigen Handlern von init(): pagehide merkt den Zeitpunkt, bevor die Ströme schließen
+  window.addEventListener("pagehide", markHidden);
+  window.addEventListener("pageshow", resume);
+  window.addEventListener("online", resume);
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => (hidden() ? markHidden() : resume()));
+  }
+  return { clearNotice, scheduleNotice, eventsStarted, activityConnecting };
+}
+
 /** Ältere Verlaufsseiten mit den Zuständen des offenen Gesprächs laden. */
 function createOlderMessageLoader({ state, el, isTelegram, renderMessages, api, showConnection, mergeMessages, syncMessages, unresolvedChoiceId }) {
   return async function loadOlder() {
@@ -2752,6 +2884,18 @@ function createOlderMessageLoader({ state, el, isTelegram, renderMessages, api, 
     // Rückfrage beim Server nicht lesbar: Stand nachholen, bei Fehlern mit neuem Versuch
     if (loaded.messages.some(m => m && unresolvedChoiceId(m)) && !state.syncTimer) void syncMessages();
   };
+}
+
+/**
+ * conversation-files.js fehlt oder brach ab (#1042): Eintrag in der Konsole und
+ * der Hinweis mit „Neu laden“ statt eines still verborgenen Knopfs „Dateien“.
+ * update.note ersetzt dort den Text „Neue Version“.
+ */
+function missingConversationFiles(update, showUpdate) {
+  console.error("tybo: conversation-files.js nicht geladen, der Knopf „Dateien“ bleibt aus. Neu laden holt die Datei erneut.");
+  update.note = "Ein Teil von " + brandName() + " wurde nicht geladen (Dateien).";
+  showUpdate();
+  return { select() {}, live() {} };
 }
 
 /** Dateiziel nachladen, begrenzt auf 20 Seiten; ein Gesprächswechsel beendet die Suche. */
@@ -3210,7 +3354,7 @@ function init() {
 
   const conversationFiles = window.TyboConversationFiles?.create({ api, fileCard,
     attachmentCard: file => fileCardElement(file, file.expired ? null : file.url, file.expired ? null : file.previewUrl), sourceLabel: noticeSourceLabel,
-    showMessage: entry => revealFileMessage(entry, { state, el, loadOlder, showConnection }) }) ?? { select() {}, live() {} };
+    showMessage: entry => revealFileMessage(entry, { state, el, loadOlder, showConnection }) }) ?? missingConversationFiles(state.update, showUpdate);
 
   // --- Anzeige ---------------------------------------------------------------
 
@@ -3747,6 +3891,8 @@ function init() {
    * Antworten, die erst nach einem Gesprächswechsel eintreffen, bleiben ohne Wirkung.
    */
   const loadOlder = createOlderMessageLoader({ state, el, isTelegram, renderMessages, api, showConnection, mergeMessages, syncMessages, unresolvedChoiceId });
+  const live = createLiveResume({ state, el, showConnection, connectEvents, connectActivity });
+  const parse = parseEventData;
 
   // --- Seitenleiste ---------------------------------------------------------
 
@@ -4833,7 +4979,7 @@ function init() {
         actions.appendChild(updateButton("Neu laden", true, () => reloadNow()));
         actions.appendChild(cancel);
       } else {
-        text.textContent = "Neue Version von " + brandName() + " verfügbar";
+        text.textContent = u.note || "Neue Version von " + brandName() + " verfügbar";
         actions.appendChild(updateButton("Neu laden", true, () => requestReload()));
       }
       note.replaceChildren(text, actions);
@@ -5785,7 +5931,9 @@ function init() {
 
   // --- Live-Ereignisse -------------------------------------------------------
 
-  function closeEvents() {
+  /** keepNotice: ein wartender Balken bleibt, der Ausfall dauert an (Neuaufbau) */
+  function closeEvents(keepNotice) {
+    if (!keepNotice) live.clearNotice();
     if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
     state.reconnectTimer = null;
     // Ein offener Wiederholungsversuch entfällt, das nächste open gleicht ab
@@ -5795,27 +5943,21 @@ function init() {
     state.connected = false;
   }
 
-  function parse(event) {
-    try {
-      return JSON.parse(event.data);
-    } catch {
-      return null;
-    }
-  }
-
   function connectEvents() {
-    closeEvents();
+    closeEvents(true);
     const conversation = state.conversation;
     if (!conversation || state.leaving) return;
     const generation = state.generation;
     const source = new EventSource("/api/conversations/" + conversation.id + "/events");
     state.events = source;
+    live.eventsStarted();
     const current = () => state.events === source && generation === state.generation;
 
     source.addEventListener("open", () => {
       if (!current()) return;
       state.reconnectDelay = 1000;
       state.connected = true;
+      live.clearNotice();
       // Nach einem Abbruch (etwa Neustart des Bots) kann eine neue Oberfläche da sein
       if (state.eventsLost) {
         state.eventsLost = false;
@@ -5896,7 +6038,8 @@ function init() {
       state.connected = false;
       state.eventsLost = true;
       if (state.leaving) return;
-      showConnection("Verbindung unterbrochen, verbinde neu");
+      // Balken erst nach der Frist (Issue #1074)
+      live.scheduleNotice();
       const delay = state.reconnectDelay;
       state.reconnectDelay = Math.min(delay * 2, RECONNECT_MAX_MS);
       state.reconnectTimer = setTimeout(async () => {
@@ -5979,6 +6122,7 @@ function init() {
     if (state.leaving) return;
     const source = new EventSource(ACTIVITY_EVENTS_PATH);
     state.activityEvents = source;
+    live.activityConnecting();
     const current = () => state.activityEvents === source;
     source.addEventListener("open", () => {
       if (!current()) return;

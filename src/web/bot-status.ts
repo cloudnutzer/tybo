@@ -13,7 +13,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { activeEngineCallCount, inspectEngine, type EngineId, type EngineStatus } from "../lib/engines";
-import { configuredEngine, agentEngineSetting, engineLabel, engineModelAndEffort, TOOL_STATUS_ENGINES, sessionModel } from "../lib/engine-choice";
+import { configuredEngine, agentEngineSetting, defaultEngineSetting, engineLabel, engineModelAndEffort, TOOL_STATUS_ENGINES, sessionModel } from "../lib/engine-choice";
 import { toAvailability } from "./bot-engines";
 import { activeExecutionCount } from "../lib/execution-context";
 import { detectSupervisor, RESTART_MARKER, requestRestart } from "../lib/restart-request";
@@ -24,6 +24,8 @@ import { currentIntakeView, intakeStatePath } from "../lib/telegram-intake";
 import { createToolParityInput, createToolParitySnapshot, toolGapsResponse, type ToolParitySnapshot } from "../lib/engines/tool-parity";
 import { getSettings } from "../lib/settings";
 import { inspectClaudePermissions } from "../lib/claude-permissions";
+import { buildFolderEngineText, commandSetting, currentBuildFolder, describeBuildFolder, runtimeBuildFolderContext, sandboxAvailability, BUILD_FOLDER_COMMANDS } from "../lib/bauordner";
+import type { BuildFolderStatusLine } from "./build-folder-status";
 import type { ClaudePermissions } from "./claude-permission-types";
 import {
   countResumableSessions,
@@ -113,12 +115,17 @@ export interface BotStatusDeps {
   /** Zustand des Telegram-Eingangs dieses Prozesses (Issue #562), Standard aus data/telegram-intake.json */
   telegramIntake(): Promise<TelegramIntakeStatus | null>;
   claudePermissions(): Promise<ClaudePermissions>;
+  /** Bauordner (Issue #1061), wie dieser Prozess ihn anwendet; Tests reichen eine Attrappe herein */
+  buildFolder(): Promise<BuildFolderStatusLine[]>;
+  /** Arbeitsordner der Chat-Aufrufe, Standard process.cwd(): nur dort gilt der Bauordner */
+  chatDir: string;
   now(): number;
 }
 
 export function createBotStatus(env: Env = process.env, overrides: Partial<BotStatusDeps> = {}): StatusPort {
   const root = overrides.projectRoot ?? (env.GO_PROJECT_ROOT || process.cwd());
   const home = overrides.home ?? env.HOME;
+  const chatDir = overrides.chatDir ?? process.cwd();
   const d: BotStatusDeps = {
     env,
     projectRoot: root,
@@ -149,6 +156,19 @@ export function createBotStatus(env: Env = process.env, overrides: Partial<BotSt
       if (!home) throw new Error("Benutzerordner für Claude-Dateirechte unbekannt");
       return inspectClaudePermissions({ root, home });
     },
+    buildFolder: async () => {
+      // Wie die Chat-Aufrufe: Werte aus der Umgebung dieses Prozesses, also der Stand seit dem letzten Start
+      if (!home) throw new Error("Benutzerordner für den Bauordner unbekannt");
+      const own = { ...env, HOME: home };
+      const state = currentBuildFolder(chatDir, own);
+      const sandbox = sandboxAvailability(runtimeBuildFolderContext(home, chatDir, own), commandSetting(env[BUILD_FOLDER_COMMANDS]));
+      const engine = defaultEngineSetting(undefined, true).engine;
+      return describeBuildFolder(state, {
+        sandboxAvailable: sandbox.available,
+        engineNote: state.active && engine !== "claude" ? buildFolderEngineText(engineLabel(engine)) : null,
+      });
+    },
+    chatDir,
     now: Date.now,
     ...overrides,
   };
@@ -211,6 +231,7 @@ export function createBotStatus(env: Env = process.env, overrides: Partial<BotSt
     },
     telegramIntake: () => d.telegramIntake(),
     claudePermissions: () => d.claudePermissions(),
+    buildFolder: () => d.buildFolder(),
     now: () => d.now(),
   };
 }

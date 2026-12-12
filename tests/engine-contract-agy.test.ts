@@ -66,7 +66,7 @@ describe("agy: Standardadapter und direkter Start", () => {
     fake.next({ events: ag.reply("Antwort") });
     expect(await createAgyEngine().run({ ...request(), prompt })).toMatchObject({ isError: false, modelStarted: true });
     expect(fake.spawns[0].cmd).toEqual(["agy", "--version"]);
-    expect(fake.spawns[0].env).toEqual({ HOME: scene.home, PATH: scene.env.PATH, AGY_CLI_DISABLE_AUTO_UPDATE: "1" });
+    expect(fake.spawns[0].env).toEqual({ HOME: scene.home, PATH: scene.env.PATH, AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
     expect(fake.command()).toEqual(["agy", "--settings", JSON.stringify({ modelProvider: "gemini", useG1Credits: false }),
       "--model", "gemini-4-neon", "--effort", "medium", "--input-format", "stream-json", "--output-format", "stream-json",
       "--dangerously-skip-permissions", "--mode", "accept-edits", "--print-timeout", "61s"]);

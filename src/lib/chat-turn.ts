@@ -37,7 +37,7 @@ import { observeConversation } from "./conversation-origin";
 import { classifyTurnTools } from "./turn-tools";
 import { fallbackReplyText, runFallbackChain, type FallbackResult } from "./fallback/chain";
 import { withTurnEmbedding } from "./prompt-embedding";
-import { buildPromptContext, buildResumePrompt, promptVariant, type PromptChannel, type PromptHandover } from "./prompt-builder";
+import { buildFolderPromptChanges, buildPromptContext, buildResumePrompt, promptVariant, type PromptChannel, type PromptHandover } from "./prompt-builder";
 import { storeOr } from "./store";
 import { finishSupabaseTurnBudget, withSupabaseTurnBudget } from "./supabase-request";
 import { sessionKeyFor } from "./store/message-rules";
@@ -517,6 +517,16 @@ export interface TurnOptions {
    * Rückfrage (EngineRequest.questions, Issue #348).
    */
   onQuestion?(question: TurnQuestion): void;
+  /**
+   * Bauordner (Issue #1061, Entscheidung 0035): Der Aufrufer nimmt
+   * [DATEI:]-Tags aus der Antwort und stellt die Dateien zu (takeBuildFiles in
+   * src/lib/bauordner-delivery.ts). Nur dann bekommt der Turn den Abschnitt
+   * zum Bauordner im Prompt und Claude Code die Rechte dafür
+   * (EngineRequest.buildFolder). Ohne Angabe (Konsultation, /board, Befehl,
+   * Denkauftrag, Job-Bericht, WhatsApp, jeder künftige Aufrufer) bleibt der
+   * Turn, wie er ohne Bauordner ist.
+   */
+  buildFolder?: boolean;
   deps?: Partial<ChatTurnDeps>;
 }
 
@@ -550,6 +560,7 @@ export async function prepareClaudeCall(
   channel?: PromptChannel, // Kanal der Antwort (Issue #358); fehlt er, gelten die Telegram-Regeln
   handoverReason: (session: BotSession) => HandoverReason = () => "changed",
   currentMessageId?: string,
+  buildFolder = false, // Bauordner für diesen Turn freigegeben (TurnOptions.buildFolder)
 ): Promise<{
   sessionKey: string;
   resumeId?: string;
@@ -586,6 +597,8 @@ export async function prepareClaudeCall(
       userMessage,
       chatId,
       engine,
+      agentName,
+      ...(buildFolder ? { buildFolder: true } : {}),
       sinceMs: session.memoryWatermark ?? session.startedAt,
       topicId,
       ...(channel ? { channel } : {}),
@@ -639,6 +652,7 @@ export async function prepareClaudeCall(
     topicId,
     ...(channel ? { channel } : {}),
     ...(handover ? { handover: promptHandover(handover) } : {}),
+    ...(buildFolder ? { buildFolder: true } : {}),
   }));
   return { sessionKey, resumeId: undefined, fullPrompt, apiSystem, apiPrompt, fallbackContext, memoryWatermark,
     expiredSession, handover, ...(shownFactIds ? { shownFactIds } : {}), ...(shownKnowledgeIds ? { shownKnowledgeIds } : {}) };
@@ -1059,7 +1073,7 @@ async function runStartedTurn(mode: TurnMode, opts: TurnOptions, claudeFinished:
     return "changed";
   };
   let { sessionKey, resumeId, fullPrompt, apiSystem, apiPrompt, fallbackContext, memoryWatermark, shownFactIds, shownKnowledgeIds, resumedSession, expiredSession, handover } =
-    await prepareClaudeCall(userMessage, chatId, agentName, topicId, sessionModel(current.model), d, engineId, opts.channel, reasonForHandover, opts.currentMessageId);
+    await prepareClaudeCall(userMessage, chatId, agentName, topicId, sessionModel(current.model), d, engineId, opts.channel, reasonForHandover, opts.currentMessageId, !!opts.buildFolder);
   // An die einmalige Entnahme gebunden; eine Notiz überlebt /stop, Fehler und Neuversuche.
   const contextSwitch = expiredSession?.expirationReason === "context";
   if (contextSwitch) await sink.notice("Neue Session, die Übergabe aus der alten ist dabei.");
@@ -1069,7 +1083,9 @@ async function runStartedTurn(mode: TurnMode, opts: TurnOptions, claudeFinished:
   let builtHandover = handover;
   let builtEngine = engineId;
   const needsFullPrompt = () => !promptIsFull || builtHandover !== handover
-    || promptVariant(builtEngine) !== promptVariant(current.engineId);
+    || promptVariant(builtEngine) !== promptVariant(current.engineId)
+    // Bauordner (Issue #1061): sein Abschnitt steht nur im Prompt für Claude Code
+    || (!!opts.buildFolder && buildFolderPromptChanges(builtEngine, current.engineId));
 
   const beginHandover = async (reason: HandoverReason) => {
     if (!d.isSessionModeEnabled()) return;
@@ -1107,6 +1123,8 @@ async function runStartedTurn(mode: TurnMode, opts: TurnOptions, claudeFinished:
     abortKey: sessionKey, // /stop kills this subprocess
     ...(opts.noTelegram ? { noTelegram: { conversationId: opts.noTelegram.conversationId } } : {}),
     ...(withQuestions ? { questions: true } : {}),
+    // Bauordner nur, wo der Aufrufer die Dateien aus der Antwort zustellt
+    ...(opts.buildFolder ? { buildFolder: true } : {}),
   });
   const streamCallbacks = {
     onToolStart: (toolName: string) => {
@@ -1217,6 +1235,7 @@ async function runStartedTurn(mode: TurnMode, opts: TurnOptions, claudeFinished:
       topicId,
       ...(opts.channel ? { channel: opts.channel } : {}),
       ...(handover ? { handover: promptHandover(handover) } : {}),
+      ...(opts.buildFolder ? { buildFolder: true } : {}),
     })));
     promptIsFull = true;
     builtHandover = handover;

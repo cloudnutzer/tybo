@@ -27,6 +27,10 @@ import { deferMemoryNotices, flushMemoryNotices, type MemoryNotices } from "./me
  *
  * Abbrüche erkennt der Kanal vorher: hier kommen nur Antworten an, die
  * gespeichert und gezeigt werden. Ohne grammY, Versand liefert der Kanal.
+ *
+ * Bauordner (Issue #1061): [DATEI: <pfad>] wird vor dem Speichern aus der
+ * Antwort genommen (src/lib/bauordner-delivery.ts). Die geprüften Dateien
+ * gehen zu Beginn von Stufe 3 in das Gespräch, also nach dem Text.
  */
 import { ABORT_REPLY, type TurnQuestion } from "./chat-turn";
 import { extractConsults, limitConsults, stripConsultTags, type ConsultRequest } from "./agent-consult";
@@ -36,6 +40,7 @@ import type { Message } from "./store/types";
 import type { TurnTools } from "./turn-tools";
 import { finishTopicHandoff, type TopicHandoffDeps } from "./topic-handoff";
 import { timed, withoutTurnTimer } from "./turn-timing";
+import { takeBuildFiles, type BuildFileDeps } from "./bauordner-delivery";
 
 /**
  * Antwort eines befragten Agenten festhalten. Ohne metadata die Angaben des
@@ -50,6 +55,8 @@ export type ConsultRunner = (invocation: ConsultRequest, keep: KeepConsulted) =>
 export interface TurnFinishDeps {
   /** Ersetzbare Konfiguration und Outbox für isolierte Übergabetests. */
   topicHandoff?: Partial<TopicHandoffDeps>;
+  /** Ersetzbarer Stand und Versand für Dateien aus dem Bauordner (Tests). */
+  buildFiles?: Partial<BuildFileDeps>;
   saveMessage(message: Message): Promise<unknown>;
   processIntents(text: string, tools: TurnTools | undefined, target: IntentTarget): Promise<unknown>;
   /** /goal des Gesprächs auf diese Antwort prüfen, ohne zu warten */
@@ -116,12 +123,13 @@ export interface TurnStages {
   consultations: ConsultRequest[];
   /** Stufe 2: Konsultationen nacheinander, mit run statt deps.invoke, wenn angegeben */
   consult(run?: ConsultRunner): Promise<void>;
-  /** true, wenn settle etwas zu tun hat (Quittung, Rückfrage oder Fäden) */
+  /** true, wenn settle etwas zu tun hat (Datei aus dem Bauordner, Quittung, Rückfrage oder Fäden) */
   settles: boolean;
   /**
-   * Stufe 3: erst Quittungen, dann die Rückfrage und die Fäden. Wirft nie wegen der
-   * Rückfrage; ein Fehler der Fäden-Erkennung kommt ohne Rückfrage sofort
-   * (synchron), sonst als abgelehntes Promise
+   * Stufe 3: erst Dateien aus dem Bauordner und Quittungen, dann die Rückfrage
+   * und die Fäden. Wirft nie wegen der Dateien oder der Rückfrage; ein Fehler
+   * der Fäden-Erkennung kommt ohne Datei und Rückfrage sofort (synchron), sonst
+   * als abgelehntes Promise
    */
   settle(): Promise<void>;
 }
@@ -132,7 +140,9 @@ export function createTurnStages(deps: TurnFinishDeps): (turn: FinishedTurn) => 
 
   return async turn => {
     const { chatId, topicId, agentName } = turn;
-    const reply = await finishTopicHandoff(turn, deps.topicHandoff);
+    // Dateien aus dem Bauordner: Tags heraus, bevor irgendetwas gespeichert oder gezeigt wird
+    const built = takeBuildFiles(await finishTopicHandoff(turn, deps.topicHandoff), deps.buildFiles);
+    const reply = built.reply;
     await timed("save", () => deps.saveMessage({ chat_id: chatId, role: "assistant", content: reply, metadata: turn.metadata }).then(() => {}));
 
     const target: IntentTarget = { chatId, topicId, origin: turn.origin ?? "Telegram" };
@@ -188,10 +198,12 @@ export function createTurnStages(deps: TurnFinishDeps): (turn: FinishedTurn) => 
         if (!runner) return;
         for (const invocation of consultations) await runner(invocation, keep);
       },
-      settles: !!question || !!turn.threads || notices.length > 0,
+      settles: !!question || !!turn.threads || notices.length > 0 || built.files.length > 0,
       settle() {
-        if (notices.length) return flushMemoryNotices(notices).then(settleRest);
-        return settleRest();
+        const rest = () => (notices.length ? flushMemoryNotices(notices).then(settleRest) : settleRest());
+        // Nach dem Text: Telegram hat ihn in Stufe 1 gesendet, die WebUI ruft settle nach dem Veröffentlichen
+        if (built.files.length) return built.deliver(turn).then(rest);
+        return rest();
       },
     };
 

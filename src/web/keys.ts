@@ -26,7 +26,7 @@
 
 import { BRAND } from "../brand";
 import { envValueProblem } from "./env-rules";
-import { catalogEntry, isLockedKey, isValidKeyName, KEY_CATALOG, OTHER_GROUP } from "./key-catalog";
+import { BUILD_FOLDER_KEY_PREFIX, catalogEntry, isLockedKey, isValidKeyName, KEY_CATALOG, OTHER_GROUP } from "./key-catalog";
 import type { ApiResult } from "./settings";
 
 export const KEY_EDIT_SWITCH = "WEB_ALLOW_KEY_EDIT";
@@ -49,6 +49,7 @@ export const KEYS_TEXT = {
   notConfigured: "Schlüssel sind nicht eingerichtet",
   invalidName: "Ungültiger Name. Erlaubt: Großbuchstaben, Ziffern und _, 2 bis 64 Zeichen, am Anfang ein Buchstabe",
   locked: "Diese Variable lässt sich nicht über die WebUI ändern. Bitte direkt in .env bearbeiten.",
+  lockedBuildFolder: `Der Bauordner lässt sich nicht über die WebUI ändern. Bitte am Rechner „${BRAND.cli} setup bauordner“ ausführen.`,
   readOnly: `Schlüssel sind schreibgeschützt. Zum Ändern WEB_ALLOW_KEY_EDIT=true in .env setzen und ${BRAND.name} neu starten.`,
   homeOnly: "Schlüssel ändern geht nur im Heimnetz. Von unterwegs sind sie nur lesbar.",
   invalidRequest: "Ungültige Anfrage. Erwartet: { \"value\": \"...\" }",
@@ -142,7 +143,10 @@ export function createKeysApi(port: KeysPort, log: (message: string) => void, op
     }
     if (!isValidKeyName(name)) return { status: 400, body: { error: KEYS_TEXT.invalidName } };
     // Gesperrt unabhängig vom Opt-in
-    if (locked(name)) return { status: 403, body: { error: KEYS_TEXT.locked, locked: true } };
+    if (locked(name)) {
+      // Bauordner (Issue #1061): Ein Eintrag von Hand in der .env legt den Ordner nicht an, der Schritt der Einrichtung schon
+      return { status: 403, body: { error: name.startsWith(BUILD_FOLDER_KEY_PREFIX) ? KEYS_TEXT.lockedBuildFolder : KEYS_TEXT.locked, locked: true } };
+    }
     const read = await readFile();
     if (read.error) return read.error;
     if (!editAllowed(read.file)) return { status: 403, body: { error: KEYS_TEXT.readOnly, editAllowed: false } };

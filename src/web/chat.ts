@@ -210,6 +210,7 @@ export const CALL_SOURCE = "call";
 export function toApiMessage(m: ApiMessageInput): ApiMessage {
   const { agent: _agent, model: _model, engine: _engine, durationMs: _durationMs, kind: _kind, source: _source, file: _file, speech, call, ...base } = m;
   delete base.accounting;
+  delete base.mirror;
   if (m.kind === "notice") {
     const source = typeof m.source === "string" && NOTICE_SOURCE_PATTERN.test(m.source) ? m.source : undefined;
     const file = pickNoticeFile(m.file);

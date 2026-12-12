@@ -42,7 +42,8 @@ describe("tybo setup --liste", () => {
     expect(r.out).toMatch(/8\. Sprache \(optional\)\s+fehlt/);
     expect(r.out).toMatch(/10\. Zugang vom Handy \(optional\)\s+fehlt/);
     expect(r.out).toMatch(/11\. Google-Kalender und Gmail \(optional\)\s+fehlt/);
-    expect(r.out).toMatch(/12\. Autostart\s+fehlt/);
+    expect(r.out).toMatch(/12\. Bauordner \(optional\)\s+fehlt/);
+    expect(r.out).toMatch(/13\. Autostart\s+fehlt/);
     // Keine Verbindungstests: weder Telegram noch Datenbank noch Claude-Probeaufruf
     const probes = ctx.providers.calls.map(c => c.method);
     expect(probes).not.toContain("telegramGetMe");

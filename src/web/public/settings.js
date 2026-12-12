@@ -28,6 +28,7 @@ const SETTINGS_TABS = [
   { id: "erinnerungen", label: "Erinnerungen", ready: true },
   // Web Push (Issue #225): nur mit push.js (vor settings.js geladen)
   ...(typeof createPushSettings === "function" ? [{ id: "benachrichtigungen", label: "Benachrichtigungen", ready: true }] : []),
+  { id: "farben", label: "Farben", ready: true },
   { id: "geraet", label: "Gerät", ready: true },
 ];
 /** Auswahlwerte, die kein Modellname sein können (Modellnamen haben keine Leerzeichen am Rand) */
@@ -396,6 +397,7 @@ const ROUTINE_STATE_TEXT = {
 };
 
 const SETTINGS_TEXT = {
+  paletteFailed: "Farben nicht gespeichert. Die bisherige Palette gilt weiter, bitte versuche es noch einmal.",
   fileInvalid: "config/settings.json ist ungültig. Bis sie repariert oder gelöscht ist, gilt die letzte gültige Fassung, und Speichern ist nicht möglich.",
   loadFailed: "Einstellungen konnten nicht geladen werden.",
   showingLast: "Angezeigt ist der zuletzt geladene Stand, er kann veraltet sein.",
@@ -492,6 +494,7 @@ const KEYS_TEXT = {
   homeOnly: "Schlüssel ändern geht nur im Heimnetz. Von unterwegs sind sie nur lesbar.",
   get lockedNote() { return "Zugang zu WebUI und Telegram lässt sich hier nicht ändern, nur in der .env oder im Terminal mit „" + window.TYBO_BRAND.cli + " setup\"."; },
   locked: "Nur direkt in der .env",
+  get lockedBuildFolder() { return "Nur am Rechner mit „" + window.TYBO_BRAND.cli + " setup bauordner“"; },
   get restartNote() { return "Geänderte Schlüssel wirken erst nach einem Neustart von " + window.TYBO_BRAND.name + "."; },
   pending: "Neustart ausstehend",
   empty: "Bitte einen Wert eingeben.",
@@ -1541,6 +1544,168 @@ function claudePermissionsSection(value, h, sectionNode) {
 }
 
 /**
+ * Bauordner (Issue #1061): nur Anzeige. Die Sätze kommen fertig vom Server;
+ * einschalten und den Ordner wählen geht allein am Rechner.
+ */
+function buildFolderSection(value, h, sectionNode) {
+  const hints = [
+    "Ein eigener Ordner, in dem Claude Code im Chat bauen darf. Einschalten und Ordner wählen geht nur am Rechner mit „" + window.TYBO_BRAND.cli + " setup bauordner“. Angezeigt ist der Stand seit dem letzten Start.",
+  ];
+  const children = [];
+  for (const line of Array.isArray(value) ? value.slice(0, 8) : []) {
+    if (!line || typeof line.label !== "string" || typeof line.text !== "string") continue;
+    const warn = line.level === "warn";
+    children.push(h("p", {
+      className: warn ? "actions-question settings-permission-warning" : "actions-hint",
+      "data-build-folder-level": warn ? "warn" : line.level === "off" ? "off" : "ok",
+      text: (warn ? "Hinweis: " : "") + line.label.slice(0, 60) + ": " + line.text.slice(0, 700),
+    }));
+  }
+  // Auch wenn keine Zeile brauchbar war: nie ein leerer Abschnitt
+  if (!children.length) children.push(h("p", { className: "actions-hint", text: "Der Stand des Bauordners ist gerade nicht ermittelbar." }));
+  return sectionNode("build-folder", "Bauordner", hints, children);
+}
+
+/** Variablen des Bauordners: gesperrt wie der Zugang, aber mit eigenem Hinweis (nur über die Einrichtung am Rechner) */
+function isBuildFolderKey(name) {
+  return typeof name === "string" && name.indexOf("TYBO_BAUORDNER") === 0;
+}
+
+/**
+ * Reiter „Farben“ (Issue #1055): Radiogruppe mit „Automatisch“ und allen
+ * Paletten aus theme.js. Eine Wahl wirkt sofort (theme.js setzt die Farben),
+ * dann speichert PUT /api/appearance sie beim Server, damit alle Geräte gleich
+ * aussehen. Scheitert das Speichern, gilt wieder die zuletzt bestätigte Wahl;
+ * nur die Antwort auf die jüngste Wahl zählt. Solange gespeichert wird, hält
+ * theme.js den Abgleich mit dem Server an. Ändert ein anderes Gerät die Wahl,
+ * zeichnet der offene Reiter neu.
+ * Rückgabe: { nodes(), open(), isBusy() }.
+ */
+function createColorsSettings({ deps, h, sectionNode, render, now, isVisible }) {
+  const palettes = window.WebTheme && window.WebTheme.palettes ? window.WebTheme.palettes : null;
+  /** confirmed: zuletzt vom Server bestätigte Wahl; release gibt den Abgleich wieder frei */
+  const state = { saving: false, saved: false, error: null, seq: 0, confirmed: null, release: null };
+
+  function redraw() {
+    if (!isVisible()) return;
+    const active = focusedKey();
+    render();
+    focusKey(active && active.startsWith("palette-") && palettes ? "palette-" + palettes.choice() : active);
+  }
+  if (palettes) palettes.onRemoteChange(() => {
+    state.saved = false;
+    state.error = null;
+    redraw();
+  });
+
+  async function choose(choice, focus) {
+    if (!palettes) return;
+    if (!state.saving) state.confirmed = palettes.choice();
+    const chosen = palettes.choose(choice);
+    const seq = ++state.seq;
+    state.saving = true;
+    state.error = null;
+    state.saved = false;
+    if (!state.release) state.release = palettes.hold();
+    render();
+    if (focus) focusKey("palette-" + chosen);
+    let res = null;
+    try {
+      res = await deps.api("PUT", "/api/appearance", { palette: chosen });
+    } catch {
+      res = null;
+    }
+    if (seq !== state.seq) return;
+    state.saving = false;
+    if (state.release) state.release();
+    state.release = null;
+    if (res && res.ok && res.data && typeof res.data.palette === "string") {
+      state.confirmed = palettes.normalize(res.data.palette);
+      if (state.confirmed !== palettes.choice()) palettes.choose(state.confirmed);
+      state.saved = true;
+    } else {
+      palettes.choose(state.confirmed);
+      state.error = (res && res.data && typeof res.data.error === "string" && res.data.error) || SETTINGS_TEXT.paletteFailed;
+    }
+    redraw();
+  }
+
+  function card(option, index, options) {
+    const checked = palettes.choice() === option.id;
+    const button = h("button", {
+      type: "button", id: "palette-" + option.id, className: "palette-option", role: "radio",
+      "aria-checked": String(checked), tabindex: checked ? "0" : "-1", "data-focus-key": "palette-" + option.id,
+      "aria-describedby": option.detail ? "palette-detail-" + option.id : undefined,
+    });
+    const swatches = h("span", { className: "palette-swatches", "aria-hidden": "true" });
+    for (const color of option.swatches) {
+      const dot = h("span", { className: "palette-swatch" });
+      // CSSOM statt style-Attribut: verträglich mit der Content-Security-Policy
+      if (dot.style && typeof dot.style.setProperty === "function") dot.style.setProperty("--swatch", color);
+      swatches.appendChild(dot);
+    }
+    button.appendChild(swatches);
+    const label = h("span", { className: "palette-text" }, [h("span", { className: "palette-name", text: option.name })]);
+    if (option.detail) label.appendChild(h("span", { className: "palette-detail", id: "palette-detail-" + option.id, text: option.detail }));
+    button.appendChild(label);
+    button.addEventListener("click", () => {
+      if (palettes.choice() !== option.id) void choose(option.id, false);
+    });
+    button.addEventListener("keydown", event => {
+      const steps = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+      let next = null;
+      if (event.key in steps) next = (index + steps[event.key] + options.length) % options.length;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = options.length - 1;
+      else if (event.key === " " || event.key === "Spacebar") next = index;
+      if (next === null) return;
+      event.preventDefault();
+      if (palettes.choice() === options[next].id) focusKey("palette-" + options[next].id);
+      else void choose(options[next].id, true);
+    });
+    return button;
+  }
+
+  function nodes() {
+    if (!palettes) {
+      return [sectionNode("palette", "Farben", [], [h("p", { className: "actions-hint", text: "Farben konnten nicht geladen werden. Bitte lade die Seite neu." })])];
+    }
+    const list = palettes.list();
+    const at = now();
+    const autoNow = list.find(p => p.id === palettes.effective(palettes.AUTO, at)) || list[0];
+    const until = new Date(palettes.season.until - 1).toLocaleDateString("de-DE", { day: "numeric", month: "numeric", year: "numeric", timeZone: "Europe/Berlin" });
+    const options = [
+      {
+        id: palettes.AUTO, name: "Automatisch", swatches: autoNow.swatches,
+        detail: palettes.season.active(at) ? "Jetzt " + autoNow.name + ", bis " + until + ", danach Standard" : "Standard, zu besonderen Zeiten eine Saisonpalette",
+      },
+      ...list.map(p => ({ id: p.id, name: p.name, swatches: p.swatches, detail: "" })),
+    ];
+    const group = h("div", { id: "palette-switch", className: "palette-grid", role: "radiogroup", "aria-label": "Farbpalette" });
+    options.forEach((option, index) => group.appendChild(card(option, index, options)));
+    const status = state.error
+      ? h("p", { className: "actions-error", role: "alert", text: state.error })
+      : h("p", { className: "actions-hint palette-status", role: "status", text: state.saving ? "Wird gespeichert …" : state.saved ? "Gespeichert. Deine anderen Geräte übernehmen die Farben, sobald sie wieder geöffnet werden." : "" });
+    return [
+      sectionNode("palette", "Farben", [
+        "Gilt für alle deine Geräte: Browser, installierte Web-App und iPhone-App. Hell oder Dunkel stellst du je Gerät unter „Gerät“ ein.",
+      ], [group, status]),
+    ];
+  }
+
+  return {
+    nodes,
+    /** Reiter geöffnet: alte Meldung nicht wieder zeigen; die Wahl selbst kommt aus theme.js */
+    open() {
+      if (state.saving) return;
+      state.saved = false;
+      state.error = null;
+    },
+    isBusy: () => state.saving,
+  };
+}
+
+/**
  * Baut die Einstellungsansicht in die vorhandenen Elemente aus index.html.
  * deps: { api(method, path, body), agentLabel(name), setTimeout, clearTimeout,
  * onTab(tab), logout(), now(), onAgentsChanged(data, { topicsChanged }), topicTitle(chatId, topicId) }.
@@ -1677,6 +1842,7 @@ function createSettingsView(deps) {
 
   const quietButton = createQuietButton(h);
   const appDevices = createAppDeviceSettings({ deps, h, errorText, render, focusKey, quietButton });
+  const colors = createColorsSettings({ deps, h, sectionNode, render, now, isVisible: () => state.open && state.tab === "farben" });
 
   // Bleibt beim Neuzeichnen stehen, damit die neue Position angesagt wird.
   const engineLive = h("p", { className: "visually-hidden settings-engine-live", "aria-live": "polite", "aria-atomic": "true" });
@@ -6082,7 +6248,7 @@ function createSettingsView(deps) {
     const children = [head];
     if (typeof k.description === "string" && k.description) children.push(h("p", { className: "settings-key-desc", text: k.description }));
     const notes = [];
-    if (locked) notes.push(KEYS_TEXT.locked);
+    if (locked) notes.push(isBuildFolderKey(k.name) ? KEYS_TEXT.lockedBuildFolder : KEYS_TEXT.locked);
     if (k.restartPending === true) notes.push(KEYS_TEXT.pending);
     if (notes.length) children.push(h("p", { className: "settings-key-desc settings-key-note", text: notes.join(" · ") }));
     const ed = keys.editors.get(k.name);
@@ -6151,7 +6317,7 @@ function createSettingsView(deps) {
     for (const [group, list] of groups) {
       const ul = h("ul", { className: "settings-keys settings-keys-edit", "aria-label": group });
       for (const key of list) ul.appendChild(keyRow(key));
-      const hints = list.some(x => x.locked === true) ? [KEYS_TEXT.lockedNote] : [];
+      const hints = list.some(x => x.locked === true && !isBuildFolderKey(x.name)) ? [KEYS_TEXT.lockedNote] : [];
       nodes.push(sectionNode("keys-" + group, group, hints, [ul]));
     }
     return nodes;
@@ -6724,7 +6890,7 @@ function createSettingsView(deps) {
         refresh,
       ]),
       statusFacts(st.data),
-      claudePermissionsSection(st.data.claudePermissions, h, sectionNode),
+      claudePermissionsSection(st.data.claudePermissions, h, sectionNode), buildFolderSection(st.data.buildFolder, h, sectionNode),
       engineStatusSection(st.data.engines),
       keysSection(st.data.keys),
       restartSection(),
@@ -6736,18 +6902,10 @@ function createSettingsView(deps) {
   function renderPanel() {
     el.notice.hidden = true;
     el.notice.textContent = "";
-    if (state.tab === "geraet") {
-      el.panel.replaceChildren(...devicePanel({ h, sectionNode, quietButton, focusKey, render, logout: deps.logout }));
-      return;
-    }
-    if (state.tab === "benachrichtigungen" && pushSettings) {
-      el.panel.replaceChildren(...pushSettings.nodes());
-      return;
-    }
-    if (state.tab === "status") {
-      el.panel.replaceChildren(...statusPanel());
-      return;
-    }
+    if (state.tab === "farben") return void el.panel.replaceChildren(...colors.nodes());
+    if (state.tab === "geraet") return void el.panel.replaceChildren(...devicePanel({ h, sectionNode, quietButton, focusKey, render, logout: deps.logout }));
+    if (state.tab === "benachrichtigungen" && pushSettings) return void el.panel.replaceChildren(...pushSettings.nodes());
+    if (state.tab === "status") return void el.panel.replaceChildren(...statusPanel());
     if (state.tab === "routinen") {
       const sections = state.data ? [retentionSection()] : [];
       if (state.data && state.data.effective && state.data.effective.proactive && state.data.inheritedModels && state.data.inheritedModels.proactive) sections.unshift(proactiveSection());
@@ -6755,14 +6913,8 @@ function createSettingsView(deps) {
       el.panel.replaceChildren(...(isStale() ? syncFailedNodes() : []), ...sections, ...routinesPanel());
       return;
     }
-    if (state.tab === "erinnerungen") {
-      el.panel.replaceChildren(...remindersPanel());
-      return;
-    }
-    if (state.tab === "schluessel") {
-      el.panel.replaceChildren(...keysPanel());
-      return;
-    }
+    if (state.tab === "erinnerungen") return void el.panel.replaceChildren(...remindersPanel());
+    if (state.tab === "schluessel") return void el.panel.replaceChildren(...keysPanel());
     if (!state.data) {
       if (isStale()) el.panel.replaceChildren(...syncFailedNodes());
       else if (state.loading) el.panel.replaceChildren(h("p", { className: "settings-empty", text: "Lädt …" }));
@@ -6820,6 +6972,7 @@ function createSettingsView(deps) {
     state.tab = SETTINGS_TABS.some(t => t.id === tab && t.ready) ? tab : "agenten";
     el.view.hidden = false;
     if (state.tab !== "status") stopStatusPoll();
+    if (state.tab === "farben" && (!wasOpen || previousTab !== "farben")) colors.open();
     // Schlüssel: beim Verlassen Felder leeren, beim Öffnen frisch laden (Issue #63)
     if (state.tab !== "schluessel" || !wasOpen) closeAllKeyEditors();
     if (state.tab === "schluessel" && (!wasOpen || previousTab !== "schluessel")) {
@@ -6919,6 +7072,7 @@ function createSettingsView(deps) {
     if (state.keys.editors.size || state.keys.pending.size) return true;
     if (pushSettings && pushSettings.isBusy()) return true;
     if (voiceClone && voiceClone.isBusy()) return true;
+    if (colors.isBusy()) return true;
     return false;
   }
 

@@ -100,6 +100,17 @@ export interface ClaudeOptions {
   lean?: boolean;
   /** Eigene strikte MCP-Liste; undefined lässt die CLI ihre bisherigen Quellen lesen. */
   mcpServers?: ClaudeMcpServers;
+  /**
+   * Bauordner (Issue #1061): JSON für --settings. Es kommt zu den
+   * Einstellungsdateien dazu und enthält nur Pfade, keine Geheimnisse.
+   * Hilfsaufrufe (lean) bekommen es nie.
+   */
+  settings?: string;
+  /**
+   * Bauordner: Datei, die Claude Code vor jedem Bash-Befehl einliest
+   * (CLAUDE_ENV_FILE). Gilt nur für Bash-Befehle, nicht für Claude Code selbst.
+   */
+  shellEnvFile?: string;
 }
 
 /** Anfrage an callClaudeStreaming: dazu Fortschritt und Leerlauf-Grenze */
@@ -282,6 +293,7 @@ function printModeFlags(format: "json" | "text" | "stream-json", o: ClaudeOption
     "--disallowedTools", PRINT_MODE_DISALLOWED_TOOLS.join(","),
     ...(o.resumeSessionId ? ["--resume", o.resumeSessionId] : []),
     ...(o.maxTurns ? ["--max-turns", o.maxTurns] : []),
+    ...(o.settings && !o.lean ? ["--settings", o.settings] : []),
     ...(o.lean ? leanCliArgs() : []),
   ];
 }
@@ -294,13 +306,17 @@ function printModeFlags(format: "json" | "text" | "stream-json", o: ClaudeOption
  * Befunde zurück (9.9.2026). Den API-Schlüssel setzt subprocessEnv nach
  * CLAUDE_AUTH, für alle drei Wege gleich.
  */
-function cliEnv(cwd: string, lean = false, logFilter = true, mcpServers?: ClaudeMcpServers): Record<string, string> {
+function cliEnv(cwd: string, lean = false, logFilter = true, mcpServers?: ClaudeMcpServers, shellEnvFile?: string): Record<string, string> {
   return { ...subprocessEnv({ cwd, home: homeDir, conversationKey: currentExecution()?.key,
-    mcpServers: lean ? {} : mcpServers, logFilter }), HOME: homeDir, PATH: process.env.PATH || "" };
+    mcpServers: lean ? {} : mcpServers, logFilter }), HOME: homeDir, PATH: process.env.PATH || "",
+    ...(shellEnvFile && !lean ? { CLAUDE_ENV_FILE: shellEnvFile } : {}) };
 }
 
 /** Hilfe läuft durch denselben Prozesskern: Zeitlimit, /stop und Herunterfahren gelten auch hier. */
-async function leanOptions(request: ClaudeOptions, cwd: string): Promise<ClaudeOptions | null> {
+async function leanOptions(given: ClaudeOptions, cwd: string): Promise<ClaudeOptions | null> {
+  // Bauordner (Issue #1061): Ein Hilfsaufruf bekommt dessen Rechte nie, auch wenn er
+  // am Ende doch voll läuft (Fortsetzen einer Session, CLI ohne die schlanken Schalter)
+  const request: ClaudeOptions = given.lean ? { ...given, settings: undefined, shellEnvFile: undefined } : given;
   if (!request.lean || request.resumeSessionId) return { ...request, lean: false };
   try {
     const lean = await checkLeanCliFlags(async () => {
@@ -397,7 +413,7 @@ export async function callClaude(request: ClaudeOptions): Promise<ClaudeResult> 
     {
       command: keepAwakeCommand([cliProgram, ...printModeFlags(format, options, model), ...mcpFlags], clock.os),
       cwd: workDir,
-      env: cliEnv(workDir, options.lean, !request.lean, options.mcpServers),
+      env: cliEnv(workDir, options.lean, !request.lean, options.mcpServers, options.shellEnvFile),
       input: request.prompt,
       timeoutMs: limitMs,
       abortKey: request.abortKey,
@@ -531,7 +547,7 @@ export async function callClaudeStreaming(request: ClaudeStreamOptions): Promise
     {
       command: keepAwakeCommand([cliProgram, ...printModeFlags("stream-json", options, model), ...mcpFlags], clock.os),
       cwd: workDir,
-      env: cliEnv(workDir, options.lean, !request.lean, options.mcpServers),
+      env: cliEnv(workDir, options.lean, !request.lean, options.mcpServers, options.shellEnvFile),
       input: request.prompt,
       timeoutMs: request.timeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
       idleTimeoutMs: request.idleTimeoutMs,

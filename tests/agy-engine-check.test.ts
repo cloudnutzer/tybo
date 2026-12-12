@@ -60,7 +60,7 @@ test("Pfad mit Leerzeichen bleibt ein Argument; nur PATH und HOME gelangen an di
   fake = installAgyFake({ env: { TYBO_AGY_PATH: "/fake/bin/agy test", PATH: "/fake/bin", HOME: "/fake/home", AGY_AUTH: "account", GEMINI_API_KEY: "test-secret", TYBO_SUBPROCESS_ENV_ALLOW: "GEMINI_API_KEY" } });
   await checkAgyVersion();
   expect(fake.spawns[0].cmd).toEqual(["/fake/bin/agy test", "--version"]);
-  expect(fake.spawns[0].env).toEqual({ PATH: "/fake/bin", HOME: "/fake/home", AGY_CLI_DISABLE_AUTO_UPDATE: "1" });
+  expect(fake.spawns[0].env).toEqual({ PATH: "/fake/bin", HOME: "/fake/home", AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
 });
 
 test("Cache teilt Abrufe und berücksichtigt TYBO_AGY_PATH, HOME, PATH, Frist und Verwerfen", async () => {

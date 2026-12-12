@@ -4,7 +4,7 @@
  * diese Liste; das Modell steht in src/setup/model.ts.
  *
  * Pflicht: voraussetzungen, datenbank, profil, autostart.
- * Optional (überspringbar): telegram, gruppe, suche, modelle, sprache, webui, zugang, google. „pruefung“ fasst am Ende
+ * Optional (überspringbar): telegram, gruppe, suche, modelle, sprache, webui, zugang, google, bauordner. „pruefung“ fasst am Ende
  * zusammen und schreibt nichts. Seit Issue #228 (Entscheidung 0021) gilt dazu
  * die Kanalregel aus ./channels.ts: Telegram oder WebUI muss eingerichtet
  * sein, halbes Telegram nie.
@@ -15,6 +15,7 @@ import { readSetupEnv, type SetupContext } from "./context";
 import { overallStatus, presentValue, registerTransientFields, type OverallStatus, type SetupStep, type SetupValues, type StatusItem, type StepId, type StepState } from "./model";
 import { accessPathValues, accessStep } from "./steps/access";
 import { autostartStep } from "./steps/autostart";
+import { buildFolderStep } from "./steps/bauordner";
 import { databaseStep, setupPath } from "./steps/database";
 import { modelsStep } from "./steps/models";
 import { prerequisitesStep } from "./steps/prerequisites";
@@ -37,6 +38,7 @@ const STEPS_BEFORE_CHECK: SetupStep[] = [
   webuiStep,
   accessStep,
   googleStep,
+  buildFolderStep,
   autostartStep,
 ];
 

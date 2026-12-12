@@ -60,6 +60,10 @@
  * Anbieter und ohne Job, gesteuert über Wörter im Satz (siehe dort). Dauer
  * je Phase nach dem Bauen: WEB_DEV_WIZARD_STEP_MS (Standard 2000).
  *
+ * Gescheiterte Kopie nach Telegram (Issue #1049) mit WEB_DEV_MIRROR=failed
+ * oder partial: Antworten in Telegram-Gesprächen kommen mit dem Hinweis im
+ * Browser und dem Vermerk an der Antwortkarte.
+ *
  * Beenden mit Ctrl+C oder: pkill -f scripts/web-dev.ts
  * Importiert src/bot.ts nicht, auch nicht über Umwege (tests/web-public.test.ts).
  */
@@ -136,6 +140,11 @@ if (process.env.WEB_DEV_PIPELINES_STALE === "1") {
 }
 
 let stop: () => Promise<void>;
+/** WEB_DEV_MIRROR=failed oder partial: Telegram-Gespräche zeigen den Hinweis einer gescheiterten Kopie (Issue #1049) */
+function devMirror(): { mirror?: "failed" | "partial" } {
+  const value = process.env.WEB_DEV_MIRROR;
+  return value === "failed" || value === "partial" ? { mirror: value } : {};
+}
 const askWaitMs = askTimeoutMs(process.env.WEB_ASK_TIMEOUT_MS);
 // Nur der Schein-Motor: gezielt schnelle oder langsame Antworten für Kurzbefehle.
 const delay = Number(process.env.WEB_DEV_CHAT_DELAY_MS);
@@ -203,7 +212,8 @@ if (process.env.WEB_DEV_DEMO === "1") {
         return () => listeners.delete(listener);
       },
     },
-    telegramChat: withDemoAutoTitle(createFakeChat(demoChatOptions), demoTopics, event => {
+    // WEB_DEV_MIRROR=failed|partial (Issue #1049): gescheiterte Kopie nach Telegram vortäuschen
+    telegramChat: withDemoAutoTitle(createFakeChat({ ...demoChatOptions, ...devMirror() }), demoTopics, event => {
       for (const listener of [...listeners]) listener(event);
     }),
     topics,

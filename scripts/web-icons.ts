@@ -33,6 +33,93 @@ export const MARK_COLORS = {
 } as const;
 
 /**
+ * Farben des Favicons: Kachel, Winkel und t, jeweils für helles und dunkles
+ * System. Standard ist die orange Kachel; im dunklen System die cremefarbene
+ * Kachel mit orangem Winkel.
+ */
+export interface FaviconColors {
+  light: { tile: string; chevron: string; letter: string };
+  dark: { tile: string; chevron: string; letter: string };
+}
+
+export const FAVICON_COLORS: FaviconColors = {
+  light: { tile: MARK_COLORS.orange, chevron: MARK_COLORS.cream, letter: MARK_COLORS.ink },
+  dark: { tile: MARK_COLORS.cream, chevron: MARK_COLORS.orange, letter: MARK_COLORS.ink },
+};
+
+/**
+ * Palette „Wald und Rot“ (Issue #1052, Zeichen nach Entscheidung vom
+ * 9.12.2026): Kachel Kaminrot, Winkel Creme, t Fast-Schwarz, ohne Umkehr im
+ * dunklen System. So sieht das rote Zeichen überall gleich aus (tybo.ai,
+ * iPhone-App). Das t erreicht auf Kaminrot nur 2,7:1; das ist bewusst so
+ * entschieden und die einzige Ausnahme von MARK_MIN_CONTRAST.
+ */
+export const WALD_ROT_RED = "#B3121E";
+const WALD_ROT_MARK = { tile: WALD_ROT_RED, chevron: MARK_COLORS.cream, letter: MARK_COLORS.ink };
+export const FAVICON_WALD_ROT_COLORS: FaviconColors = { light: WALD_ROT_MARK, dark: WALD_ROT_MARK };
+
+/**
+ * Favicons der Farbpaletten (Issue #1055): Kachel in der Akzentfarbe, Winkel
+ * und t in Creme oder Fast-Schwarz, je nachdem, was auf der Kachel mindestens
+ * 3:1 erreicht (wie beim Zeichen bevorzugt der Winkel Creme, das t Dunkel).
+ * Im dunklen System die cremefarbene Kachel mit Winkel in der Akzentfarbe,
+ * sofern die auf Creme 3:1 erreicht; sonst bleibt die Akzentkachel.
+ * „Wald und Rot“ hat feste Farben (FAVICON_WALD_ROT_COLORS).
+ * Standard und „tybo Orange“ nutzen favicon.svg. Die Akzente stehen auch in
+ * theme.js; tests/web-palette.test.ts prüft die Gleichheit.
+ */
+export const PALETTE_FAVICON_ACCENTS: Record<string, string> = {
+  "wald-rot": WALD_ROT_RED,
+  orchidee: "#FF5A1F",
+  poseidon: "#E2552A",
+  "mitternacht-gold": "#F7B733",
+  aubergine: "#FF2E88",
+  nachtgruen: "#FF7A1A",
+  kontrast: "#0037B3",
+};
+
+/** Mindestkontrast für Winkel und t auf der Kachel (Grafik nach WCAG 1.4.11) */
+export const MARK_MIN_CONTRAST = 3;
+
+function channel(v: number): number {
+  const s = v / 255;
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+}
+
+/** Kontrastverhältnis nach WCAG 2 */
+export function contrastRatio(a: string, b: string): number {
+  const lum = (hex: string) => {
+    const [r, g, bl] = rgb(hex).map(channel);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** Farbe für ein Teil des Zeichens: bevorzugt, wenn sie reicht, sonst die andere */
+function markOn(tile: string, preferred: string, other: string): string {
+  if (contrastRatio(preferred, tile) >= MARK_MIN_CONTRAST) return preferred;
+  return contrastRatio(other, tile) > contrastRatio(preferred, tile) ? other : preferred;
+}
+
+export function paletteFaviconColors(accent: string): FaviconColors {
+  const { cream, ink } = MARK_COLORS;
+  const light = { tile: accent, chevron: markOn(accent, cream, ink), letter: markOn(accent, ink, cream) };
+  const dark = contrastRatio(accent, cream) >= MARK_MIN_CONTRAST ? { tile: cream, chevron: accent, letter: ink } : { ...light };
+  return { light, dark };
+}
+
+/** Farben des Favicons einer Palette; feste Farben gehen vor der Ableitung */
+export function faviconColorsFor(id: string): FaviconColors {
+  if (id === "wald-rot") return FAVICON_WALD_ROT_COLORS;
+  return paletteFaviconColors(PALETTE_FAVICON_ACCENTS[id]);
+}
+
+export function paletteFaviconFile(id: string): string {
+  return `favicon-${id}.svg`;
+}
+
+/**
  * Maße eines Schnitts auf dem Raster 0..view, alle als Mittellinien von
  * Strichen der Stärke stroke mit runden Enden. Der Winkel: Spitze bei
  * (tipX, tipY), zwei Arme unter 45 Grad, je arm nach links oben und links
@@ -91,6 +178,7 @@ export const ICON_FILES: IconFile[] = [
 export const TOUCH_ICON: IconFile = { name: "apple-touch-icon.png", size: 180, variant: "maskable" };
 
 export const FAVICON_FILE = "favicon.svg";
+export const FAVICON_WALD_ROT_FILE = "favicon-wald-rot.svg";
 
 const SAMPLES = 8;
 
@@ -222,13 +310,28 @@ export function markPaths(m: MarkGeometry): { chevron: string; letter: string } 
   return { chevron, letter: stem + bar };
 }
 
-/** Inhalt von favicon.svg: Kleinschnitt, im dunklen System cremefarbene Kachel mit orangem Winkel */
-export function faviconSvg(): string {
+/** Nur die Regeln, deren Farbe sich im dunklen System ändert */
+function darkRules(colors: FaviconColors): string {
+  const parts: string[] = [];
+  if (colors.dark.tile !== colors.light.tile) parts.push(`.g{fill:${colors.dark.tile}}`);
+  if (colors.dark.chevron !== colors.light.chevron) parts.push(`.w{fill:${colors.dark.chevron}}`);
+  if (colors.dark.letter !== colors.light.letter) parts.push(`.t{fill:${colors.dark.letter}}`);
+  return parts.join("");
+}
+
+/**
+ * Inhalt eines Favicons: Kleinschnitt mit Umschaltung für das dunkle System.
+ * Ohne Argument favicon.svg (orange Kachel, im dunklen System cremefarbene
+ * Kachel mit orangem Winkel).
+ */
+export function faviconSvg(colors: FaviconColors = FAVICON_COLORS): string {
   const m = MARK_SMALL;
-  const { orange, cream, ink } = MARK_COLORS;
   const { chevron, letter } = markPaths(m);
+  const { tile, chevron: wing, letter: ink } = colors.light;
+  // Ohne Umschaltung (Akzentkachel auch im dunklen System) keine leere Media-Regel
+  const dark = darkRules(colors);
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${m.view} ${m.view}">`
-    + `<style>.g{fill:${orange}}.w{fill:${cream}}.t{fill:${ink}}@media (prefers-color-scheme:dark){.g{fill:${cream}}.w{fill:${orange}}}</style>`
+    + `<style>.g{fill:${tile}}.w{fill:${wing}}.t{fill:${ink}}${dark ? `@media (prefers-color-scheme:dark){${dark}}` : ""}</style>`
     + `<rect class="g" width="${m.view}" height="${m.view}" rx="${m.tileRadius}"/><path class="w" d="${chevron}"/><path class="t" d="${letter}"/></svg>\n`;
 }
 
@@ -345,4 +448,8 @@ if (import.meta.main) {
   }
   await writeFile(join(PUBLIC_DIR, FAVICON_FILE), faviconSvg());
   console.log(`${FAVICON_FILE} geschrieben`);
+  for (const id of Object.keys(PALETTE_FAVICON_ACCENTS)) {
+    await writeFile(join(PUBLIC_DIR, paletteFaviconFile(id)), faviconSvg(faviconColorsFor(id)));
+    console.log(`${paletteFaviconFile(id)} geschrieben`);
+  }
 }

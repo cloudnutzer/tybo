@@ -231,6 +231,14 @@ function assetTable(setupDir: string, webDir: string): Record<string, [string, s
     "/style.css": [webDir, "style.css"],
     "/theme.js": [webDir, "theme.js"],
     "/favicon.svg": [webDir, "favicon.svg"],
+    // Favicons der Farbpaletten (Issue #1055), theme.js setzt sie je Palette
+    "/favicon-wald-rot.svg": [webDir, "favicon-wald-rot.svg"],
+    "/favicon-orchidee.svg": [webDir, "favicon-orchidee.svg"],
+    "/favicon-poseidon.svg": [webDir, "favicon-poseidon.svg"],
+    "/favicon-mitternacht-gold.svg": [webDir, "favicon-mitternacht-gold.svg"],
+    "/favicon-aubergine.svg": [webDir, "favicon-aubergine.svg"],
+    "/favicon-nachtgruen.svg": [webDir, "favicon-nachtgruen.svg"],
+    "/favicon-kontrast.svg": [webDir, "favicon-kontrast.svg"],
     "/apple-touch-icon.png": [webDir, "apple-touch-icon.png"],
   };
 }

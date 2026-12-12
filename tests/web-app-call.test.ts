@@ -160,6 +160,7 @@ function setup(options: Options = {}) {
   const window: Record<string, any> = {
     ...harness.win,
     TYBO_BRAND,
+    TyboConversationFiles: { create: () => ({ select() {}, live() {} }) },
     ...(options.worklet === false ? { AudioContext: class {} } : {}),
     ...(options.recorder ? { MediaRecorder: FakeMediaRecorder } : {}),
     localStorage: {
@@ -531,10 +532,10 @@ describe("Knopf „Telefonhörer“: Sichtbarkeit und Sperren", () => {
   });
 
   test("HTML: Knopf neben „Sprechen“ mit Namen für Screenreader und inline SVG, Ansicht an der Stelle des Sprechmodus, call.js nach speech.js und vor app.js", () => {
-    expect(html).toContain('<script src="/call.js" defer></script>');
-    expect(html.indexOf('src="/speech.js"')).toBeLessThan(html.indexOf('src="/call.js"'));
-    expect(html.indexOf('src="/call.js"')).toBeLessThan(html.indexOf('src="/settings.js"'));
-    expect(html.indexOf('src="/call.js"')).toBeLessThan(html.indexOf('src="/app.js"'));
+    expect(html).toContain('<script src="/call.js?v={{ui.version}}" defer></script>');
+    expect(html.indexOf('src="/speech.js?')).toBeLessThan(html.indexOf('src="/call.js?'));
+    expect(html.indexOf('src="/call.js?')).toBeLessThan(html.indexOf('src="/settings.js?'));
+    expect(html.indexOf('src="/call.js?')).toBeLessThan(html.indexOf('src="/app.js?'));
     const button = html.match(/<button type="button" id="call"[^>]*>\s*<svg[^>]*aria-hidden="true">/)![0];
     expect(button).toContain('class="round-button call"');
     expect(button).toContain('aria-label="Mit {{brand.name}} telefonieren"');

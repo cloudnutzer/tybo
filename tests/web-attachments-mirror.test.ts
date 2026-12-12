@@ -225,7 +225,8 @@ describe("Spiegel im Turn", () => {
     expect(rec.turns).toHaveLength(1);
   });
 
-  test("Spiegelung scheitert: Fehlermeldung, kein Claude-Aufruf, nichts gespeichert, Anhang wieder frei, Sprachdatei gelöscht", async () => {
+  // Issue #1049: Die Kopie nach Telegram verhindert keinen Turn mehr
+  test("Spiegelung scheitert: Turn läuft, Hinweis im Browser und an der Antwort, Anhang bei der Nachricht im Verlauf", async () => {
     const { ctx, rec } = await start();
     rec.sendFile = async () => {
       throw new Error("Telegram weg");
@@ -233,17 +234,22 @@ describe("Spiegel im Turn", () => {
     const events = await listen(ctx, TOPIC);
     const id = await upload(ctx, TOPIC, OGG_OPUS, "n.ogg");
     await send(ctx, TOPIC, { text: "hallo", attachments: [id] });
-    await waitUntil(() => events.events.some(e => e.event === "error"));
-    expect(events.events.find(e => e.event === "error")!.data.text).toBe(MIRROR_FAILED_TEXT);
+    await waitUntil(() => events.events.some(e => e.event === "message" && e.data.role === "assistant"));
     await idle(ctx, TOPIC);
     await events.close();
-    expect(rec.turns).toEqual([]);
-    expect(rec.saved).toEqual([]);
+    expect(events.events.some(e => e.event === "error")).toBe(false);
+    expect(events.events.find(e => e.event === "notice")!.data.text).toBe(MIRROR_FAILED_TEXT);
+    expect(events.events.find(e => e.event === "message" && e.data.role === "assistant")!.data.mirror).toBe("failed");
+    expect(rec.turns).toHaveLength(1);
+    expect(rec.saved.map(m => m.role)).toEqual(["user", "assistant"]);
+    expect(rec.saved[1].metadata?.mirror).toBe("failed");
+    expect(rec.agentSends).toHaveLength(1);
+    // Sprachdatei nach dem Turn gelöscht, Anhang gehört zur gespeicherten Nachricht
     expect(rec.unlinked).toEqual(rec.written);
-    expect((await ctx.uploads.find(TOPIC, id))?.state).toBe("pending");
+    expect((await ctx.uploads.find(TOPIC, id))?.state).not.toBe("pending");
   });
 
-  test("teilweise gespiegelt: eigene Meldung, Anhänge wieder frei", async () => {
+  test("teilweise gespiegelt: eigener Hinweis, Turn läuft mit beiden Anhängen", async () => {
     const { ctx, rec } = await start();
     rec.sendFile = async file => {
       if (file.mime === "application/pdf") throw new Error("zu groß");
@@ -251,13 +257,34 @@ describe("Spiegel im Turn", () => {
     const events = await listen(ctx, TOPIC);
     const ids = [await upload(ctx, TOPIC, PNG, "a.png"), await upload(ctx, TOPIC, PDF, "b.pdf")];
     await send(ctx, TOPIC, { attachments: ids });
-    await waitUntil(() => events.events.some(e => e.event === "error"));
-    expect(events.events.find(e => e.event === "error")!.data.text).toBe(MIRROR_PARTIAL_TEXT);
+    await waitUntil(() => events.events.some(e => e.event === "message" && e.data.role === "assistant"));
     await idle(ctx, TOPIC);
     await events.close();
-    expect(rec.turns).toEqual([]);
-    for (const id of ids) expect((await ctx.uploads.find(TOPIC, id))?.state).toBe("pending");
+    expect(events.events.find(e => e.event === "notice")!.data.text).toBe(MIRROR_PARTIAL_TEXT);
+    expect(events.events.find(e => e.event === "message" && e.data.role === "assistant")!.data.mirror).toBe("partial");
+    expect(rec.turns).toHaveLength(1);
+    for (const id of ids) expect((await ctx.uploads.find(TOPIC, id))?.state).not.toBe("pending");
   });
+
+  test("Foto gedrosselt (429): kein Umweg über Dokument, nach der Wartezeit als Foto", async () => {
+    const { ctx, rec } = await start();
+    let calls = 0;
+    rec.sendFile = async () => {
+      if (++calls === 1) throw Object.assign(new Error("Too Many Requests"), { error_code: 429, parameters: { retry_after: 1 } });
+    };
+    const events = await listen(ctx, TOPIC);
+    const id = await upload(ctx, TOPIC, PNG, "a.png");
+    await send(ctx, TOPIC, { text: "hi", attachments: [id] });
+    await waitUntil(() => events.events.some(e => e.event === "message" && e.data.role === "assistant"), 5000);
+    await idle(ctx, TOPIC);
+    await events.close();
+    expect(rec.files.map(f => [f.as, f.ok])).toEqual([
+      ["photo", false],
+      ["photo", true],
+    ]);
+    expect(events.events.some(e => e.event === "notice" && e.data.text === MIRROR_FAILED_TEXT)).toBe(false);
+    expect(events.events.find(e => e.event === "message" && e.data.role === "assistant")!.data.mirror).toBeUndefined();
+  }, 10_000);
 
   test("Stopp während der Spiegelung: kein weiterer Anhang, kein Claude-Aufruf, Anhänge wieder frei", async () => {
     const { ctx, rec } = await start();

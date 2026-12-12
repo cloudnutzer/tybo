@@ -1,4 +1,5 @@
 /** Geordnete Verteilung an vorhandene APIs nach der zentralen Anmeldung und Body-Prüfung. */
+import { APPEARANCE_PATH, appearanceRoute, type AppearanceStore } from "./appearance";
 import { AGENT_ADMIN_PATH, agentAdminMethods, AGENTS_TEXT } from "./agent-catalog";
 import { DEFAULT_AGENT } from "./agents";
 import { CALL_PROBE_PATH, CALL_VOICE_PROBE_PATH } from "./call-probe";
@@ -44,6 +45,8 @@ export interface ApiRoutesContext {
   messageRoutes: Pick<ReturnType<typeof createConversationMessageRoutes>, "commands">;
   fileRoutes: Pick<ReturnType<typeof createFileRoutes>, "downloadAttachment" | "downloadFile">;
   chatRoutes: Pick<ReturnType<typeof createConversationRoutes>, "handle">;
+  /** Farbpalette des Nutzers (Issue #1055) */
+  appearance: AppearanceStore;
 }
 
 export async function conversationRoutes({ req, path, method, body, auth, keepOpen, context }: RouteRequest & { path: string; context: ApiRoutesContext }): Promise<Response | null> {
@@ -55,6 +58,7 @@ export async function conversationRoutes({ req, path, method, body, auth, keepOp
   if (path === TELEGRAM_ACTIVITY_PATH || path === TELEGRAM_RIGHTS_PATH) {
     return topicRoutes.activity({ req, path, method, auth, keepOpen });
   }
+  if (path === APPEARANCE_PATH) return appearanceRoute({ method, body, store: context.appearance, log: () => {} });
   if (path === "/api/settings") {
     if (method !== "GET" && method !== "PATCH") return methodNotAllowed("GET, PATCH");
     if (!settingsApi) return json({ error: SETTINGS_TEXT.notConfigured }, 503);

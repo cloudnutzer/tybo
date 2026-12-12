@@ -219,14 +219,16 @@ test("Nachladen nach Reconnect wird wiederholt, bis es klappt; Hinweis bleibt bi
   const first = app.latestSource();
   first.emit("error", {});
   expect(first.closed).toBe(true);
-  expect(app.connection()).not.toBe("");
+  // Der Balken wartet die Frist ab (Issue #1074)
+  expect(app.connection()).toBe("");
   app.server.messages.push(msg("a1", "assistant", 1));
 
-  // Neu verbinden: erst /api/me, dann neue EventSource
+  // Neu verbinden: erst /api/me, dann neue EventSource; die Frist ist um, der Balken steht
   app.runTimers();
   await settle();
   const second = app.latestSource();
   expect(second).not.toBe(first);
+  expect(app.connection()).toBe("Verbindung unterbrochen, verbinde neu");
 
   // Erster Abruf nach dem open scheitert im Netz, der nächste mit HTTP 500
   app.server.failures = ["network", 500];

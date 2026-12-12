@@ -8,6 +8,11 @@
  * sind bewusst nicht gesperrt: ohne sie antwortet der Hauptbot. Der
  * Einrichtungsmodus (M8) darf Sperren nur über den Parameter unlocked von
  * isLockedKey aufheben, nie über Eingaben aus HTTP.
+ *
+ * Ebenso gesperrt (Issue #1061): alle TYBO_BAUORDNER*. Der Pfad des
+ * Bauordners entscheidet über Schreibrechte von Claude Code, und die WebUI
+ * kann über einen Tunnel im Netz stehen. Einschalten und Pfad gehen nur über
+ * `tybo setup bauordner` am Rechner.
  */
 
 import { ENV_NAME_PATTERN } from "./env-rules";
@@ -30,6 +35,8 @@ export interface KeyCatalogEntry {
 /** Namen, die exakt gesperrt sind; dazu alles mit WEB_ am Anfang */
 export const LOCKED_KEY_NAMES: ReadonlySet<string> = new Set(["TELEGRAM_BOT_TOKEN", "TELEGRAM_USER_ID"]);
 export const LOCKED_KEY_PREFIX = "WEB_";
+/** Variablen des Bauordners (src/lib/bauordner.ts): nur über die Einrichtung am Rechner */
+export const BUILD_FOLDER_KEY_PREFIX = "TYBO_BAUORDNER";
 
 /**
  * Gesperrt heißt: über die WebUI weder setzen noch löschen. unlocked ist nur
@@ -37,7 +44,7 @@ export const LOCKED_KEY_PREFIX = "WEB_";
  */
 export function isLockedKey(name: string, unlocked: ReadonlySet<string> = new Set()): boolean {
   if (unlocked.has(name)) return false;
-  return name.startsWith(LOCKED_KEY_PREFIX) || LOCKED_KEY_NAMES.has(name);
+  return name.startsWith(LOCKED_KEY_PREFIX) || name.startsWith(BUILD_FOLDER_KEY_PREFIX) || LOCKED_KEY_NAMES.has(name);
 }
 
 type Row = [name: string, description: string];

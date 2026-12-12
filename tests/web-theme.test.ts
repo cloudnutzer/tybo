@@ -42,8 +42,18 @@ function fakeStorage(initial: Record<string, string> = {}) {
   return store;
 }
 
+/** Nach dem Ende der befristeten Palette (tests/web-palette.test.ts): die Standardfarben */
+const AFTER_PALETTE = Date.UTC(2027, 0, 16, 12, 0, 0);
+
+/** Date mit fester Uhrzeit für theme.js */
+function fixedDate(now: number): DateConstructor {
+  return class extends Date {
+    static now() { return now; }
+  } as DateConstructor;
+}
+
 /** Lädt theme.js wie der Browser im <head>: Meta-Tags stehen schon im Dokument. */
-function loadTheme(storage: ReturnType<typeof fakeStorage> | "blocked" = fakeStorage()) {
+function loadTheme(storage: ReturnType<typeof fakeStorage> | "blocked" = fakeStorage(), now = AFTER_PALETTE) {
   const themeColors = [
     meta({ name: "theme-color", content: "#ffffff", media: "(prefers-color-scheme: light)" }),
     meta({ name: "theme-color", content: "#1f2023", media: "(prefers-color-scheme: dark)" }),
@@ -66,7 +76,7 @@ function loadTheme(storage: ReturnType<typeof fakeStorage> | "blocked" = fakeSto
       return storage;
     },
   });
-  new Function("document", "window", themeSource)(document, window);
+  new Function("document", "window", "Date", "setTimeout", themeSource)(document, window, fixedDate(now), undefined);
   const colors = () => themeColors.map(m => m.attributes.content);
   return { theme: window.WebTheme, root, colors, colorScheme: () => colorScheme.attributes.content, storage };
 }
@@ -158,7 +168,7 @@ test("beide Seiten laden theme.js im <head> ohne defer, nach den Meta-Tags und v
   for (const f of ["index.html", "login.html"]) {
     const html = await readFile(join(publicDir, f), "utf8");
     const head = html.slice(0, html.indexOf("</head>"));
-    expect(head).toContain('<script src="/theme.js"></script>');
+    expect(head).toMatch(/<script src="\/theme\.js(\?v=\{\{ui\.version\}\})?"><\/script>/);
     const at = head.indexOf("/theme.js");
     expect(head.lastIndexOf('name="theme-color"')).toBeLessThan(at);
     expect(head.indexOf('name="color-scheme"')).toBeLessThan(at);
@@ -306,10 +316,10 @@ test.each([false, true])("Gerät ohne Serverdaten: Anfrage gescheitert=%s, Darst
   expect(s.requests).not.toContain("/api/logout"); // app.js übernimmt die vollständige Abmeldung.
 });
 
-test.each([false, true])("Gerät ist der letzte von acht bzw. neun Reitern, Push=%s", push => {
+test.each([false, true])("Gerät ist der letzte von neun bzw. zehn Reitern, Push=%s", push => {
   const s = loadSwitch(undefined, fakeStorage(), { push });
   const tabs = s.elements["settings-tabs"].children;
-  expect(tabs).toHaveLength(push ? 9 : 8);
+  expect(tabs).toHaveLength(push ? 10 : 9);
   expect(tabs.at(-1).textContent).toBe("Gerät");
   expect(tabs.at(-1).attributes["aria-selected"]).toBe("true");
 });

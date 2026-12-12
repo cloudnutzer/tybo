@@ -22,6 +22,7 @@ import { cleanAgyStatus, cleanEngineMessage, type EngineAvailability } from "./e
 import type { ApiResult } from "./settings";
 import type { ClaudePermissions } from "./claude-permission-types";
 import { cleanClaudePermissions } from "./claude-permission-status";
+import { cleanBuildFolderStatus, type BuildFolderStatusLine } from "./build-folder-status";
 import { MCP_GAP_REASONS, SKILL_GAP_REASONS, SKILL_STATUSES, SKILL_STATUS_REASONS, TOOL_GAP_IDS, toolGapText, TOOL_HINT_REASONS,
   TOOL_NOTES, TOOL_ORIGINS, TOOL_STATES, TOOL_SOURCE_TEXT, TOOL_SOURCE_REASONS, type ToolSourceIssue, type EngineToolsResponse, type ToolGap, type ToolReason, type ToolInventory, type ProjectRulesInventory,
 } from "./tool-parity-types";
@@ -195,6 +196,11 @@ export interface StatusPort {
   telegramIntake?(): Promise<TelegramIntakeStatus | null>;
   /** Rein lesende Auswertung der Claude-Dateirechte, ohne Motorstart. */
   claudePermissions?(): Promise<ClaudePermissions>;
+  /**
+   * Bauordner (Issue #1061), wie der laufende Prozess ihn anwendet: fertige
+   * Zeilen, nur zur Anzeige. Fehlt die Methode, meldet die API null.
+   */
+  buildFolder?(): Promise<BuildFolderStatusLine[]>;
   now?(): number;
 }
 
@@ -307,7 +313,7 @@ export function createStatusApi(port: StatusPort, log: (message: string) => void
 
   return {
     async get() {
-      const [commit, supervisor, sessions, restartRequested, semanticSearch, engines, telegramIntake, claudePermissions] = await Promise.all([
+      const [commit, supervisor, sessions, restartRequested, semanticSearch, engines, telegramIntake, claudePermissions, buildFolder] = await Promise.all([
         safe("Git-Hash", () => port.commit()),
         safe("Supervisor", () => port.supervisor()),
         safe("Sessions", () => port.sessions()),
@@ -316,6 +322,7 @@ export function createStatusApi(port: StatusPort, log: (message: string) => void
         safe("Motoren", async () => (port.engines ? await port.engines() : null)),
         safe("Telegram-Eingang", async () => (port.telegramIntake ? await port.telegramIntake() : null)),
         safe("Claude-Dateirechte", async () => port.claudePermissions ? await port.claudePermissions() : null),
+        safe("Bauordner", async () => (port.buildFolder ? await port.buildFolder() : null)),
       ]);
       const startedAt = port.startedAt();
       const current = now();
@@ -338,6 +345,7 @@ export function createStatusApi(port: StatusPort, log: (message: string) => void
           engines: Array.isArray(engines) ? engines.map(statusEngine) : null,
           telegramIntake: statusIntake(telegramIntake),
           claudePermissions: cleanClaudePermissions(claudePermissions),
+          buildFolder: cleanBuildFolderStatus(buildFolder),
           keys: port.keys().map(k => ({ name: k.name, group: k.group, set: k.set === true })),
         },
       };

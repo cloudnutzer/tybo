@@ -128,19 +128,20 @@ test("Gespeicherte Telegram-Inbox verarbeitet Medien einmal, behält ID und gecl
       throw Error("Spiegel fehlgeschlagen");
     },
   });
-  expect(
-    (
-      await failed.runTurn({
-        conversationId: "topic-42",
-        agent: "general",
-        text: "Wieder neu beauftragt",
-        messageId: entry.id,
-        attachments: entry.attachments,
-        sink: { progress() {}, notice() {} },
-        accepted: { update: async () => {} },
-      })
-    ).failed,
-  ).toBe(true);
+  // Issue #1049: gescheiterte Kopie nach Telegram, der Turn läuft trotzdem mit Vermerk
+  let failedUpdates = 0;
+  const afterMirrorFailure = await failed.runTurn({
+    conversationId: "topic-42",
+    agent: "general",
+    text: "Wieder neu beauftragt",
+    messageId: entry.id,
+    attachments: entry.attachments,
+    sink: { progress() {}, notice() {} },
+    accepted: { update: async () => void failedUpdates++ },
+  });
+  expect(afterMirrorFailure.failed).toBeUndefined();
+  expect(afterMirrorFailure.info?.mirror).toBe("failed");
+  expect(failedUpdates).toBe(1);
   expect((await f.uploads.find("topic-42", entry.attachments[0].id))?.state).toBe("sent");
 });
 

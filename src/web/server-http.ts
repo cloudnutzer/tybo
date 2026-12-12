@@ -83,6 +83,14 @@ export const PUBLIC_ASSETS: Record<string, string> = {
   "/shell.js": "shell.js",
   "/style.css": "style.css",
   "/favicon.svg": "favicon.svg",
+  // Favicons der Farbpaletten (Issues #1052, #1055), theme.js setzt sie je Palette
+  "/favicon-wald-rot.svg": "favicon-wald-rot.svg",
+  "/favicon-orchidee.svg": "favicon-orchidee.svg",
+  "/favicon-poseidon.svg": "favicon-poseidon.svg",
+  "/favicon-mitternacht-gold.svg": "favicon-mitternacht-gold.svg",
+  "/favicon-aubergine.svg": "favicon-aubergine.svg",
+  "/favicon-nachtgruen.svg": "favicon-nachtgruen.svg",
+  "/favicon-kontrast.svg": "favicon-kontrast.svg",
   "/apple-touch-icon.png": "apple-touch-icon.png",
   // Symbole der installierbaren Web-App (Issue #224), aus scripts/web-icons.ts
   "/icon-192.png": "icon-192.png",

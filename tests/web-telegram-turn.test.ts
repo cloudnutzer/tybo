@@ -6,6 +6,8 @@ import { abortAllExecutions, abortExecutions, currentExecution, runExecution } f
 import type { RunTurnOptions } from "../src/web/chat";
 import {
   MIRROR_FAILED_TEXT,
+  MIRROR_PARTIAL_TEXT,
+  MIRROR_RETRY_MAX_SECONDS,
   TELEGRAM_REJECTED_TEXT,
   TELEGRAM_UNAVAILABLE_TEXT,
   createApprovalTurns,
@@ -289,14 +291,133 @@ describe("createTelegramChat", () => {
     expect(state.plain.every(p => p.threadId === 443)).toBe(true);
   });
 
-  test("Spiegeln scheitert: Fehlermeldung, nichts gespeichert, kein Claude, keine Antwort", async () => {
+  // Issue #1049: Die Kopie nach Telegram verhindert keinen Turn mehr
+  test("Spiegeln scheitert: Turn läuft trotzdem, Hinweis im Browser, Vermerk an der Antwort, Antwort auch in Telegram", async () => {
     const { state, chat } = setup();
     state.plainFails = true;
-    expect(await chat.runTurn(turn("topic-443"))).toEqual({ text: MIRROR_FAILED_TEXT, failed: true });
+    const notices: string[] = [];
+    const result = await chat.runTurn({ ...turn("topic-443"), sink: { progress() {}, notice: t => void notices.push(t) } });
+    expect(result.text).toBe("Antwort");
+    expect(result.failed).toBeUndefined();
+    expect(result.info?.mirror).toBe("failed");
+    expect(notices).toEqual([MIRROR_FAILED_TEXT]);
+    expect(state.steps).toEqual(["claude", "save:user", "save:assistant", "send", "intents"]);
+    expect(state.saved.map(m => [m.role, m.content])).toEqual([
+      ["user", "Frage"],
+      ["assistant", "Antwort"],
+    ]);
+    // Der Vermerk steht im Speicher an der Antwort, nicht an der Nutzernachricht
+    expect(state.saved[0].metadata?.mirror).toBeUndefined();
+    expect(state.saved[1].metadata?.mirror).toBe("failed");
+    // Anders als bei 401 bleibt Telegram für Antwort, Freigaben und Rückfragen
+    expect(state.coreCalls[0].noTelegram).toBeUndefined();
+    expect(typeof state.coreCalls[0].onQuestion).toBe("function");
+    expect(state.agentSends).toEqual([{ agent: "cto", chatId: GROUP, text: "Antwort", threadId: 443 }]);
+    expect(state.logs.join("\n")).not.toContain("Frage");
+  });
+
+  test("Terminal: gescheiterte Kopie ebenso ohne Ablehnung", async () => {
+    const { state, chat } = setup();
+    state.plainError = Object.assign(new Error("Call to 'sendMessage' failed! (400: Bad Request: chat not found)"), {
+      error_code: 400,
+      description: "Bad Request: chat not found",
+    });
+    const notices: string[] = [];
+    const result = await chat.runTurn({ ...turn("dm"), source: "terminal", sink: { progress() {}, notice: t => void notices.push(t) } });
+    expect(result.text).toBe("Antwort");
+    expect(result.info?.mirror).toBe("failed");
+    expect(notices).toEqual([MIRROR_FAILED_TEXT]);
+    expect(state.saved[0].metadata).toMatchObject({ via: "terminal" });
+  });
+
+  test("Log nennt Code und Beschreibung von Telegram, ohne Nachrichtentext und Token", async () => {
+    const { state, chat } = setup();
+    const token = "123456789:AAH" + "x".repeat(32);
+    state.plainError = Object.assign(new Error(`Call to 'sendMessage' failed! (400: Bad Request) Geheim-Frage ${token}`), {
+      error_code: 400,
+      description: `Bad Request: message is too long ${token}`,
+    });
+    await chat.runTurn(turn("topic-443", "Geheim-Frage"));
+    const line = state.logs.find(l => l.includes("Spiegeln nach Telegram"))!;
+    expect(line).toContain("Error 400: Bad Request: message is too long");
+    expect(line).toContain("nach 0 von 1 Teilen");
+    expect(line).not.toContain("Geheim-Frage");
+    expect(line).not.toContain(token);
+  });
+
+  test("teilweise gespiegelt (Text in Teilen): eigener Hinweis, Turn läuft", async () => {
+    const { state, chat } = setup();
+    let calls = 0;
+    state.beforePlain = async () => {
+      if (++calls === 2) throw Object.assign(new Error("Bad Gateway"), { error_code: 502, description: "Bad Gateway" });
+    };
+    const notices: string[] = [];
+    const result = await chat.runTurn({ ...turn("topic-443", "x".repeat(9000)), sink: { progress() {}, notice: t => void notices.push(t) } });
+    expect(state.plain).toHaveLength(1);
+    expect(result.text).toBe("Antwort");
+    expect(result.info?.mirror).toBe("partial");
+    expect(notices).toEqual([MIRROR_PARTIAL_TEXT]);
+  });
+
+  test("429 mit retry_after 2: wartet einmal, die Kopie kommt vollständig an, kein Hinweis", async () => {
+    const { state, chat } = setup();
+    const long = "x".repeat(9000);
+    const chunks = mirrorChunks(long);
+    let calls = 0;
+    state.beforePlain = async () => {
+      if (++calls === 2) throw Object.assign(new Error("Too Many Requests"), { error_code: 429, description: "Too Many Requests: retry after 2", parameters: { retry_after: 2 } });
+    };
+    const notices: string[] = [];
+    const started = Date.now();
+    const result = await chat.runTurn({ ...turn("topic-443", long), sink: { progress() {}, notice: t => void notices.push(t) } });
+    // Echte Wartezeit, ohne Attrappe fürs Warten
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1900);
+    expect(state.plain.map(p => p.text)).toEqual(chunks);
+    expect(notices).toEqual([]);
+    expect(result.text).toBe("Antwort");
+    expect(result.info?.mirror).toBeUndefined();
+    expect(state.saved[1].metadata?.mirror).toBeUndefined();
+    expect(state.logs.join("\n")).toContain("neuer Versuch in 2 s");
+  }, 10_000);
+
+  test("429 zweimal: nur einmal gewartet, danach Hinweis", async () => {
+    const { state, deps } = setup();
+    const waits: number[] = [];
+    const chat = createTelegramChat({ ...deps, mirrorWait: async ms => void waits.push(ms) });
+    state.plainError = Object.assign(new Error("Too Many Requests"), { error_code: 429, parameters: { retry_after: 3 } });
+    const notices: string[] = [];
+    const result = await chat.runTurn({ ...turn("topic-443", "x".repeat(9000)), sink: { progress() {}, notice: t => void notices.push(t) } });
+    expect(waits).toEqual([3000]);
+    expect(notices).toEqual([MIRROR_FAILED_TEXT]);
+    expect(result.text).toBe("Antwort");
+    expect(result.info?.mirror).toBe("failed");
+  });
+
+  test(`429 mit mehr als ${MIRROR_RETRY_MAX_SECONDS} s Wartezeit: kein Warten, gleich der Hinweis`, async () => {
+    const { state, deps } = setup();
+    const waits: number[] = [];
+    const chat = createTelegramChat({ ...deps, mirrorWait: async ms => void waits.push(ms) });
+    state.plainError = Object.assign(new Error("Too Many Requests"), { error_code: 429, parameters: { retry_after: MIRROR_RETRY_MAX_SECONDS + 1 } });
+    const result = await chat.runTurn(turn("topic-443"));
+    expect(waits).toEqual([]);
+    expect(result.info?.mirror).toBe("failed");
+    expect(state.coreCalls).toHaveLength(1);
+  });
+
+  test("Stopp während der Wartezeit nach 429: kein weiterer Versuch, nichts gespeichert, kein Claude", async () => {
+    const { state, chat } = setup();
+    let calls = 0;
+    state.beforePlain = async () => {
+      calls++;
+      throw Object.assign(new Error("Too Many Requests"), { error_code: 429, parameters: { retry_after: 20 } });
+    };
+    const running = chat.runTurn(turn("topic-443"));
+    await waitUntil(() => state.logs.some(l => l.includes("neuer Versuch in 20 s")));
+    expect(chat.stop("topic-443")).toBe(true);
+    expect(await running).toEqual({ text: "", aborted: true });
+    expect(calls).toBe(1);
     expect(state.saved).toEqual([]);
     expect(state.coreCalls).toEqual([]);
-    expect(state.agentSends).toEqual([]);
-    expect(state.logs.join("\n")).not.toContain("Frage");
   });
 
   // Issue #562: Ein 409 betrifft nur das Abholen (getUpdates), Senden geht
@@ -331,12 +452,16 @@ describe("createTelegramChat", () => {
     expect(state.agentSends).toEqual([]);
   });
 
-  test("anderer Fehler beim Spiegeln (kein 401): weiterhin nichts verarbeitet", async () => {
+  test("anderer Fehler beim Spiegeln (kein 401, 429 ohne Wartezeit): endgültig, der Turn läuft mit Hinweis", async () => {
     const { state, chat } = setup();
-    state.plainError = Object.assign(new Error("Too Many Requests"), { error_code: 429 });
-    expect(await chat.runTurn(turn("dm"))).toEqual({ text: MIRROR_FAILED_TEXT, failed: true });
-    expect(state.saved).toEqual([]);
-    expect(state.coreCalls).toEqual([]);
+    state.plainError = Object.assign(new Error("Too Many Requests"), { error_code: 429, description: "Too Many Requests" });
+    const result = await chat.runTurn(turn("dm"));
+    expect(result.text).toBe("Antwort");
+    expect(result.info?.mirror).toBe("failed");
+    expect(state.saved.map(m => m.role)).toEqual(["user", "assistant"]);
+    expect(state.coreCalls).toHaveLength(1);
+    expect(state.agentSends).toHaveLength(1);
+    expect(state.logs.join("\n")).toContain("Error 429: Too Many Requests");
   });
 
   test("Polling-Konflikt (409): Senden geht, der Turn im Telegram-Gespräch läuft durch", async () => {

@@ -53,18 +53,16 @@ eingerichtet sein (`src/setup/channels.ts`).
   eigenen Zugangsdaten
 - `suche`: semantische Suche über Embeddings; ohne sie gibt es Textsuche
 - `profil`: Name, Zeitzone und Beruf in `config/profile.md`
-- `modelle`: Motor, Modelle, Effort und Fallback; „Fortlaufende Gespräche je Topic?“ (Vorschlag Ja: `SESSION_MODE=resume`, Nein: `off` in `.env`)
-- `sprache`: Hören mit Parakeet auf diesem Rechner, Stimme fürs Vorlesen,
-  Telefonhörer
+- `modelle`: Motor, Modelle, Effort, Fallback; Sessions je Topic (`SESSION_MODE=resume`, sonst `off`)
+- `sprache`: Hören mit Parakeet (lokal), Stimme fürs Vorlesen, Telefonhörer
 - `webui`: Chat im Browser mit Passwort
-- `zugang`: die WebUI vom Handy aus, über Tailscale, einen Cloudflare Tunnel
-  oder nur auf diesem Rechner
+- `zugang`: WebUI vom Handy über Tailscale, Cloudflare Tunnel oder nur lokal
 - `google`: Google-Kalender und Gmail, nur lesend
-- `autostart`: der Bot als Dienst, unter macOS mit launchd, unter Linux als
-  systemd-Benutzerdienst (PM2 wählbar), sonst mit PM2
+- `bauordner`: eigener Ordner, in dem tybo im Chat ohne Rückfrage baut
+- `autostart`: Bot als Dienst: macOS launchd, Linux systemd-Benutzerdienst
+  (PM2 wählbar), sonst PM2
 
-Am Ende fasst die Gesamtprüfung zusammen. Denselben Bericht mit Exit-Code
-liefert `tybo pruefen`.
+Am Ende fasst die Gesamtprüfung zusammen, wie `tybo pruefen` mit Exit-Code.
 
 ## Bestandsaufnahme vor der Einrichtung
 
@@ -95,8 +93,7 @@ Vorher prüfen und kurz berichten, ohne Werte aus der `.env` zu zeigen:
    (Linux). Zwei Bots mit demselben Telegram-Token: der zweite pausiert nur den Eingang (409,
    `tybo pruefen` meldet Fehler, [mehr](docs/troubleshooting.md#zwei-bots-laufen-gleichzeitig)); anhalten nur nach Rückfrage.
 4. **`CONVEX_URL`:** Convex wird nicht mehr unterstützt, der Bot übergeht den
-   Wert. Umstieg: [`docs/einrichtung.md`](docs/einrichtung.md), „Umzug von
-   Convex“.
+   Wert. Umstieg: [„Umzug von Convex“](docs/einrichtung.md).
 
 Danach nur die Schritte durchgehen, die `tybo setup --liste` als offen zeigt.
 
@@ -228,6 +225,7 @@ Installation und Anmeldung im Reiter „Status“ prüfen. Abhilfe für [Anmeldu
   Übersicht und Verlauf: `src/lib/routines/`, [Doku](docs/routinen.md)
 - Offene Fäden (`/faeden`): `src/lib/threads/`; Erinnerungen: `src/lib/schedule/`; Proaktives: `src/lib/proactive/`; Speicher: `src/lib/store/`
 - Hintergrund-Jobs: `src/lib/jobs/`; Neustart: `src/lib/restart-request.ts`
+- Bauordner: `src/lib/bauordner.ts`, [0035](docs/webui/decisions/0035-bauordner.md)
 
 ## Projektstruktur
 

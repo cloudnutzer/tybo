@@ -216,7 +216,7 @@ test("Werkzeuganzeigen, Rechte, Plattform und ausgeschlossene Hintergrund-Jobs p
   for (const text of ["als Motor freigegeben", "/motor agy", "/motor werkzeuge", "tybo pruefen", "Status", "Hintergrund-Jobs",
     "http_unproven", "command_missing", "Hooks, Plugins, Konto-Konnektoren", "Voller Zugriff", "`full`",
     "keine Änderung der globalen agy-Konfiguration", "](webui/agy-mcp.md)",
-    "nur Modell und Effort", "1.5.18, 1.5.20, 1.5.21, 1.5.24 und 1.5.25 unter macOS", "AGY_CLI_DISABLE_AUTO_UPDATE=1", "TYBO_AGY_PATH",
+    "nur Modell und Effort", "1.5.18, 1.5.20, 1.5.21, 1.5.24, 1.5.25 und 1.5.27 unter macOS", "AGY_CLI_DISABLE_AUTO_UPDATE=true", "TYBO_AGY_PATH",
     "laufen nie über agy"]) expect(doc).toContain(text);
   expect(agyRightsProblem("full")).toBeUndefined();
   expect(agyRightsProblem("read-only")).toBeDefined();

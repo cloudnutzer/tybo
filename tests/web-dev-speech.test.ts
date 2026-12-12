@@ -143,7 +143,8 @@ describe("scripts/web-dev.ts", () => {
     expect(source).toContain("settings: realSpeech ? realSpeech.settings : demoAgents.settings");
     // Der Chat bleibt in jedem Fall die Attrappe
     expect(source).toContain("chat: createFakeChat(demoChatOptions),");
-    expect(source).toContain("telegramChat: withDemoAutoTitle(createFakeChat(demoChatOptions)");
+    // Mit WEB_DEV_MIRROR (Issue #1049) nur der vorgetäuschte Hinweis einer gescheiterten Kopie dazu
+    expect(source).toContain("telegramChat: withDemoAutoTitle(createFakeChat({ ...demoChatOptions, ...devMirror() })");
     // Im Code (ohne Kommentare) weder der Bot noch sein Sprachweg
     const code = source.slice(source.indexOf("*/")).replace(/^\s*\/\/.*$/gm, "");
     expect(code).not.toMatch(/bot-speech|getSpeech\(|src\/bot/);

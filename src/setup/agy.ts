@@ -25,7 +25,7 @@ export const AGY_SETUP_FIELDS: SetupField[] = [
   },
   {
     name: "TYBO_AGY_PATH", label: "agy: Programmpfad (optional)", kind: "text",
-    help: "Pfad zur bereits installierten agy CLI, falls agy im Dienst-Suchpfad fehlt. Geprüfte Stände: 1.5.18, 1.5.20, 1.5.21, 1.5.24 und 1.5.25 unter macOS; tybo startet agy ohne Selbst-Update. Keine Installation, Aktualisierung oder Anmeldung durch die Einrichtung.",
+    help: "Pfad zur bereits installierten agy CLI, falls agy im Dienst-Suchpfad fehlt. Geprüfte Stände: 1.5.18, 1.5.20, 1.5.21, 1.5.24, 1.5.25 und 1.5.27 unter macOS; tybo startet agy ohne Selbst-Update. Keine Installation, Aktualisierung oder Anmeldung durch die Einrichtung.",
   },
 ];
 

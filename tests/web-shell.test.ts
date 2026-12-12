@@ -29,7 +29,7 @@ test("fehlendes Dokument, null und werfende Zugriffe brechen keine Seite ab", ()
 test("beide Seiten laden die Erkennung synchron vor ihren Verbrauchern", async () => {
   for (const file of ["index.html", "login.html"]) {
     const html = await readFile(resolve(publicDir, file), "utf8");
-    const at = html.indexOf('<script src="/shell.js"></script>');
+    const at = html.search(/<script src="\/shell\.js(\?v=\{\{ui\.version\}\})?"><\/script>/);
     expect(at).toBeGreaterThan(0);
     expect(at).toBeLessThan(html.indexOf("</head>"));
     for (const consumer of ["push.js", "call.js", "app.js", "login.js"]) {

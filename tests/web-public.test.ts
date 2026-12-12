@@ -86,10 +86,20 @@ test("Chat-Seite und app.js nach dem Login, vorher Umleitung", async () => {
   const page = await fetch(`${origin}/`, { headers: { cookie } });
   expect(page.status).toBe(200);
   const html = await page.text();
-  expect(html).toContain('<script src="/app.js" defer></script>');
+  // Issue #1042: eigene Skripte und das Stylesheet tragen die Oberflächen-Version,
+  // damit kein Zwischenspeicher (Cloudflare setzt für .js/.css 4 Stunden) alten Code zur neuen Seite liefert
+  const version = html.match(/<meta name="tybo-ui-version" id="ui-version" content="([0-9a-f]{16})">/)?.[1];
+  expect(version).toBeDefined();
+  const assets = [...html.matchAll(/<(?:script src|link rel="stylesheet" href)="(\/[^"]+)"/g)].map(m => m[1]);
+  expect(assets.length).toBeGreaterThan(10);
+  for (const asset of assets) expect(asset).toEndWith(`?v=${version}`);
+  expect(html).toContain(`<script src="/app.js?v=${version}" defer></script>`);
+  expect(html).toContain(`<script src="/conversation-files.js?v=${version}" defer></script>`);
+  expect((await fetch(`${origin}/app.js?v=${version}`, { headers: { cookie } })).status).toBe(200);
+  expect((await fetch(`${origin}/style.css?v=${version}`)).status).toBe(200);
   // Einstellungen (Issue #38): vor app.js geladen, nur nach dem Login
-  expect(html.indexOf('<script src="/settings.js" defer></script>')).toBeGreaterThan(-1);
-  expect(html.indexOf('<script src="/settings.js"')).toBeLessThan(html.indexOf('<script src="/app.js"'));
+  expect(html.indexOf(`<script src="/settings.js?v=${version}" defer></script>`)).toBeGreaterThan(-1);
+  expect(html.indexOf('<script src="/settings.js')).toBeLessThan(html.indexOf('<script src="/app.js'));
   expect((await fetch(`${origin}/settings.js`, { redirect: "manual" })).status).toBe(302);
   const settingsJs = await fetch(`${origin}/settings.js`, { headers: { cookie } });
   expect(settingsJs.status).toBe(200);

@@ -1126,6 +1126,12 @@ export function createDemoStatus(options: { supervisor?: Supervisor | null; now?
       { kind: "broad_mcp", server: "mcp__claude_ai_Gmail", tools: ["reply", "create_draft", "trash_thread", "trash_message"] },
       { kind: "ineffective_deny", server: "mcp__claude_ai_Gmail", rule: "mcp__claude_ai_Gmail__send_message" },
     ] }),
+    // Bauordner (Issue #1061): feste Zeilen mit erfundenem Pfad, nie der Stand dieses Rechners
+    buildFolder: async () => [
+      { label: "Bauordner", level: "ok", text: "/Users/demo/tybo-projekte. Claude Code darf dort in Antworten im Gespräch Dateien lesen, anlegen und ändern, ohne Rückfrage. Ausgenommen: Agenten mit eigener Werkzeugliste, befragte Agenten, /board und Hintergrund-Jobs." },
+      { label: "Bauordner: Befehle", level: "ok", text: "In der Sandbox von Claude Code (verfügbar). Schreiben nur im Bauordner, kein Lesen im Home-Ordner und im Ordner von tybo, kein zweiter Versuch ohne Sandbox; startet die Sandbox nicht, läuft kein Befehl." },
+      { label: "Bauordner: Netz", level: "ok", text: "Aus Befehlen nur die Paketquellen npm und PyPI (Pakete nachladen: an)." },
+    ],
     now,
   };
 }

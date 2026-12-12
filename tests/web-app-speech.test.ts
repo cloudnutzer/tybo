@@ -83,6 +83,8 @@ interface Options extends HarnessOptions {
   /** window.MediaRecorder (für die Aufnahme M4b) */
   recorder?: boolean;
   stored?: string;
+  /** false: conversation-files.js fehlt (Issue #1042) */
+  conversationFiles?: boolean;
 }
 
 function setup(options: Options = {}) {
@@ -143,6 +145,7 @@ function setup(options: Options = {}) {
   const window: Record<string, any> = {
     ...fakes.win,
     TYBO_BRAND,
+    ...(options.conversationFiles === false ? {} : { TyboConversationFiles: { create: () => ({ select() {}, live() {} }) } }),
     ...(options.worklet === false ? { AudioContext: class {} } : {}),
     ...(options.recorder ? { MediaRecorder: FakeMediaRecorder } : {}),
     localStorage: {
@@ -347,9 +350,9 @@ describe("Knopf „Sprechen“: Sichtbarkeit und Sperren", () => {
   });
 
   test("HTML: Knopf neben dem Mikrofon mit Namen für Screenreader und inline SVG, Bereich vor der Eingabebox, speech.js vor app.js", () => {
-    expect(html).toContain('<script src="/speech.js" defer></script>');
-    expect(html.indexOf('src="/speech.js"')).toBeLessThan(html.indexOf('src="/settings.js"'));
-    expect(html.indexOf('src="/speech.js"')).toBeLessThan(html.indexOf('src="/app.js"'));
+    expect(html).toContain('<script src="/speech.js?v={{ui.version}}" defer></script>');
+    expect(html.indexOf('src="/speech.js?')).toBeLessThan(html.indexOf('src="/settings.js?'));
+    expect(html.indexOf('src="/speech.js?')).toBeLessThan(html.indexOf('src="/app.js?'));
     const button = html.match(/<button type="button" id="talk"[^>]*>\s*<svg[^>]*aria-hidden="true">/)![0];
     expect(button).toContain('class="round-button talk"');
     expect(button).toContain('aria-label="Mit {{brand.name}} sprechen"');
@@ -666,6 +669,30 @@ describe("Auflegen", () => {
     for (const fn of app.docListeners["visibilitychange"] ?? []) fn();
     await settle();
     expect(app.fakes.wake.requests).toBe(2);
+  });
+});
+
+describe("fehlendes conversation-files.js (Issue #1042)", () => {
+  test("Hinweis mit „Neu laden“ und Eintrag in der Konsole statt stillem Verschlucken", async () => {
+    const errors: unknown[][] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => { errors.push(args); };
+    try {
+      const app = await started({ conversationFiles: false });
+      expect(app.updateText()).toBe(`Ein Teil von ${TYBO_BRAND.name} wurde nicht geladen (Dateien).`);
+      expect(app.updateButtons().map(b => b.textContent)).toEqual(["Neu laden"]);
+      expect(errors.some(args => String(args[0]).includes("conversation-files.js nicht geladen"))).toBe(true);
+      app.updateButtons()[0].dispatch("click");
+      await settle();
+      expect(app.reloads()).toBe(1);
+    } finally {
+      console.error = original;
+    }
+  });
+
+  test("mit geladenem Skript kein Hinweis", async () => {
+    const app = await started();
+    expect(app.updateText()).toBe("");
   });
 });
 

@@ -2,6 +2,111 @@
 
 ## Noch nicht veröffentlicht
 
+## 2.22.0: a build folder for Claude Code, color palettes in the WebUI
+
+After the update: there are no new migrations, and the Edge Functions did
+not change; nothing needs to be deployed to Supabase.
+
+- **Build folder is opt-in:** nothing changes until you run
+  `tybo setup bauordner` (or the step in the browser setup). Only that step
+  turns it on and sets the folder; a path entered in `.env` by hand without
+  the step does not count.
+- **New settings in `.env.example`:** `TYBO_BAUORDNER`,
+  `TYBO_BAUORDNER_PFAD`, `TYBO_BAUORDNER_PAKETE` (packages from npm and PyPI
+  for commands in the sandbox) and `TYBO_BAUORDNER_BEFEHLE` (`auto`, `aus`
+  or `sandbox`). All are off or `auto` by default; without them the build
+  folder stays off.
+- **agy:** if you start agy yourself in the terminal, use
+  `AGY_CLI_DISABLE_AUTO_UPDATE=true agy`, so it does not update itself to an
+  untested version.
+
+- **Build folder (opt-in):** a new, optional setup step `bauordner`
+  (`tybo setup bauordner`, also in the browser setup) creates a folder,
+  suggested `~/tybo-projekte`, in which Claude Code may build things for you
+  in the chat without asking for permission: create and change files and,
+  where a sandbox is available, run commands. Write "Bau mir eine kleine
+  Webseite für meinen Gartenverein" and the finished file arrives in the
+  chat (Telegram and WebUI). tybo passes the rights with every call
+  (`claude --settings`) and writes no Claude settings file; your own
+  denials still apply. Commands run only in Claude Code's sandbox (macOS):
+  they write only in the build folder, cannot read your home folder or the
+  tybo folder, see no secret environment variables, reach only npm and PyPI
+  when "Pakete nachladen" is on (otherwise no network), get no second try
+  without the sandbox, and do not run at all if the sandbox cannot start.
+  If you already allowed commands in your Claude settings, tybo leaves the
+  sandbox off and only adds the file rules, so you lose nothing. Linux gets
+  commands only with `TYBO_BAUORDNER_BEFEHLE=sandbox`, Windows only files.
+  Off by default; without the step nothing changes. Only Claude Code, only
+  replies in a conversation, `/goal` and answers to questions; not jobs,
+  routines, `/board` or other engines. `tybo pruefen` and the WebUI status
+  show path, rights, sandbox and network level. Decision 0035 (#1061).
+- **WebUI reconnects at once when the app is opened:** iOS drops the chat and
+  activity streams while the app is in the background. On return the app
+  showed "Verbindung unterbrochen" right away and only reconnected after 1 to
+  10 s. Now becoming visible, `pageshow` and `online` drop any pending retry
+  and open both streams immediately (after more than 30 s in the background
+  even a seemingly open one). The banner appears only after 3 s without a
+  connection (#1074).
+- **WebUI: many attachments no longer hide the input field:** on the folded
+  iPhone Duo with the keyboard open, several attached images pushed the
+  input field under the keyboard. The attachment list now takes at most a
+  quarter of the visible area (at least one chip) and scrolls inside itself
+  beyond that (#1071).
+- **agy stays on the tested version, 1.5.27 released:** tybo switched agy's
+  self-update off with `AGY_CLI_DISABLE_AUTO_UPDATE=1`, but agy only accepts
+  the value `true`. Every agy start by tybo (turn, version check, quota
+  measurement after a restart) could therefore update agy; that happened on
+  8 and 9 December, to 1.5.26 and 1.5.27, and agy was then blocked as an
+  untested version. tybo now sets `true`; agy's log says "Auto-update
+  disabled via environment variable". 1.5.27 passed the same four probes and
+  the real headless reviewer and escalation run and is released; 1.5.26
+  stays untested and blocked. If you sign in to agy in the terminal, start it
+  with `AGY_CLI_DISABLE_AUTO_UPDATE=true agy` (#1058).
+- **WebUI color palettes:** Settings has a new tab "Farben" with nine palettes
+  (Standard, tybo Orange, Wald und Rot, Orchidee, Poseidon, Mitternacht und
+  Gold, Aubergine, Nachtgrün, Hoher Kontrast) and "Automatisch".
+  "Automatisch" keeps the usual colors and shows a seasonal palette while one
+  runs (today "Wald und Rot" until 15 January 2027); an explicit choice wins
+  over the season. The choice takes effect at once, is saved on the server
+  and applies on every device: another browser, the installed web app or the
+  iPhone app picks it up when it is opened or becomes visible again. Light
+  and dark variants are derived from three base colors per palette and
+  checked for WCAG AA contrast (7:1 for text in "Hoher Kontrast"). The tab
+  icon follows the palette; app icons stay orange (#1055).
+- **WebUI colors until 15 January 2027:** the WebUI (and with it the iPhone
+  app) shows the palette "Wald und Rot": near-black ground, forest green for
+  the sidebar, your bubbles and the input field, chimney red for the send
+  button and other filled buttons, a lighter red for links and focus rings.
+  The light mode uses paper, pale green and the same red. The browser tab
+  shows the tybo mark on a red tile. From 16 January 2027, 0:00 Berlin time,
+  the usual colors return by themselves, without an update or a restart;
+  an open tab switches at that moment or when it becomes visible again.
+  App icons, the home screen icon and the native app's icon stay as they
+  are (#1052).
+- **WebUI and terminal in Telegram chats:** a failed copy of your message to
+  Telegram no longer blocks the turn. Before, a long meeting transcript was
+  dropped with "Nichts wurde verarbeitet" when Telegram throttled the group.
+  Now the bot waits once for Telegram's `retry_after` on 429 (at most 30
+  seconds) and keeps sending; if the copy still fails, the message is saved,
+  the reply comes as usual in the WebUI and in Telegram, and the browser, the
+  reply card and the terminal say "Kopie nach Telegram fehlgeschlagen" (or
+  "nur teilweise angekommen"). Commands like `/new` work the same way. The log
+  names Telegram's error code and description, never the text. A rejected
+  token (401) behaves as before (#1049).
+- **WebUI after an update behind Cloudflare:** the page now loads its scripts
+  and stylesheet with the interface version in the address
+  (`/app.js?v=<version>`). Cloudflare keeps `.js` and `.css` for four hours
+  in the browser by default, so the iPhone app could combine a new page with
+  an old `app.js`; the "Dateien" button then stayed hidden even after
+  reloading. If `conversation-files.js` fails to load, the WebUI now says so
+  with a "Neu laden" button and logs it in the console (#1042).
+- **WebUI file list:** close, search, filters and the count now stay at the
+  top of the "Dateien" dialog; only the list scrolls, also with the
+  keyboard open and in landscape. Entries are compact: a small preview,
+  the name (it opens the file), kind, source and time below it, and icon
+  buttons for download and "Im Verlauf zeigen". Changing the filter or
+  the search, or tapping the title, returns the list to the top (#1046).
+
 ## 2.21.0: a file list per conversation, agy as an engine, fresh sessions at the context limit
 
 After the update: there are no new migrations. The shared code of the Edge

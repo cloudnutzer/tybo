@@ -49,6 +49,11 @@
  * Abschnitt des Code-Prompts fällt weg, ein gespeicherter Prompt bleibt
  * wortgleich und wird durch den erzeugten außer Kraft gesetzt. Ist die Liste
  * leer, steht ausdrücklich da, dass es niemanden zu fragen gibt.
+ * Bauordner (Issue #1061): Ist er eingeschaltet, steht sein Abschnitt in beiden
+ * Formen, weil er auch für Sessions gilt, die vorher begonnen haben. Nur für
+ * Claude Code, nur für Agenten ohne eigene Werkzeugliste und nur in Turns, die
+ * ihn freigeben (buildFolder); sonst gibt tybo dort keine Rechte mit, und der
+ * Abschnitt verspräche zu viel.
  */
 
 import { homedir } from "node:os";
@@ -95,6 +100,7 @@ import { getTopicPurposesForChat } from "../agents/base";
 import { buildTopicPurposeContext, type TopicPurposeSources } from "./topic-purpose";
 import { timed } from "./turn-timing";
 import { promptEmbedding, type PromptEmbedding } from "./prompt-embedding";
+import { buildFolderPromptSection, currentBuildFolder } from "./bauordner";
 
 export type { PromptChannel } from "../agents/prompt-parts";
 
@@ -102,6 +108,18 @@ const PROJECT_ROOT = process.cwd();
 /** Dieselbe Einteilung steuert Zusatzkontext und Neuaufbau beim Motorwechsel. */
 export function promptVariant(engine?: EngineId): "standard" | "codex" | "agy" {
   return engine === "codex" || engine === "agy" ? engine : "standard";
+}
+/** Abschnitt zum Bauordner im laufenden Prozess; leer, wenn er aus oder ungültig ist. */
+function readBuildFolderSection(): string {
+  try {
+    return buildFolderPromptSection(currentBuildFolder(PROJECT_ROOT));
+  } catch {
+    return "";
+  }
+}
+/** Nur Claude Code bekommt den Abschnitt zum Bauordner: Wechselt der Motor von oder zu Claude Code, passt der Prompt nicht mehr. */
+export function buildFolderPromptChanges(built?: EngineId, next?: EngineId, read: () => string = readBuildFolderSection): boolean {
+  return (built === "claude") !== (next === "claude") && read() !== "";
 }
 /**
  * Gelesene Nachrichten aus dem eigenen Topic, wie im Suchausschluss des Resume.
@@ -150,6 +168,8 @@ export interface PromptContextOptions {
   /** Arbeitsordner des Motoraufrufs, insbesondere für native agy-Regeln. */
   cwd?: string;
   handover?: PromptHandover;
+  /** Bauordner für diesen Turn freigegeben (TurnOptions.buildFolder); sonst kein Abschnitt dazu */
+  buildFolder?: boolean;
 }
 
 export interface ResumePromptOptions {
@@ -157,6 +177,10 @@ export interface ResumePromptOptions {
   chatId: string;
   topicId?: number;
   engine?: EngineId;
+  /** Agent des Turns; ohne Angabe gibt es keinen Abschnitt zum Bauordner */
+  agentName?: string;
+  /** Bauordner für diesen Turn freigegeben (TurnOptions.buildFolder); sonst kein Abschnitt dazu */
+  buildFolder?: boolean;
   /** Beginn der Session (ms): Merk-Einträge danach kommen in den Prompt */
   sinceMs?: number;
   channel?: PromptChannel;
@@ -205,6 +229,8 @@ export interface PromptSources extends SearchOriginSources, TopicPurposeSources 
   /** Fertiger Abschnitt mit den Projekt-Notizen von Claude Code, je Motor getrennt schaltbar. */
   claudeNotes(engine: "codex" | "agy", cwd: string): Promise<string>;
   agyRules(cwd: string): Promise<string>;
+  /** Fertiger Abschnitt zum Bauordner; leer, wenn er aus oder ungültig ist. */
+  buildFolder(): string;
   /** Letzte Nachrichten des Topics, älteste zuerst; topicId null heißt ohne Topic */
   recent(chatId: string, limit: number, topicId: number | null): Promise<Message[]>;
   /** Dieselbe Auswahl wie recent, nur Zeilen-IDs für den Ausschluss im Resume */
@@ -250,6 +276,7 @@ export const defaultPromptSources: PromptSources = {
   followUpKnowledge: (userMessage, embed) => databaseContext(() => getFollowUpKnowledge(userMessage, { embed }), []),
   claudeNotes: async (engine, cwd) => getSettings().engine?.[engine]?.claudeNotes === false ? "" : claudeNotesSource(cwd),
   agyRules: async cwd => agyRulesSource(cwd),
+  buildFolder: readBuildFolderSection,
   recent: (chatId, limit, topicId) => storeOr([], store => store.messages.recent(chatId, limit, topicId)),
   recentIds: (chatId, limit, topicId) => storeOr([], store => store.messages.recentIds(chatId, limit, topicId)),
   similar: async (chatId, query, limit, options, embed) => {
@@ -399,6 +426,7 @@ export async function buildResumePrompt(opts: ResumePromptOptions, sources: Part
     if (freshKnowledge.length === FOLLOW_UP_KNOWLEDGE) break;
   }
   opts.onKnowledgeShown?.([...shownKnowledge]);
+  const buildFolder = opts.buildFolder ? buildFolderSectionFor(opts.engine, opts.agentName ? s.agent(opts.agentName) : undefined, s) : "";
   return [
     ...section("CURRENT TIME", formatPromptTime(s.now(), timeZone)),
     formatChannelRules(opts.channel ?? DEFAULT_PROMPT_CHANNEL),
@@ -408,8 +436,19 @@ export async function buildResumePrompt(opts: ResumePromptOptions, sources: Part
       ? `Stored knowledge that may fit this message and was not shown earlier in this session:\n${freshKnowledge.map(knowledgeLine).join("\n")}` : ""),
     ...await similarSection(withoutMessageIds(found.messages, excludeIds).slice(0, SIMILAR_LIMIT), timeZone, opts, scope, s),
     ...(topic.prompt ? [topic.prompt] : []),
+    ...(buildFolder ? [buildFolder] : []),
     `## USER MESSAGE\n${opts.userMessage}`,
   ].join(SECTION_BREAK);
+}
+
+/** Abschnitt zum Bauordner für diesen Motor und Agenten; sonst leer */
+function buildFolderSectionFor(engine: EngineId | undefined, agent: AgentConfig | undefined, s: PromptSources): string {
+  if (engine !== "claude" || !agent || agent.allowedTools?.length) return "";
+  try {
+    return s.buildFolder();
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -459,6 +498,7 @@ export async function buildPromptContext(opts: PromptContextOptions, sources: Pa
   const manualIssues = manualIssuesSection(agent?.allowedTools);
   // Darf der Agent niemanden fragen, steht das ausdrücklich da, auch gegen Weiterleitungsvorschläge im Prompt
   const consultation = s.consultation(agentName) || NO_CONSULTATION_RULES;
+  const buildFolder = opts.buildFolder ? buildFolderSectionFor(opts.engine, agent, s) : "";
 
   const instructions = [
     systemPrompt,
@@ -485,6 +525,7 @@ export async function buildPromptContext(opts: PromptContextOptions, sources: Pa
     // Rückfragen mit Knöpfen (Issue #336)
     QUESTION_TAG_SECTION,
     IMAGE_TAG_SECTION,
+    ...(buildFolder ? [buildFolder] : []),
   ];
   const message = `## USER MESSAGE\n${userMessage}`;
   // Bestehende Motoren behalten genau dieselbe Reihenfolge und denselben Text.

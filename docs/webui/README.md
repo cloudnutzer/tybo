@@ -718,9 +718,19 @@ geht das auch mit `tybo setup --web`, dann ohne laufenden Bot.
   `topic:<Gruppe>:<Topic>`, General als `group:<Gruppe>`) und dieselbe
   Warteschlange wie eine Telegram-Nachricht an denselben Agenten.
 - Zuerst postet der Haupt-Bot die Nachricht als Klartext „Du (Web): …" in
-  Telegram. Klappt das nicht, läuft nichts weiter und der Browser meldet es.
-  Die Antwort sendet danach der Agenten-Bot wie gewohnt (ohne Steuer-Tags),
-  und sie erscheint zugleich im Browser.
+  Telegram. Die Antwort sendet danach der Agenten-Bot wie gewohnt (ohne
+  Steuer-Tags), und sie erscheint zugleich im Browser.
+- Scheitert die Kopie nach Telegram (Issue #1049), läuft der Turn trotzdem:
+  Bei 429 wartet der Bot einmal die von Telegram genannte Zeit ab (höchstens
+  30 Sekunden) und sendet weiter. Klappt es dann nicht, zeigt der Browser
+  „Kopie nach Telegram fehlgeschlagen, die Nachricht steht nur hier“ (bzw.
+  „nur teilweise angekommen“), die Antwort trägt `mirror: "failed"` bzw.
+  `"partial"` und darunter denselben Hinweis, auch nach dem Neuladen und im
+  Terminal. Antwort, Freigaben und Rückfragen gehen weiter nach Telegram, dort
+  fehlt nur die eigene Nachricht. Das Log nennt Fehlercode und Beschreibung von
+  Telegram, nie den Text. Lehnt Telegram den Token ab (401), läuft der Turn
+  wie bisher ganz ohne Telegram. Befehle (`/new` usw.) wirken ebenso trotz
+  gescheiterter Kopie mit Hinweis; nur bei 401 bleiben sie ohne Wirkung.
 - Beide Nachrichten liegen im Nachrichtenspeicher mit `channel = "web"`,
   `topicId` (bei Direktchat und General leer) und einer `msgId` der Form
   `web-<uuid>`. Gespeichert werden sie erst zusammen mit der Antwort; während

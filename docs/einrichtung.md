@@ -51,7 +51,10 @@ bei Codex bzw. OpenCode. Sie stehen in `config/settings.json` als
 `engine.codex.sandbox` und `engine.opencode.permission` und werden bei jedem
 Aufruf neu gelesen. Codex fragt in keiner Stufe nach einer Freigabe.
 Bei Claude Code setzt tybo im Chat keinen Rechte-Schalter; es gelten
-`~/.claude/settings.json` und `.claude/settings*.json`.
+`~/.claude/settings.json` und `.claude/settings*.json`. Die eine Ausnahme
+ist der [Bauordner](#12-bauordner-optional): Ist er eingeschaltet, gibt tybo
+bei jedem Aufruf die Rechte für diesen einen Ordner mit, ohne eine dieser
+Dateien zu ändern. Verbote aus ihnen gelten auch im Bauordner.
 
 `tybo pruefen` zeigt im Abschnitt „Rechte“ die Rechte im Chat, den
 Standard-Motor, die Ersatzstufen und abweichende Motoren je Agent. Codex
@@ -377,7 +380,7 @@ Weitere Aufrufe:
 
 Die Namen der Schritte für `tybo setup <schritt>`: `voraussetzungen`,
 `telegram`, `gruppe`, `datenbank`, `suche`, `profil`, `modelle`, `sprache`,
-`webui`, `zugang`, `google`, `autostart`, `pruefung`.
+`webui`, `zugang`, `google`, `bauordner`, `autostart`, `pruefung`.
 
 Abbrechen geht jederzeit mit Strg+C. Schon gespeicherte Schritte bleiben, der
 laufende Schritt wird nicht halb geschrieben. Weiter geht es später mit
@@ -395,8 +398,8 @@ Enter nimmt nur die offenen Schritte. Mit Nummern oder Namen (etwa `2,5` oder
 ersetzen.
 
 **Optionale Schritte** (Telegram, Forum-Gruppe, Semantische Suche, Modelle
-und Fallback, Sprache, WebUI, Zugang vom Handy, Google-Kalender und Gmail)
-beginnen mit der Frage „Jetzt einrichten? [J/n]“. Mit
+und Fallback, Sprache, WebUI, Zugang vom Handy, Google-Kalender und Gmail,
+Bauordner) beginnen mit der Frage „Jetzt einrichten? [J/n]“. Mit
 `n` wird der Schritt übersprungen; die Einrichtung ist trotzdem vollständig,
 solange Telegram oder die WebUI eingerichtet ist. Überspringst du Telegram
 und die WebUI ist noch aus, kommt die WebUI als nächster Schritt; sie lässt
@@ -410,9 +413,9 @@ Wert gibt. Geheime Felder (Tokens, Schlüssel, Passwort) bleiben beim Tippen
 unsichtbar, es erscheinen auch keine Sternchen. Ist ein Wert schon gesetzt,
 behält Enter ihn; der Assistent zeigt gesetzte Werte nie an, nur „gesetzt“.
 Bei Auswahlfeldern gibst du die Nummer ein, bei Ja/Nein `j` oder `n`. Die
-Pflicht-Auswahlen „Datenbank“ und „WebUI einschalten“ fragt der Assistent
-auch bei erneutem Einrichten immer neu ab, weil von ihnen abhängt, welche
-Felder folgen. Leere optionale Felder bleiben leer. Passt
+Pflicht-Auswahlen „Datenbank“, „WebUI einschalten“ und „Bauordner
+einschalten“ fragt der Assistent auch bei erneutem Einrichten immer neu ab,
+weil von ihnen abhängt, welche Felder folgen. Leere optionale Felder bleiben leer. Passt
 eine Eingabe nicht (etwa ein Token im falschen Format), nennt der Assistent
 den Grund und fragt „Nochmal eingeben? [J/n]“; `n` überspringt den Schritt.
 
@@ -1787,7 +1790,7 @@ springen ein, wenn der Hauptmotor und seine Ersatzmotoren ausfallen.
   Fassung fragt sie nicht erneut. Die Bestätigung wählt agy nicht als Motor.
 - **agy: Programmpfad (optional):** Pfad zur bereits installierten CLI, falls
   agy im Dienst-Suchpfad fehlt; gespeichert als `TYBO_AGY_PATH` in der `.env`.
-  Geprüfte Stände sind 1.5.18, 1.5.20, 1.5.21, 1.5.24 und 1.5.25 unter macOS. Die Einrichtung
+  Geprüfte Stände sind 1.5.18, 1.5.20, 1.5.21, 1.5.24, 1.5.25 und 1.5.27 unter macOS. Die Einrichtung
   installiert oder aktualisiert agy nicht und führt keine Anmeldung aus.
 - **Fortlaufende Gespräche je Topic?:** Vorschlag Ja. Speichert
   `SESSION_MODE=resume` in der `.env`; Nein speichert `SESSION_MODE=off`.
@@ -1850,7 +1853,7 @@ Punkte, die erst nach der eigenen Anmeldung prüfbar sind.
 
 **Kontoweg in drei Schritten.**
 
-1. Im Terminal `AGY_CLI_DISABLE_AUTO_UPDATE=1 agy` starten und im Browser
+1. Im Terminal `AGY_CLI_DISABLE_AUTO_UPDATE=true agy` starten und im Browser
    mit dem Google-Konto anmelden, das Google AI Pro oder Ultra hat. Die
    Variable verhindert, dass agy sich dabei selbst auf einen von tybo noch
    nicht geprüften Stand aktualisiert. tybo meldet sich nie selbst an.
@@ -2403,7 +2406,91 @@ Die Gesamtprüfung erneuert nur das Zugriffstoken und liest Kalender und
 Gmail, eine neue Anmeldung öffnet sie nie. Das Morgen-Briefing liest die
 Werte beim nächsten Lauf, der laufende Bot (für `/board`) nach einem Neustart.
 
-### 12. Autostart
+### 12. Bauordner (optional)
+
+Ein eigener Ordner, in dem tybo für dich bauen darf: eine kleine Webseite,
+ein kleines Programm, ein Dokument. Du schreibst im Chat etwa „Bau mir eine
+kleine Webseite für meinen Gartenverein“ und bekommst die fertige Datei in
+den Chat, ohne Terminal und ohne Rückfrage nach Rechten.
+
+Der Hintergrund: Im Chat startet tybo Claude Code ohne Bildschirm. Niemand
+kann dort eine Freigabe anklicken, und ohne Freigabe legt Claude Code keine
+Datei an und führt keinen Befehl aus. Auf einem frischen Rechner kann tybo
+deshalb planen und Code zeigen, aber nichts anlegen. Der Bauordner gibt
+genau einen Ordner dafür frei. Der Schritt ist freiwillig: Wer ihn auslässt
+oder mit Nein beantwortet, merkt keinen Unterschied zu vorher.
+
+- **Bauordner einschalten:** Ja oder Nein. Nur bei Ja folgen die weiteren
+  Felder.
+- **Ordner:** Vorschlag `~/tybo-projekte`. Der Ordner muss neu oder leer
+  sein, damit nichts Vorhandenes freigegeben wird. Je Vorhaben legt tybo
+  darin einen Unterordner an.
+- **Pakete nachladen:** Ja (Vorschlag) oder Nein. Mit Ja dürfen Befehle
+  Pakete von npm und PyPI laden; andere Adressen im Netz erreichen sie
+  nicht. Mit Nein haben Befehle kein Netz.
+
+Was Claude Code im Bauordner darf, ohne Rückfrage:
+
+- **Dateien** lesen, anlegen und ändern.
+- **Befehle** ausführen, etwa `npm install` oder ein Skript, aber nur in der
+  Sandbox von Claude Code (eine Grenze des Betriebssystems um jeden Befehl).
+  Ein Befehl schreibt nur im Bauordner, liest weder deinen Home-Ordner
+  (bis auf Werkzeug-Ordner wie `~/.bun`) noch den Ordner von tybo und kommt
+  nur zu den Paketquellen ins Netz. Einen zweiten Versuch ohne Sandbox gibt
+  es nicht; startet die Sandbox nicht, läuft kein Befehl.
+- **Das Ergebnis in den Chat geben.** tybo schickt die Datei selbst, nach
+  Telegram und in die WebUI. Angenommen werden nur Dateien aus dem
+  Bauordner, höchstens fünf je Antwort und je 50 MB.
+
+Was sich nicht ändert: Außerhalb des Bauordners gibt es keine neuen Rechte,
+weder für deine Dokumente noch für den Ordner von tybo (`.env`, `data/`,
+`config/`, Code). tybo schreibt in keine Einstellungsdatei von Claude Code;
+die Rechte kommen bei jedem Aufruf mit. Was du in `~/.claude/settings.json`
+oder `.claude/settings*.json` verbietest, bleibt auch im Bauordner verboten.
+
+Befehle gibt es nicht überall:
+
+| Rechner | Dateien | Befehle |
+|---|---|---|
+| macOS | ja | ja, in der Sandbox |
+| Linux, Raspberry Pi | ja | nein. Die Sandbox ist dort in dieser Version nicht geprüft; wer sie trotzdem will, setzt `TYBO_BAUORDNER_BEFEHLE=sandbox` in der `.env` und braucht `bubblewrap` und `socat` |
+| Windows | ja | nein, Claude Code hat dort keine Sandbox |
+| eigene Freigaben für Befehle in den Claude-Einstellungen | ja | wie bisher nach deinen Freigaben, ohne Sandbox |
+
+Die letzte Zeile gilt, wenn du Claude Code schon selbst Befehle erlaubt hast
+(eine Regel wie `Bash(...)`, ein offener Rechte-Modus oder eigene
+Sandbox-Einstellungen). Die Sandbox gälte für alle Befehle eines Gesprächs
+und nähme dir diese Freigaben weg. tybo schaltet sie dann nicht ein und gibt
+nur die Rechte für die Dateien im Bauordner mit. Eine Webseite aus HTML, CSS
+und JavaScript entsteht auch ganz ohne Befehle. `TYBO_BAUORDNER_BEFEHLE=aus`
+schaltet Befehle im Bauordner ab.
+
+Nicht erlaubt als Bauordner: dein Home-Ordner selbst oder ein Ordner
+darüber, der Ordner von tybo, ein Ordner darin oder darüber, versteckte
+Ordner (Name mit Punkt) und `Library` im Home-Ordner sowie Namen mit
+Sonderzeichen wie `*`, `$` oder Anführungszeichen. Ein Symlink zählt mit
+seinem Ziel. Lege im Bauordner keine Schlüssel oder Zugangsdaten ab.
+
+Einschalten und den Ordner ändern kannst du nur am Rechner, mit dem
+Schritt `bauordner` (`tybo setup bauordner`). Die WebUI zeigt den Stand
+unter Einstellungen, Status, „Bauordner“, ändert ihn aber nicht, und die
+Schlüssel-Seite sperrt die Variablen `TYBO_BAUORDNER…`: Die WebUI kann über
+einen Tunnel im Netz stehen, und der Pfad entscheidet über Schreibrechte. Der Schritt legt im
+Ordner den Unterordner `.tybo` an. Ohne ihn gilt ein Pfad nicht, den jemand
+nur in die `.env` geschrieben hat.
+
+Die Einstellung gilt nach einem Neustart des Bots. Ausschalten: denselben
+Schritt mit Nein beantworten; der Ordner und seine Dateien bleiben liegen.
+`tybo pruefen` nennt im Abschnitt „Rechte“ den Ordner, was dort erlaubt ist,
+ob die Sandbox verfügbar ist und die Netzstufe.
+
+In dieser Version gilt der Bauordner nur mit Claude Code als Motor und nur
+im Chat. Mit Codex, OpenCode oder agy bleibt alles wie bisher; Agenten mit
+eigener Werkzeugliste und Hintergrund-Jobs sind ausgenommen. Ins Internet
+stellt tybo aus dem Bauordner nichts. Grenzen und Restrisiken:
+[Bauordner](erweiterungen.md#bauordner).
+
+### 13. Autostart
 
 tybo läuft als Dienst und startet nach Abstürzen von selbst. Keine Felder,
 nur die Frage „Autostart jetzt einrichten? [j/N]“. Eingerichtet wird nur der
@@ -2567,7 +2654,7 @@ systemd neu; dazu entfernt es die eigenen cron-Zeilen und die PM2-Prozesse
 können; ausschalten mit `loginctl disable-linger $USER` (ohne Berechtigung
 mit `sudo` davor).
 
-### 13. Gesamtprüfung
+### 14. Gesamtprüfung
 
 Fasst zusammen, was eingerichtet ist und was noch fehlt, und testet jeden
 eingerichteten Schritt mit den gespeicherten Werten. „Alles eingerichtet und

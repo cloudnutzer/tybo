@@ -189,7 +189,13 @@ export async function resumeMacTask(
   deps?: Partial<TaskResumeDeps>,
   /** Kanal des Klicks; ohne Angabe Telegram */
   channel?: PromptChannel,
-  handover?: TaskHandover
+  handover?: TaskHandover,
+  /**
+   * Bauordner (Issue #1061): Der Aufrufer nimmt die Dateien aus der Antwort
+   * (takeBuildFiles, so in ask-choices.ts). Ohne Angabe, etwa bei alten
+   * Auftragsknöpfen, bleibt der Lauf, wie er ohne Bauordner ist.
+   */
+  buildFolder = false,
 ): Promise<MacResumeOutcome> {
   const d = deps ? { ...defaultDeps, ...deps } : defaultDeps;
   const { sessionKey, agent, chatId, topicId } = taskTarget(task, fallbackChatId);
@@ -247,6 +253,7 @@ export async function resumeMacTask(
             onTools: value => { tools = value; },
             onSessionId: (id, meta) => { sessionId = id; sessionBinding = meta.sessionBinding; sessionEffort = meta.effort; },
             onQuestion: question => { followUp = { question: question.question, options: question.options }; },
+            ...(buildFolder ? { buildFolder: true } : {}),
           });
           if (info?.budgetStopped) return { status: "aborted", budgetReport: text };
           checkAborted();
@@ -303,6 +310,7 @@ export async function resumeMacTask(
           ...(model ? { model } : {}),
           ...(effort ? { effort } : {}),
           ...(allowedTools ? { allowedTools } : {}),
+          ...(buildFolder ? { buildFolder: true } : {}),
           abortKey: sessionKey, // /stop beendet auch diesen Prozess
         });
         await observeConversation(sessionKey, classifyTurnTools(result.tools, d.cwd).status !== "own", epoch);

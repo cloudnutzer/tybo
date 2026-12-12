@@ -14,6 +14,8 @@
   --active: #e2e9f5;
   --accent: #1f6fd6;
   --accent-ink: #ffffff;
+  /* Akzent als Schrift, Fokusrahmen und kleine Marken; in der Standardpalette gleich --accent */
+  --accent-text: var(--accent);
   --bubble: #e8effb;
   --bubble-ink: #14233a;
   --code: #f4f5f7;
@@ -112,6 +114,26 @@
 }
 
 /* ------------------------------------------------------------------------- */
+/* Farbpaletten (Issue #1055)                                                 */
+/* ------------------------------------------------------------------------- */
+/* Die Werte oben sind die Standardpalette. Jede andere Palette leitet
+   theme.js aus ihren Grundfarben ab und setzt sie für den jetzt geltenden
+   Modus direkt an <html>, dazu data-palette="<kennung>"; hier stehen nur die
+   Regeln, die für alle Paletten gleich sind. Auf Flächen über dem Grund
+   (Seitenleiste, eigene Blase, Eingabe, Karten) trägt Akzent als Schrift erst
+   die angehobene Stufe --accent-text-raised (bei „Wald und Rot“ das hellere
+   Rot auf Waldgrün); die Kontraste prüft tests/web-palette.test.ts. */
+:root[data-palette] :is(.sidebar, .msg-user .bubble, .composer-box, .actions-panel, .file-card, .goal-card, .command-list, .attach-menu, .talk-panel, .setup-nav) {
+  --accent-text: var(--accent-text-raised);
+}
+
+/* Wartende Jobs: Akzent auf der aktiven Fläche wäre zu schwach, daher die Fläche für Überfahren */
+:root[data-palette] :is(.job-state[data-waiting="true"], #jobs-count[data-waiting="true"], #pipelines-count[data-waiting="true"]) {
+  background: var(--hover);
+  color: var(--accent-text-raised);
+}
+
+/* ------------------------------------------------------------------------- */
 /* Grundlagen und Browser-Flächen                                            */
 /* ------------------------------------------------------------------------- */
 
@@ -126,7 +148,7 @@ body {
   color: var(--ink);
   font: 16px/1.5 var(--sans);
   -webkit-font-smoothing: antialiased;
-  caret-color: var(--accent);
+  caret-color: var(--accent-text);
   scrollbar-color: var(--line) transparent;
 }
 
@@ -146,7 +168,7 @@ button {
 button:disabled { cursor: default; }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-text);
   outline-offset: 2px;
 }
 
@@ -161,7 +183,7 @@ svg {
   stroke-linejoin: round;
 }
 
-a { color: var(--accent); text-underline-offset: 0.18em; }
+a { color: var(--accent-text); text-underline-offset: 0.18em; }
 
 .wordmark {
   font-size: 1.0625rem;
@@ -682,25 +704,75 @@ body.app {
 .conversation-files-button { display: flex; align-items: center; gap: 0.35rem; flex-shrink: 0; min-height: 2.75rem; min-width: 2.75rem; width: auto; margin-left: auto; white-space: nowrap; }
 .conversation-files-button[hidden] { display: none; }
 .conversation-files-button + .topbar-menu { margin-left: 0; }
-.conversation-files-button svg, .conversation-file-meta svg { width: 1.25rem; height: 1.25rem; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.conversation-files-dialog { color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 0.75rem; width: min(47.5rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); padding: 1rem; box-sizing: border-box; }
+.conversation-files-button svg, .conversation-file-thumb svg, .conversation-file-jump svg { width: 1.25rem; height: 1.25rem; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/*
+ * Dateien (Issue #1046): Kopf mit Titel, Suche und Filtern steht fest, nur .conversation-files-body
+ * scrollt. Kein position: sticky. Die Höhe folgt bei offener Tastatur dem sichtbaren
+ * Bereich über --app-height und --app-top (app.js, Issue #229). Flex nur mit [open]:
+ * ein geschlossenes <dialog> bleibt über die Regel des Browsers unsichtbar.
+ */
+.conversation-files-dialog {
+  --files-height: min(42rem, calc(var(--app-height, 100dvh) - 2rem));
+  inset: var(--app-top, 0px) 0 auto;
+  width: min(47.5rem, calc(100vw - 2rem));
+  height: var(--files-height);
+  max-height: var(--files-height);
+  margin: max(1rem, calc((var(--app-height, 100dvh) - var(--files-height)) / 2)) auto 0;
+  padding: 0 1rem;
+  box-sizing: border-box;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+.conversation-files-dialog[open] { display: flex; flex-direction: column; overflow: hidden; container: conversation-files / size; }
 .conversation-files-dialog::backdrop { background: var(--scrim); }
-.conversation-files-header { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; border-bottom: 1px solid var(--line); }
-.conversation-files-header h2 { font-size: 1rem; margin: 0; }
+html:has(.conversation-files-dialog[open]) { overflow: hidden; }
+/* Die Linie unter dem Kopf liegt unter den Filtern, weit weg vom Fokusring auf Schließen */
+.conversation-files-header { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "title close" "search search" "filters filters"; align-items: center; gap: 0.375rem 0.75rem; padding: 0.5rem 0 0.375rem; border-bottom: 1px solid var(--line); }
+.conversation-files-header h2 { grid-area: title; font-size: 1rem; margin: 0; min-width: 0; overflow-wrap: anywhere; cursor: default; }
+.conversation-files-header > .quiet-button { grid-area: close; width: auto; }
+/* Niedriger Dialog, etwa quer mit Tastatur: Titel, Suche und Schließen in einer Zeile */
+@container conversation-files (max-height: 26rem) {
+  .conversation-files-header { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "title search close" "filters filters filters"; }
+}
+.conversation-files-total { color: var(--muted); font-size: 0.8125rem; font-weight: 400; font-variant-numeric: tabular-nums; }
 .conversation-files-dialog button, .conversation-files-dialog a { min-height: 2.75rem; min-width: 2.75rem; }
-.conversation-file-list { margin: 0; padding: 0; list-style: none; }
-.conversation-file-item { padding: 0.75rem 0; border-bottom: 1px solid var(--line); }
-.conversation-file-meta { display: flex; align-items: center; gap: 0.5rem; font-size: 0.75rem; color: var(--muted); margin: 0 0 0.5rem; overflow-wrap: anywhere; }
-.conversation-file-item .file { max-width: none; }
-.conversation-file-item .file-preview { max-height: 8rem; }
-.conversation-files-controls { padding-top: 0.75rem; }
-.conversation-files-controls label { display: grid; gap: 0.25rem; font-size: 0.8125rem; color: var(--muted); }
-.conversation-files-controls input { width: 100%; min-width: 0; min-height: 2.75rem; padding: 0.5rem 0.75rem; border: 1px solid var(--line); border-radius: 0.75rem; background: var(--raised); color: var(--ink); font: inherit; font-size: 1rem; }
-.conversation-file-filters { display: flex; flex-wrap: wrap; gap: 0.25rem; padding-top: 0.5rem; }
-.conversation-files-header .quiet-button, .conversation-file-filters .quiet-button { width: auto; }
+.conversation-files-header input { grid-area: search; display: block; width: 100%; min-width: 0; min-height: 2.75rem; padding: 0.5rem 0.75rem; border: 1px solid var(--line); border-radius: 0.75rem; background: var(--raised); color: var(--ink); font: inherit; font-size: 1rem; box-sizing: border-box; }
+/* Eine Zeile, seitlich scrollbar; der Fokusring liegt innen, sonst schneidet der Rand ihn ab */
+.conversation-file-filters { grid-area: filters; display: flex; flex-wrap: nowrap; gap: 0.25rem; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.conversation-file-filters::-webkit-scrollbar { display: none; }
+.conversation-file-filters .quiet-button { width: auto; flex: none; white-space: nowrap; }
+.conversation-file-filters .quiet-button:focus-visible { outline-offset: -2px; }
 .conversation-file-filters [aria-pressed="true"] { background: var(--hover); color: var(--ink); font-weight: 600; }
-.conversation-file-jump { margin-top: 0.25rem; }
-[data-file-target] { outline: 2px solid var(--accent); outline-offset: 0.25rem; border-radius: 0.6rem; }
+.conversation-files-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding-bottom: 0.75rem; }
+.conversation-files-body > .actions-hint, .conversation-files-body > .actions-error { margin: 0.75rem 0 0; }
+.conversation-files-body > .quiet-button { width: auto; margin-top: 0.5rem; }
+.conversation-file-list { margin: 0; padding: 0; list-style: none; }
+.conversation-file-item { display: grid; grid-template-columns: 4rem minmax(0, 1fr) auto; align-items: center; gap: 0.25rem 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid var(--line); }
+.conversation-file-thumb { grid-column: 1; display: flex; align-items: center; justify-content: center; width: 4rem; height: 2.75rem; color: var(--muted); }
+.conversation-file-thumb-image { height: 4rem; cursor: zoom-in; }
+.conversation-file-thumb img { display: block; width: 4rem; height: 4rem; object-fit: cover; border: 1px solid var(--line); border-radius: 0.5rem; box-sizing: border-box; }
+/* Name und Zeile darunter: linksbündig, der Name höchstens zwei Zeilen */
+.conversation-file-main { grid-column: 2; display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 0.125rem; min-width: 0; width: 100%; min-height: 2.75rem; padding: 0.25rem 0.375rem; margin: 0; text-align: left; text-decoration: none; color: var(--ink); border-radius: 0.55rem; box-sizing: border-box; }
+a.conversation-file-main:hover { background: var(--hover); }
+.conversation-file-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; color: var(--ink); font-size: 0.9375rem; line-height: 1.3; overflow-wrap: anywhere; }
+.conversation-file-meta { display: block; overflow: hidden; color: var(--muted); font-size: 0.75rem; line-height: 1.3; white-space: nowrap; text-overflow: ellipsis; }
+.conversation-file-actions { grid-column: 3; display: flex; align-items: center; gap: 0.125rem; }
+.conversation-file-icon { display: flex; align-items: center; justify-content: center; flex: none; width: 2.75rem; height: 2.75rem; padding: 0; }
+/* Herunterladen als Symbol: app.js schreibt den Text je Zustand neu (Lädt …, Sichern), daher Maske statt Kindknoten */
+.conversation-file-actions .file-download { --download-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3v12M7 10l5 5 5-5M5 21h14'/%3E%3C/svg%3E"); font-size: 0; color: var(--muted); }
+.conversation-file-actions .file-download::before { content: ""; width: 1.25rem; height: 1.25rem; background: currentColor; -webkit-mask: var(--download-icon) center / contain no-repeat; mask: var(--download-icon) center / contain no-repeat; }
+.conversation-file-actions .file-download:hover { color: var(--ink); }
+.conversation-file-item .file-media { grid-column: 2 / -1; width: 100%; max-height: 9rem; border-radius: 0.5rem; }
+.conversation-file-item .file-note { grid-column: 2 / -1; }
+/* Schmal oder niedrig (Handy, auch quer): ganzer Bildschirm; sichere Ränder oben am Kopf, unten am Scrollbereich, seitlich am Dialog */
+@media (max-width: 40rem), (max-height: 30rem) {
+  .conversation-files-dialog { --files-height: var(--app-height, 100dvh); width: 100%; max-width: 100%; margin: 0; border: 0; border-radius: 0; padding: 0 max(0.75rem, env(safe-area-inset-right)) 0 max(0.75rem, env(safe-area-inset-left)); }
+  .conversation-files-header { padding-top: max(0.5rem, env(safe-area-inset-top)); }
+  .conversation-files-body { padding-bottom: max(0.75rem, env(safe-area-inset-bottom)); }
+}
+[data-file-target] { outline: 2px solid var(--accent-text); outline-offset: 0.25rem; border-radius: 0.6rem; }
 
 /* Menü der Kopfzeile: rechts unter dem Knopf, flach mit Haarlinie (kein Schatten) */
 .actions-panel {
@@ -789,7 +861,6 @@ body.app {
   .topbar > .topbar-menu { grid-column: 4; grid-row: 1; }
   .topbar > .conversation-files-button { grid-column: 3; grid-row: 1; }
   .conversation-files-label { display: none; }
-  .conversation-files-dialog { width: 100%; max-width: 100%; max-height: 100dvh; height: 100dvh; margin: 0; border-radius: 0; padding: max(0.75rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right)) max(0.75rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left)); }
   .chat-badges { grid-column: 1 / -1; grid-row: 2; justify-content: flex-end; padding-bottom: 0.25rem; }
   .chat-badges:has(.agent-chip:empty):has(.engine-pill[hidden]) { display: none; }
   .topbar .engine-pill-full { display: none; }
@@ -925,6 +996,16 @@ body.app {
   margin: 0.25rem 0 0 -0.7rem;
   color: var(--muted);
   font-size: 0.75rem;
+}
+
+/* Kopie nach Telegram gescheitert (Issue #1049): leiser Hinweis unter der Antwort, Fehlerfarbe nur am Rand */
+.msg-mirror-note {
+  margin: 0.4rem 0 0;
+  padding: 0.3rem 0.6rem;
+  border-left: 2px solid var(--error-line);
+  color: var(--muted);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
 }
 
 .copy-button svg { width: 1.1rem; height: 1.1rem; }
@@ -1285,7 +1366,7 @@ body.app {
   width: 0.5rem;
   height: 0.5rem;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--accent-text);
 }
 
 .chevron { width: 1rem; height: 1rem; }
@@ -1336,7 +1417,7 @@ body.app {
   box-shadow: var(--shadow);
 }
 
-.composer-box:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.composer-box:focus-within { border-color: color-mix(in srgb, var(--accent-text) 55%, var(--line)); }
 
 /* Ziel (/goal, Issue #76): Status-Karte über der Eingabe, gebaut wie die Dateikarte */
 .goal-card {
@@ -1438,13 +1519,23 @@ body.app {
 .share-text { min-width: 0; overflow-wrap: anywhere; }
 .share-move { width: auto; padding: 0.3rem 0.5rem; font-size: 0.8125rem; }
 
+/*
+ * Höchstens ein Viertel des sichtbaren Bereichs, mindestens ein Chip
+ * (Hotfix #1071): sonst schieben viele Anhänge auf dem Außendisplay des
+ * iPhone Duo bei offener Tastatur die Eingabe unter die Tastatur. Darüber
+ * scrollt die Liste in sich, wie die Eingabe ab ihrer Höchsthöhe (Issue #869).
+ */
 .attachment-list {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
   max-width: var(--column);
+  max-height: max(3.75rem, 25vh);
+  max-height: max(3.75rem, calc(var(--app-height, 100dvh) * 0.25));
   margin: 0 auto 0.4rem;
   padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   list-style: none;
 }
 
@@ -1552,7 +1643,7 @@ body.app {
 
 /* Dateien über dem Chat: ruhige gestrichelte Linie um die Lesefläche, keine Animation */
 .main[data-drop="true"] .chat-log {
-  outline: 2px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+  outline: 2px dashed color-mix(in srgb, var(--accent-text) 45%, transparent);
   outline-offset: -0.75rem;
   background: color-mix(in srgb, var(--accent) 4%, var(--bg));
 }
@@ -1721,6 +1812,56 @@ body.app {
 .theme-switch.settings-tabs > :last-child:nth-child(3n + 1) { grid-column: span 3; }
 .settings-device-theme { max-width: 24rem; }
 .settings-device-theme .theme-option { min-height: 2.75rem; }
+
+/* Farben (Issue #1055): Radiogruppe aus Karten mit drei Farbtupfern (dunkel,
+   hell, Akzent); „Automatisch“ über die ganze Breite. Gewählt zeigt der
+   Radiopunkt rechts, nicht nur die Rahmenfarbe. */
+.palette-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  gap: 0.5rem;
+  margin-top: 0.25rem;
+}
+.palette-option {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+  min-height: 3.25rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--raised);
+  color: var(--ink);
+  text-align: left;
+}
+.palette-option:first-child { grid-column: 1 / -1; }
+.palette-option:hover { background: var(--hover); }
+.palette-option[aria-checked="true"] { border-color: var(--accent-text); box-shadow: inset 0 0 0 1px var(--accent-text); }
+.palette-option::after {
+  content: "";
+  flex-shrink: 0;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin-left: auto;
+  border: 2px solid var(--muted);
+  border-radius: 50%;
+}
+.palette-option[aria-checked="true"]::after { border-color: var(--accent-text); box-shadow: inset 0 0 0 3px var(--raised), inset 0 0 0 9px var(--accent-text); }
+.palette-option[aria-checked="true"]:hover::after { box-shadow: inset 0 0 0 3px var(--hover), inset 0 0 0 9px var(--accent-text); }
+.palette-swatches { display: flex; flex-shrink: 0; }
+.palette-swatch {
+  width: 1.375rem;
+  height: 1.375rem;
+  border: 1px solid color-mix(in srgb, var(--ink) 22%, transparent);
+  border-radius: 50%;
+  background: var(--swatch, var(--line));
+}
+.palette-swatch + .palette-swatch { margin-left: -0.35rem; }
+.palette-text { display: flex; flex-direction: column; min-width: 0; }
+.palette-name { font-size: 0.9375rem; font-weight: 500; line-height: 1.3; }
+.palette-detail { color: var(--muted); font-size: 0.8125rem; line-height: 1.35; }
+.palette-status:empty { display: none; }
 /* Lange Namen („Benachrichtigungen") trennen statt über den Rand zu laufen */
 .settings-tab { hyphens: auto; overflow-wrap: anywhere; }
 .settings-tab { font-size: 0.875rem; }
@@ -1893,7 +2034,7 @@ body.app {
 }
 .settings-status-engines .settings-engine-details > summary::marker { color: var(--muted); }
 .settings-status-engines .settings-engine-details > summary:hover { color: var(--ink); background: var(--hover); }
-.settings-status-engines .settings-engine-details > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-status-engines .settings-engine-details > summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 .settings-status-engines .settings-engine-tool-items { list-style: none; margin: 0.25rem 0 0.5rem; padding: 0; display: grid; gap: 0.5rem; }
 .settings-status-engines .settings-engine-tool-items > li { display: block; min-width: 0; padding: 0; border: 0; color: var(--ink); overflow-wrap: anywhere; }
 .settings-status-engines .settings-engine-tool-name { display: block; font-weight: 500; }
@@ -2157,7 +2298,7 @@ body.setup { min-height: 100vh; min-height: 100dvh; display: flex; }
   font-variant-numeric: tabular-nums;
 }
 .setup-step[data-state="erledigt"] .setup-step-mark { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
-.setup-step[data-state="teilweise"] .setup-step-mark { border-color: var(--accent); color: var(--accent); }
+.setup-step[data-state="teilweise"] .setup-step-mark { border-color: var(--accent-text); color: var(--accent-text); }
 
 .setup-step-text { display: grid; min-width: 0; }
 .setup-step-title { font-size: 0.9375rem; overflow-wrap: anywhere; }
@@ -2192,7 +2333,7 @@ body.setup { min-height: 100vh; min-height: 100dvh; display: flex; }
 
 .setup-items { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: 0.35rem; font-size: 0.9375rem; }
 .setup-items li { display: flex; gap: 0.5rem; min-width: 0; }
-.setup-item-mark { flex-shrink: 0; width: 1rem; color: var(--accent); font-weight: 600; text-align: center; }
+.setup-item-mark { flex-shrink: 0; width: 1rem; color: var(--accent-text); font-weight: 600; text-align: center; }
 .setup-items li[data-ok="false"] .setup-item-mark { color: var(--error); }
 .setup-items li[data-optional="true"] .setup-item-mark { color: var(--muted); }
 .setup-item-body { min-width: 0; overflow-wrap: anywhere; }
@@ -2209,7 +2350,7 @@ body.setup { min-height: 100vh; min-height: 100dvh; display: flex; }
 .setup-run-events li:last-child { color: var(--ink); }
 
 .setup-check { display: flex; align-items: center; gap: 0.6rem; margin: 0 0 0.75rem; font-size: 0.9375rem; }
-.setup-check input { width: 1.1rem; height: 1.1rem; accent-color: var(--accent); }
+.setup-check input { width: 1.1rem; height: 1.1rem; accent-color: var(--accent-text); }
 .setup-manager { margin: 0 0 0.75rem; }
 
 .setup-command {
@@ -2488,9 +2629,9 @@ body.voice-agents-page {
   background: var(--raised);
   cursor: pointer;
 }
-.va-wizard-choice:has(input:checked) { border-color: var(--accent); background: var(--active); }
-.va-wizard-choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-.va-wizard-choice input { flex-shrink: 0; width: 1.1rem; height: 1.1rem; margin: 0.15rem 0 0; accent-color: var(--accent); }
+.va-wizard-choice:has(input:checked) { border-color: var(--accent-text); background: var(--active); }
+.va-wizard-choice:has(input:focus-visible) { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.va-wizard-choice input { flex-shrink: 0; width: 1.1rem; height: 1.1rem; margin: 0.15rem 0 0; accent-color: var(--accent-text); }
 .va-wizard-choice input:focus-visible { outline: none; }
 .va-wizard-choice-text { display: grid; gap: 0.1rem; min-width: 0; overflow-wrap: anywhere; }
 .va-wizard-choice-label { font-size: 0.9375rem; font-weight: 600; }
@@ -2567,11 +2708,11 @@ body.voice-agents-page {
 }
 
 /* Jobs (Issue #626): dieselbe Lesespalte, Haarlinien und Knöpfe wie die Fäden. */
-.job-state[data-waiting="true"] { background: var(--active); color: var(--accent); }
+.job-state[data-waiting="true"] { background: var(--active); color: var(--accent-text); }
 /* Kleine Ziffern brauchen 4,5:1: Akzent mit Tinte kräftigen, Wartefläche behalten. */
 #jobs-count[data-waiting="true"], #pipelines-count[data-waiting="true"] {
   background: var(--active);
-  color: color-mix(in srgb, var(--accent) 80%, var(--ink));
+  color: color-mix(in srgb, var(--accent-text) 80%, var(--ink));
 }
 .job-group + .job-group { margin-top: 1.5rem; }
 .job-group > .group-label { margin: 0 0 0.25rem; }
@@ -2583,7 +2724,7 @@ body.voice-agents-page {
 .job-actions { margin: 0; gap: 0.25rem 0.5rem; }
 .job-actions .quiet-button, .job-file > .quiet-button { width: auto; }
 .job-question { min-width: 0; }
-.job-question > summary { width: fit-content; max-width: 100%; cursor: pointer; color: var(--accent); }
+.job-question > summary { width: fit-content; max-width: 100%; cursor: pointer; color: var(--accent-text); }
 .job-question[open] > summary { margin-bottom: 0.5rem; }
 .job-question > .thread-context { margin-top: 0.25rem; }
 .job-file { min-width: 0; padding: 0.75rem; background: var(--code); border-radius: 0.6rem; }
@@ -2594,7 +2735,7 @@ body.voice-agents-page {
 .pipeline-stopped, #pipelines-status[data-stale="true"] { padding: 0.75rem; background: var(--hover); border-radius: 0.6rem; color: var(--ink); font-size: 0.8125rem; }
 .pipeline-stopped { margin: 0 0 1rem; }
 .pipeline-issue { font-size: 0.875rem; }
-.pipeline-issue a { color: var(--accent); text-underline-offset: 0.15em; }
+.pipeline-issue a { color: var(--accent-text); text-underline-offset: 0.15em; }
 .pipeline-preview { display: block; color: var(--muted); font-size: 0.8125rem; white-space: normal; }
 .pipeline-question > summary, .pipeline-events > summary, .pipeline-resting > summary { display: list-item; list-style-position: inside; }
 .pipeline-question[open] .pipeline-preview { display: none; }

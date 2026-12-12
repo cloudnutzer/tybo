@@ -124,6 +124,7 @@ import { validAgyBinding } from "./engines/agy-auth";
 import type { TurnTools } from "./turn-tools";
 import { processTurnIntents, type IntentTarget } from "./intent-gate";
 import { scanForQuestion } from "./turn-questions";
+import { takeBuildFiles } from "./bauordner-delivery";
 
 /** source der Fragen und Meldungen, wie CHOICE_SOURCES.ask */
 export const ASK_SOURCE = "rueckfrage";
@@ -692,7 +693,8 @@ export function createAskChoices(deps: AskChoicesDeps): { handler: ChoiceHandler
   const log = deps.log ?? defaultLog;
   const tasks = deps.tasks ?? (() => getStore().tasks);
   const processIntents = deps.processIntents ?? processTurnIntents;
-  const resume = deps.resume ?? ((task, chatId, answer, channel, handover) => resumeMacTask(task, chatId, answer, undefined, channel, handover));
+  // Bauordner freigegeben (letzte Angabe): Die Antwort läuft unten durch takeBuildFiles
+  const resume = deps.resume ?? ((task, chatId, answer, channel, handover) => resumeMacTask(task, chatId, answer, undefined, channel, handover, true));
   const offerFollowUp = deps.offer ?? offerAsk;
 
   /** true, wenn die Meldung zugestellt ist */
@@ -876,7 +878,9 @@ export function createAskChoices(deps: AskChoicesDeps): { handler: ChoiceHandler
     const scan = done.via === "handover"
       ? { text: done.result.text || "", found: done.engine ? done.followUp : undefined }
       : scanForQuestion(done.result.text || "");
-    const response = scan.text || ASK_TEXT.empty;
+    // Dateien aus dem Bauordner (Issue #1061): Tags heraus, die Dateien folgen der gezeigten Antwort
+    const built = takeBuildFiles(scan.text || "");
+    const response = built.reply || ASK_TEXT.empty;
     const record = taskResumeRecord(task, place.chatId, {
       taskId: task.id,
       response,
@@ -914,6 +918,7 @@ export function createAskChoices(deps: AskChoicesDeps): { handler: ChoiceHandler
     }
     await flushMemoryNotices(notices);
     if (shown && !saved) await say(choice, ASK_TEXT.notStored);
+    if (shown) await built.deliver({ chatId: place.chatId, ...(place.threadId !== undefined ? { topicId: place.threadId } : {}) });
 
     const finished = await finish(store, choice, task.id, ref.askId, current => ({
       // Gezeigt gilt als erledigt; nirgends gezeigt als gescheitert, die Antwort bleibt im Ergebnis

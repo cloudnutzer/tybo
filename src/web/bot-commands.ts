@@ -53,6 +53,7 @@ import type {
   VoiceSynthesis,
 } from "../lib/commands/types";
 import { sessionKeyFor } from "../lib/store/message-rules";
+import { isTokenRejected } from "../lib/telegram-intake";
 import { currentExecution, isRestartPendingError, RESTART_PENDING_REPLY, runCancelable, runExecution } from "../lib/execution-context";
 import { createQueueNotifier } from "../lib/queue-notice";
 import type { SendAndRecordInput } from "../lib/outbox";
@@ -60,13 +61,16 @@ import type { TurnTools } from "../lib/turn-tools";
 import type { MessageSource, RunTurnOptions } from "./chat";
 import { COMMAND_NOTICE_SOURCE, COMMANDS_TEXT, type CommandListEntry, type CommandOutcome, type CommandPort, type CommandRequest } from "./commands";
 import {
+  createMirrorSender,
   createWebSink,
   MIRROR_FAILED_TEXT,
+  MIRROR_PARTIAL_TEXT,
   mirrorChunks,
   mirrorsToTelegram,
   replyInfoFrom,
   resolveTelegramTarget,
   TELEGRAM_UNAVAILABLE_TEXT,
+  telegramErrorDetail,
   WEB_CHANNEL,
   webChatId,
   type ApprovalTurns,
@@ -78,6 +82,42 @@ import type { ConversationSessionReset } from "./session-reset";
 import { pickReplyInfo } from "./store";
 import { newWebMessageId, parseTelegramConversationId } from "./telegram";
 
+/** Befehl nicht gespiegelt, weil Telegram den Token ablehnt (401): wie vor Issue #1049 ohne Wirkung */
+export const COMMAND_MIRROR_REJECTED_TEXT =
+  "Die Nachricht konnte nicht nach Telegram gesendet werden. Nichts wurde verarbeitet, bitte noch einmal versuchen.";
+
+/**
+ * Kopie eines Befehls nach Telegram (Issue #1049): Teile wie eine Nachricht,
+ * bei 429 einmal gewartet. "sent", "failed" (nichts), "partial", "rejected"
+ * (401) oder "aborted"; das Log nennt Code und Beschreibung, nie den Text.
+ */
+async function mirrorCommand(
+  deps: Pick<BotCommandDeps, "sendPlain" | "mirrorWait">,
+  o: Pick<CommandRequest, "text" | "source" | "conversationId"> & {
+    target: { chatId: string; topicId?: number };
+    signal: AbortSignal;
+    isAborted: () => boolean;
+    log: (m: string) => void;
+  }
+): Promise<"sent" | "failed" | "partial" | "rejected" | "aborted"> {
+  const chunks = mirrorChunks(o.text, o.source);
+  const sender = createMirrorSender({ wait: deps.mirrorWait, signal: o.signal, log: o.log, where: o.conversationId });
+  let sent = 0;
+  try {
+    for (const chunk of chunks) {
+      if (o.isAborted()) return "aborted";
+      await sender.send(() => deps.sendPlain(o.target.chatId, chunk, o.target.topicId));
+      sent++;
+    }
+    return "sent";
+  } catch (e) {
+    if (o.isAborted()) return "aborted";
+    o.log(`Befehl nach Telegram (${o.conversationId}) nicht gespiegelt nach ${sent} von ${chunks.length} Teilen (${telegramErrorDetail(e)})`);
+    if (isTokenRejected(e)) return "rejected";
+    return sent > 0 ? "partial" : "failed";
+  }
+}
+
 export interface BotCommandDeps {
   registry: CommandRegistry;
   /** Dieselben Funktionen wie in Telegram (src/bot.ts commandServices) */
@@ -88,6 +128,8 @@ export interface BotCommandDeps {
   agentForTopic(topicId: number, chatId: string): string | undefined;
   /** Haupt-Bot, Klartext; wirft, wenn Telegram ihn nicht annimmt */
   sendPlain(chatId: string, text: string, threadId?: number): Promise<void>;
+  /** Warten nach 429 beim Spiegeln (Issue #1049); Standard waitUnlessAborted, in Tests ersetzbar */
+  mirrorWait?: (ms: number, signal?: AbortSignal) => Promise<void>;
   /** Senden und festhalten (src/lib/outbox.ts sendAndRecord) */
   sendAndRecord(input: SendAndRecordInput): Promise<{ sent: boolean; recorded: boolean }>;
   saveMessage(message: WebSavedMessage): Promise<boolean>;
@@ -539,19 +581,14 @@ export function createBotCommands(deps: BotCommandDeps): CommandPort {
     };
 
     async function execute(): Promise<CommandOutcome | undefined> {
-      // 1. Spiegeln; scheitert das oder kommt ein Stopp dazwischen, keine Wirkung
+      // 1. Spiegeln; ein Stopp dazwischen: keine Wirkung. Scheitert die Kopie
+      // (Issue #1049), läuft der Befehl mit Hinweis im Browser weiter; nur bei 401 wie bisher nicht
       if (target.outbox && target.telegram) {
-        try {
-          for (const chunk of mirrorChunks(req.text, source)) {
-            if (isAborted()) return { aborted: true };
-            await deps.sendPlain(target.chatId, chunk, target.topicId);
-          }
-        } catch (e) {
-          if (isAborted()) return { aborted: true };
-          log(`Befehl nach Telegram (${conversationId}) nicht gespiegelt (${errorName(e)})`);
-          return { failed: MIRROR_FAILED_TEXT };
-        }
-        if (isAborted()) return { aborted: true };
+        const signal = AbortSignal.any([req.signal, ...(scope ? [scope.signal] : [])]);
+        const copy = await mirrorCommand(deps, { ...req, target, signal, isAborted, log });
+        if (copy === "aborted" || isAborted()) return { aborted: true };
+        if (copy === "rejected") return { failed: COMMAND_MIRROR_REJECTED_TEXT };
+        if (copy !== "sent") await createWebSink(req.sink).notice(copy === "partial" ? MIRROR_PARTIAL_TEXT : MIRROR_FAILED_TEXT);
       }
 
       // 2. Nutzernachricht wie ein Befehl aus Telegram

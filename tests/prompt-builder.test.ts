@@ -90,7 +90,7 @@ function fakeSources(over: Partial<PromptSources> = {}): { sources: PromptSource
     knowledge: async () => "- [howto] Drucker",
     followUpKnowledge: async () => [],
     claudeNotes: async () => "",
-    agyRules: async () => "",
+    agyRules: async () => "", buildFolder: () => "",
     recent: async (chatId, limit, topicId) => {
       seen.recent.push({ chatId, limit, topicId });
       return [msg("user", "Hallo", minutesAgo(30)), msg("assistant", "Hi", minutesAgo(29))];

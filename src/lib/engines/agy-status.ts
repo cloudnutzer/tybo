@@ -2,7 +2,7 @@
 import type { AgyAccessStatus } from "./agy-access";
 import { AGY_NOT_SIGNED_IN, type AgyLogin } from "./agy-login";
 
-export const AGY_INSTALL_FIX = "agy 1.5.18, 1.5.20, 1.5.21, 1.5.24 oder 1.5.25 unter macOS außerhalb von tybo installieren; Dienst-PATH prüfen oder TYBO_AGY_PATH in der .env setzen. Keine automatische Installation.";
+export const AGY_INSTALL_FIX = "agy 1.5.18, 1.5.20, 1.5.21, 1.5.24, 1.5.25 oder 1.5.27 unter macOS außerhalb von tybo installieren; Dienst-PATH prüfen oder TYBO_AGY_PATH in der .env setzen. Keine automatische Installation.";
 
 type Status = "pass" | "warn" | "fail";
 /**

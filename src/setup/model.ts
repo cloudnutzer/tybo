@@ -49,6 +49,7 @@ export const STEP_IDS = [
   "webui",
   "zugang",
   "google",
+  "bauordner",
   "autostart",
   "pruefung",
 ] as const;

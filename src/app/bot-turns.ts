@@ -29,6 +29,8 @@ export interface TurnExtras {
   turnHint?: string;
   foreignInput?: string;
   onQuestion?(question: TurnQuestion): void;
+  /** Bauordner (Issue #1061): nur, wo der Aufrufer Dateien aus der Antwort zustellt (TurnOptions.buildFolder) */
+  buildFolder?: boolean;
 }
 
 export interface BotTurnsDeps<Ctx> {
@@ -73,6 +75,7 @@ export function createBotTurns<Ctx>(deps: BotTurnsDeps<Ctx>): BotTurns<Ctx> {
     onInfo: extras.onInfo,
     onTools: extras.onTools,
     ...(extras.onQuestion ? { onQuestion: extras.onQuestion } : {}),
+    ...(extras.buildFolder ? { buildFolder: true } : {}),
   });
 
   const notice = (agent: string, chatId: string, topicId: number | undefined) => (text: string) =>
@@ -110,7 +113,8 @@ export function createBotTurns<Ctx>(deps: BotTurnsDeps<Ctx>): BotTurns<Ctx> {
 export function goalAgentCall<Ctx>(turns: Pick<BotTurns<Ctx>, "ask">, newTurn: () => { onTools(tools: TurnTools | undefined): void; tools(): TurnTools | undefined }) {
   return async (prompt: string, goal: Pick<GoalTarget, "chatId" | "agentName" | "topicId">) => {
     const turn = newTurn();
-    const text = await turns.ask(prompt, goal.chatId, goal.agentName, goal.topicId, { onTools: turn.onTools });
+    // Bauordner: Die Ziel-Schleife nimmt die Dateien aus der Antwort (goal-engine.ts)
+    const text = await turns.ask(prompt, goal.chatId, goal.agentName, goal.topicId, { onTools: turn.onTools, buildFolder: true });
     const aborted = text === ABORT_REPLY;
     return { text: aborted ? "" : text, aborted, tools: turn.tools() };
   };

@@ -2,7 +2,8 @@
  * Claude Code als Motor: reicht die Anfrage an callClaude (JSON) bzw.
  * callClaudeStreaming (stream-json) aus src/lib/claude.ts weiter.
  * Parser und Fehlererkennung liegen dort; hier kommen die Chat-Optionen
- * einschließlich der optionalen eigenen MCP-Liste zusammen.
+ * einschließlich der optionalen eigenen MCP-Liste und der Rechte für den
+ * Bauordner (Issue #1061, src/lib/bauordner.ts) zusammen.
  */
 
 import {
@@ -14,6 +15,7 @@ import {
 import type { Engine, EngineRequest, EngineResult } from "./types";
 import { recordUsage } from "./usage";
 import { readClaudeChatMcp } from "../claude/mcp-config";
+import { chatBuildFolderCall, type BuildFolderCall } from "../bauordner";
 
 export interface ClaudeEngineDeps {
   callClaude: typeof callClaudeSubprocess;
@@ -21,9 +23,18 @@ export interface ClaudeEngineDeps {
   recordUsage: typeof recordUsage;
 }
 
-/** Optionen für callClaude/callClaudeStreaming; nur gesetzte Felder, wie vorher im Chat-Kern */
-export function claudeOptionsFor(req: EngineRequest): ClaudeStreamOptions {
+/**
+ * Optionen für callClaude/callClaudeStreaming; nur gesetzte Felder, wie vorher im Chat-Kern.
+ * buildFolder liefert Schalter und Umgebung für den Bauordner oder null (aus,
+ * ungültig oder Agent mit eigener Werkzeugliste): dann bleibt der Aufruf, wie er war.
+ * Gefragt wird nur, wenn der Aufrufer den Bauordner freigibt (req.buildFolder).
+ */
+export function claudeOptionsFor(
+  req: EngineRequest,
+  buildFolder: (req: Pick<EngineRequest, "cwd" | "allowedTools">) => BuildFolderCall | null = chatBuildFolderCall,
+): ClaudeStreamOptions {
   const mcpServers = readClaudeChatMcp(req.cwd);
+  const folder = req.buildFolder ? buildFolder(req) : null;
   const common: ClaudeOptions = {
     prompt: req.prompt,
     ...(req.streaming ? {} : { outputFormat: "json" as const }),
@@ -36,6 +47,8 @@ export function claudeOptionsFor(req: EngineRequest): ClaudeStreamOptions {
     ...(req.maxTurns !== undefined ? { maxTurns: String(req.maxTurns) } : {}),
     timeoutMs: req.timeoutMs,
     ...(mcpServers !== undefined ? { mcpServers } : {}),
+    ...(folder ? { settings: folder.settings } : {}),
+    ...(folder?.shellEnvFile ? { shellEnvFile: folder.shellEnvFile } : {}),
   };
   if (!req.streaming) return common;
   return {

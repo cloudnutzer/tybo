@@ -201,7 +201,8 @@ test.each(["{}", "kaputt"])("Claude-Dateirechte im Bericht, auch bei config/sett
   const printed = formatReport(report);
   expect(printed.filter(line => line.startsWith("  ~ Claude-Dateirechte: "))).toHaveLength(7);
   expect(printed.at(-1)).toBe("Alles Nötige ist in Ordnung, die Zeilen mit ~ bitte ansehen.");
-  if (settings === "kaputt") expect(report.lines.filter(line => line.section === "Rechte" && line.label !== "Claude-Dateirechte").map(line => line.label)).toEqual(["Geltung", "Einstellungen"]);
+  // Seit Issue #1061 steht nach den Zeilen der Rechte-Prüfung die des Bauordners (hier: aus)
+  if (settings === "kaputt") expect(report.lines.filter(line => line.section === "Rechte" && line.label !== "Claude-Dateirechte").map(line => line.label)).toEqual(["Geltung", "Einstellungen", "Bauordner"]);
   expect(reportExitCode(report)).toBe(0);
   expect(ctx.run.calls).toEqual([]);
   expect(ctx.providers.calls).toEqual([]);

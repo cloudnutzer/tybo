@@ -64,7 +64,7 @@ test("MCP darf gesperrte Variablen auch nicht unter anderem Namen wiedereinführ
     expect(isProtectedSubprocessReference(name, "agy")).toBe(true);
     expect(isProtectedSubprocessVar(name, "agy")).toBe(true);
   }
-  expect(withAgyAuth(Object.fromEntries(names.map(name => [name, KEY])), resolveAgyAuth({ AGY_AUTH: "account" }))).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "1" });
+  expect(withAgyAuth(Object.fromEntries(names.map(name => [name, KEY])), resolveAgyAuth({ AGY_AUTH: "account" }))).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
 });
 
 test("agy erbt keine MCP-Freigaben aus Claude-Dateien", () => {

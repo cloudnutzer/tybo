@@ -57,6 +57,7 @@ const WEB_ONLY_RUN = [
   "n", // Sprache (Issue #251)
   "n", // Zugang vom Handy (Issue #231)
   "n", // Google-Kalender und Gmail (Issue #356)
+  "n", // Bauordner (Issue #1061)
   "j", // Autostart (PM2-Attrappe)
 ];
 

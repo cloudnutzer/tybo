@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseAgyError, AGY_ERROR_TEXT } from "../src/lib/engines/agy-errors";
-import { claimAgyFirstStartNotice, createAgyEngine, agyAccessForStatus, agyReadiness, isSupportedAgyVersion } from "../src/lib/engines/agy";
+import { claimAgyFirstStartNotice, createAgyEngine, agyAccessForStatus, agyReadiness, isSupportedAgyVersion, AGY_NO_AUTO_UPDATE } from "../src/lib/engines/agy";
 import { AGY_ACCOUNT_NOTICE } from "../src/lib/engines/agy-access";
 import { AGY_AUTH_INVALID, resolveAgyAuth } from "../src/lib/engines/agy-auth";
 import { pickStage, stageId, type Stage, type SwitchReady, type SwitchState } from "../src/lib/engine-switch";
@@ -224,7 +224,13 @@ test("/motor agy: gültige Kontoanmeldung setzt die Ausnahme, ungültige nennt d
   }
 });
 
-test("Versionen: nur 1.5.18, 1.5.20, 1.5.21, 1.5.24 und 1.5.25 sind freigegeben", () => {
-  for (const version of ["1.5.18", "1.5.20", "1.5.21", "1.5.24", "1.5.25"]) expect(isSupportedAgyVersion(version)).toBe(true);
-  for (const version of ["1.5.19", "1.5.22", "1.5.23", "1.5.17", "1.5.20-preview", undefined]) expect(isSupportedAgyVersion(version)).toBe(false);
+// Issue #1058: agy 1.5.27 schaltet den Updater nur mit genau "true" ab ("Auto-update disabled via
+// environment variable"); mit "1" oder "TRUE" startete er trotzdem und hob agy auf 1.5.26 und 1.5.27.
+test("Update-Sperre: AGY_CLI_DISABLE_AUTO_UPDATE trägt den Wert true", () => {
+  expect(AGY_NO_AUTO_UPDATE).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: "true" });
+});
+
+test("Versionen: nur 1.5.18, 1.5.20, 1.5.21, 1.5.24, 1.5.25 und 1.5.27 sind freigegeben", () => {
+  for (const version of ["1.5.18", "1.5.20", "1.5.21", "1.5.24", "1.5.25", "1.5.27"]) expect(isSupportedAgyVersion(version)).toBe(true);
+  for (const version of ["1.5.19", "1.5.22", "1.5.23", "1.5.26", "1.5.17", "1.5.20-preview", undefined]) expect(isSupportedAgyVersion(version)).toBe(false);
 });
