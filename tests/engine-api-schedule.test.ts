@@ -110,6 +110,7 @@ describe("schedule_task", () => {
     const { result } = await callTool(`dm:${DM}`, SCHEDULE_TASK, { text: "A", when: "irgendwann mal" });
     expect(result).toMatchObject({ is_error: true });
     expect(result.content).toContain("Die Zeitangabe verstehe ich nicht");
+    expect(result.content).toContain("zum Beispiel „15.1.2027 9:00“ oder „morgen 9 Uhr“");
     expect(approvals).toEqual([]);
     expect(await store.listAll()).toEqual([]);
   });
@@ -206,6 +207,7 @@ describe("schedule_task", () => {
     const definition = fake.lastBody().tools.find((tool: { name: string }) => tool.name === SCHEDULE_TASK);
     expect(definition.description).toContain("Serie");
     expect(definition.description).toContain("Montag 8:00");
+    expect(definition.description).toContain("15.1.2027 9:00");
     expect(definition.input_schema.required).toEqual(["text", "when"]);
     for (const rule of ["daily", "weekdays", "weekly", "every Nh", "every 2h"]) expect(definition.input_schema.properties.recurrence.description).toContain(rule);
   });

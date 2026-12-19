@@ -5,11 +5,24 @@
  * Zwei Formen:
  * - frisch (buildPromptContext): alles, dazu der Kontext für die
  *   Fallback-Kette (src/lib/fallback/chain.ts), falls der Motor scheitert
- *   Beim Motorwechsel erweitert handover nur den Verlauf des Motor-Prompts;
- *   der Fallback-Kontext behält die üblichen zehn Nachrichten.
+ *   Bei vorhandener Übergabe erweitert handover den Verlauf des Motor-Prompts
+ *   und ergänzt gespeicherte offene Fäden desselben Gesprächs (#1062): höchstens
+ *   fünf, maximal 48 Stunden alt, auch vor Sessionbeginn, zusammen 4.000 Zeichen.
+ *   Ohne Übergabe kein Abruf; Resume und Fallback erhalten diesen Abschnitt nicht.
+ *   Der Fallback-Kontext behält die üblichen zehn Nachrichten.
  * - fortgesetzt (buildResumePrompt): die Session kennt den Rest schon, also
  *   nur Zeit, Kanal, neue Merk-Einträge, passende Fakten und Wissenseinträge,
  *   Suchtreffer und die Nachricht
+ *
+ * OPEN THREADS ist maskierter, einzeiliger Datenkontext, kein neuer Auftrag.
+ * Fehlt ein passender Übergabe-Verlauf, steht der Übergabehinweis im Fadenabschnitt
+ * und zählt zu dessen Budget. Auswahl und Alter verwenden denselben Zeitpunkt.
+ * Einstellung und Quelle dürfen scheitern; dann fehlt nur dieser Abschnitt.
+ * Das Lesen ändert keine Fäden oder Erinnerungshinweise und startet keine Prüfung.
+ * Neue Fadentypen, Ziele oder Suchheuristiken gehören nicht zu dieser Übergabe;
+ * Statusmeldungen begründen weiterhin keinen Faden. Regeln und apiSystem bleiben
+ * unabhängig vom Fadenbestand. Maskierung und Datenhinweis sind kein vollständiger
+ * Schutz vor Prompt-Injection.
  *
  * Regeln (docs/topic-sessions.md F-2/F-3): Der Verlauf kommt nur aus dem
  * eigenen Topic (Direktchat und General zählen als ein Topic ohne Nummer).
@@ -101,6 +114,8 @@ import { buildTopicPurposeContext, type TopicPurposeSources } from "./topic-purp
 import { timed } from "./turn-timing";
 import { promptEmbedding, type PromptEmbedding } from "./prompt-embedding";
 import { buildFolderPromptSection, currentBuildFolder } from "./bauordner";
+import type { Thread } from "./threads/store";
+import { formatOpenThreads } from "./prompt-open-threads";
 
 export type { PromptChannel } from "../agents/prompt-parts";
 
@@ -233,6 +248,8 @@ export interface PromptSources extends SearchOriginSources, TopicPurposeSources 
   buildFolder(): string;
   /** Letzte Nachrichten des Topics, älteste zuerst; topicId null heißt ohne Topic */
   recent(chatId: string, limit: number, topicId: number | null): Promise<Message[]>;
+  /** Vorhandene offene Fäden desselben Gesprächs; nur bei einer Übergabe lesen. */
+  openThreads(chatId: string, topicId?: number): Promise<Thread[]>;
   /** Dieselbe Auswahl wie recent, nur Zeilen-IDs für den Ausschluss im Resume */
   recentIds(chatId: string, limit: number, topicId: number | null): Promise<string[]>;
   similar(chatId: string, query: string, limit: number, options?: MessageSearchOptions, embedding?: PromptEmbedding): Promise<Message[]>;
@@ -246,12 +263,28 @@ export interface PromptSources extends SearchOriginSources, TopicPurposeSources 
 
 const readClaudeNotes = (cwd: string) => claudeNotesSection({ projectRoot: cwd, home: homedir(), secrets: projectSecrets(cwd) });
 const readAgyRules = (cwd: string) => readAgyProjectRules({ cwd, home: homedir(), secrets: projectSecrets(cwd) }).section;
+/** Die asynchrone Grenze umfasst auch Einstellung und Gesprächsschlüssel; keine Inhaltslogs. */
+function readOpenThreads(chatId: string, topicId?: number): Promise<Thread[]> {
+  return orEmpty(async () => {
+    const { threadsEnabled, listOpenThreads } = await import("./threads/store");
+    if (!threadsEnabled()) return [];
+    // detect zieht den Chat-Kern nach; nicht beim Laden des Builders importieren.
+    const { threadConversation } = await import("./threads/detect");
+    const conversation = threadConversation(chatId, topicId);
+    return conversation ? listOpenThreads(conversation) : [];
+  }, []);
+}
 /** Bei bekannter Störung auch keine vorgelagerte Vektorsuche beim Anbieter starten. */
 function databaseContext<T>(read: () => Promise<T>, empty: T): Promise<T> {
   return getStore().backend === "supabase" ? readSupabaseContext(read, empty) : read();
 }
 let claudeNotesSource = readClaudeNotes;
 let agyRulesSource = readAgyRules;
+let openThreadsSource = readOpenThreads;
+/** Auch vergessene Teil-Fixtures bleiben von der echten Fädenablage getrennt. */
+export function setOpenThreadsSourceForTests(source: PromptSources["openThreads"] | null): void {
+  openThreadsSource = source ?? readOpenThreads;
+}
 /** Tests mit Teil-Quellen dürfen nie die echten Notizen lesen. */
 export function setClaudeNotesSourceForTests(source: ((cwd: string) => string) | null): void {
   claudeNotesSource = source ?? readClaudeNotes;
@@ -278,6 +311,7 @@ export const defaultPromptSources: PromptSources = {
   agyRules: async cwd => agyRulesSource(cwd),
   buildFolder: readBuildFolderSection,
   recent: (chatId, limit, topicId) => storeOr([], store => store.messages.recent(chatId, limit, topicId)),
+  openThreads: async (chatId, topicId) => openThreadsSource(chatId, topicId),
   recentIds: (chatId, limit, topicId) => storeOr([], store => store.messages.recentIds(chatId, limit, topicId)),
   similar: async (chatId, query, limit, options, embed) => {
     const embedding = await embed?.();
@@ -384,8 +418,10 @@ export const HANDOVER_REASONS: Record<HandoverReason, string> = {
   context: "Kontextgrenze erreicht",
 };
 
-function handoverLine(handover: PromptHandover): string {
-  return `Du übernimmst dieses Gespräch von ${handover.fromLabel}. Der Wechsel hat einen technischen Grund (${HANDOVER_REASONS[handover.reason]}); für den Nutzer läuft das Gespräch weiter. Unten steht der Verlauf seit Beginn der Session. Knüpfe daran an, ohne den Wechsel zu erklären.`;
+function handoverLine(handover: PromptHandover, hasThreads = false, hasHistory = true): string {
+  const history = hasHistory ? "Unten steht der Verlauf seit Beginn der Session. " : "";
+  const threads = hasThreads ? "OPEN THREADS enthält offene Fragen auch aus früheren Sessions. Ordne den aktuellen Nutzerauftrag im Zusammenhang damit ein. " : "";
+  return `Du übernimmst dieses Gespräch von ${handover.fromLabel}. Der Wechsel hat einen technischen Grund (${HANDOVER_REASONS[handover.reason]}); für den Nutzer läuft das Gespräch weiter. ${history}${threads}Knüpfe daran an, ohne den Wechsel zu erklären.`;
 }
 
 /**
@@ -470,7 +506,7 @@ export async function buildPromptContext(opts: PromptContextOptions, sources: Pa
   // Phasenzeiten (Issue #933): jede Quelle einzeln, die Suche ab dem fertigen Verlauf
   const recentRead = timed("history", () => s.recent(chatId, opts.handover ? HANDOVER_MAX_MESSAGES : RECENT_LIMIT, opts.topicId ?? null));
 
-  const [profile, core, selection, recent, hits, knowledgeSelection, claudeNotes, projectRules] = await Promise.all([
+  const [profile, core, selection, recent, hits, knowledgeSelection, claudeNotes, projectRules, threads] = await Promise.all([
     timed("profile", () => s.profile()),
     orEmpty(() => s.core(), ""),
     // Ohne Nutzertext keine Rangfolge oder Nachrichtensuche, aber weiterhin
@@ -483,6 +519,8 @@ export async function buildPromptContext(opts: PromptContextOptions, sources: Pa
     timed("knowledge", () => orEmpty(() => s.knowledge(searchText, embed), "")),
     variant !== "standard" ? orEmpty(() => s.claudeNotes(variant, cwd), "") : "",
     variant === "agy" ? orEmpty(() => s.agyRules(cwd), "") : "",
+    // async fängt auch synchrone Fehler injizierter Quellen ab, ohne Fehlertexte zu loggen.
+    opts.handover ? orEmpty(async () => s.openThreads(chatId, opts.topicId), [] as Thread[]) : Promise.resolve([] as Thread[]),
   ]);
   const { context: memory, factIds: shownFactIds } = asSelection(selection);
   const { context: knowledge, knowledgeIds: shownKnowledgeIds } = typeof knowledgeSelection === "string"
@@ -490,6 +528,7 @@ export async function buildPromptContext(opts: PromptContextOptions, sources: Pa
   const now = s.now();
   const conversation = formatConversationContext(withoutCurrentMessage(opts.handover ? recent.slice(-RECENT_LIMIT) : recent, opts.currentMessageId), now);
   const handover = opts.handover ? handoverConversation(recent, opts.handover.since, now, conversation, opts.currentMessageId) : undefined;
+  const openThreads = opts.handover ? formatOpenThreads(threads, now, handover ? "" : handoverLine(opts.handover, true, false)) : "";
   const overrides = s.overrides(agentName);
   const similar = await similarSection(withoutMessageIds(hits, messageIds(recent)).slice(0, SIMILAR_LIMIT), timeZone, opts, scope, s);
   const agent = s.agent(agentName);
@@ -509,11 +548,12 @@ export async function buildPromptContext(opts: PromptContextOptions, sources: Pa
     formatChannelRules(opts.channel ?? DEFAULT_PROMPT_CHANNEL),
     ...section("USER PROFILE", profile),
     ...section(CORE_SECTION, core),
-    ...section("CURRENT TIME", formatPromptTime(s.now(), timeZone)),
+    ...section("CURRENT TIME", formatPromptTime(now, timeZone)),
     ...section("MEMORY", memory),
     ...section("KNOWLEDGE BASE", knowledge),
     ...(claudeNotes ? [claudeNotes] : []),
-    ...section("RECENT CONVERSATION", handover && opts.handover ? `${handoverLine(opts.handover)}\n${handover}` : conversation),
+    ...section("RECENT CONVERSATION", handover && opts.handover ? `${handoverLine(opts.handover, !!openThreads)}\n${handover}` : conversation),
+    ...(openThreads ? [openThreads] : []),
     ...similar,
     ...(topic.prompt ? [topic.prompt] : []),
   ];

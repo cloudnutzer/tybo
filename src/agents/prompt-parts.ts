@@ -288,7 +288,7 @@ The system reads these tags from your reply and acts on them. Put them into the 
 - A goal is reached: [DONE: partial match]
 - The user drops or cancels a goal: [CANCEL: partial match]
 ${FACT_AND_KNOWLEDGE_TAGS}
-- Erinnerung: [REMIND: when | text] einmalig oder [REMIND: when | text | rule] für eine Serie. when nennt den ersten Termin, etwa "in 20 Minuten", "17:30", "morgen 9 Uhr", "Freitag 8:15"; text nennt den Anlass in den Worten des Nutzers. Kein | und keine eckigen Klammern in den Stellen.
+- Erinnerung: [REMIND: when | text] einmalig oder [REMIND: when | text | rule] für eine Serie. when nennt den ersten Termin, etwa "in 20 Minuten", "17:30", "morgen 9 Uhr", "15.1.2027 9:00"; text nennt den Anlass in den Worten des Nutzers. Kein | und keine eckigen Klammern in den Stellen.
 - rule ist genau eine der vier Kurzformen: daily, weekdays, weekly oder every Nh (n ganze Stunden ab 1, zum Beispiel every 2h). Keine deutschen Regeln, keine vollständigen Regeln wie "weekly mon 08:00". Uhrzeit und bei weekly der Wochentag kommen aus dem ersten Termin: Für "jeden Montag um 8" unbedingt [REMIND: Montag 8:00 | Wochenplan | weekly], nicht nur "8:00". weekdays beginnt frühestens am nächsten passenden Werktag (Montag bis Freitag). Bei unklarer Zeit nachfragen; keine Erinnerung zusagen, die du nicht mit einem gültigen Tag anlegen kannst. Für dieselbe Bitte keinen Tag erneut ausgeben.
 
 ${MEMORY_RULES}`;

@@ -49,7 +49,7 @@ import { currentAgySessionBinding } from "../src/lib/engines/agy-auth";
 import * as agyRuntime from "../src/lib/engines/agy";
 import { installAgyFake, type AgyFake } from "./agy-fixture";
 import { agyContextFixture } from "./agy-context-fixture";
-import { handoverSources } from "./handover-fixture";
+import { handoverSources, handoverThread } from "./handover-fixture";
 import { notesFixture } from "./claude-notes-fixture";
 import { createCodexEngine } from "../src/lib/engines/codex";
 import { ev, installCodexFake } from "./codex-fixture";
@@ -275,9 +275,10 @@ describe("agy-Regeln und Notizen im Chat-Kern (Issue #855)", () => {
     names.forEach((name, i) => { if (previous[i] === undefined) delete process.env[name]; else process.env[name] = previous[i]; });
     setClaudeNotesSourceForTests(() => ""); setAgyRulesSourceForTests(() => "");
   });
-  function context(sessionMode = true) {
+  function context(sessionMode = true, includeThreads = false) {
     const s = setup({ sessionMode });
     const sources = handoverSources(DM, Date.now());
+    if (includeThreads) sources.openThreads = async () => [handoverThread(Date.now())];
     s.deps.shouldDistill = () => false;
     s.deps.buildPromptContext = options => {
       // Im Produkt muss genau der Arbeitsordner des Motoraufrufs weitergereicht werden.
@@ -294,6 +295,24 @@ describe("agy-Regeln und Notizen im Chat-Kern (Issue #855)", () => {
     } };
     return s;
   }
+
+  test("Kontextgrenze und Neuaufbau zu agy behalten vorhandene offene Fäden", async () => {
+    await recordSessionTurn(sessionKeyFor(DM), "general", AGENT_MODEL, "claude", "alt", undefined,
+      undefined, undefined, undefined, undefined, undefined, { lastRequestContextTokens: 210000 });
+    const s = context(true, true);
+    s.deps.resolveEngine = async () => ({ kind: "stage", engine: "claude", requested: "claude", source: "code",
+      stage: { engine: "claude" }, stageId: "claude", order: [{ engine: "claude" }, { engine: "agy" }],
+      skipped: [], claudeReady: true, ready: { claude: { ready: true }, agy: { ready: true }, codex: { ready: false }, opencode: { ready: false }, api: { ready: false } } });
+    replies.claude = [{ isError: true, text: "", errorKind: "auth" }];
+    await s.turn(DM);
+    expect(calls.map(call => call.engine)).toEqual(["claude", "agy"]);
+    for (const call of calls) {
+      expect(call.resumeSessionId).toBeUndefined();
+      expect(call.prompt).toContain("## OPEN THREADS");
+      expect(call.prompt).toContain("Nr. 42 | Status: offen | Thema: Gartenweg");
+      expect(call.prompt).toContain("auch aus früheren Sessions");
+    }
+  });
 
   test("frischer Kontext einmal; zwei Resumes lesen nichts nach; /new liest die aktuelle Fassung", async () => {
     const s = context();
@@ -453,6 +472,7 @@ describe("Übergabe im Chat-Kern (Issue #658)", () => {
   }
   function realPrompt(s: ReturnType<typeof setup>, since: number) {
     const sources = handoverSources(DM, since);
+    sources.openThreads = async () => [handoverThread(since)];
     s.deps.buildPromptContext = options => buildPromptContext(options, sources);
     s.deps.buildResumePrompt = options => buildResumePrompt(options, sources);
     s.deps.now = () => Date.now();
@@ -531,8 +551,10 @@ describe("Übergabe im Chat-Kern (Issue #658)", () => {
         expect(calls.map(call => call.engine)).toEqual(["claude", "codex"]);
         expect(calls[0].resumeSessionId).toBe("ursprüngliche-session");
         expect(calls[0].prompt).not.toContain("Du übernimmst");
+        expect(calls[0].prompt).not.toContain("OPEN THREADS");
         expect(calls[1].resumeSessionId).toBeUndefined();
         expect(calls[1].prompt).toContain("Erste Frage mit der Zahl 7319");
+        expect(calls[1].prompt).toContain("Nr. 42 | Status: offen | Thema: Gartenweg");
         expect(calls[1].prompt).toContain(kind === "quota" ? "Grund (Limit erreicht)" : "Grund (Ausfall)");
         expect(calls[1].prompt.indexOf("## USER MESSAGE")).toBeLessThan(calls[1].prompt.indexOf("Der vorige Versuch"));
       });
@@ -2572,21 +2594,27 @@ describe("Motor je Agent im Chat-Turn (M14-28)", () => {
 });
 
 describe("Kontextwechsel und Ersatzstufen (Issue #934)", () => {
-  for (const mode of ["streaming", "json"] as const) test(`${mode}: Neuaufbau im selben Turn wiederholt den Hinweis nicht`, async () => {
-    await putSettings({ engine: { default: "claude", backups: [{ engine: "codex" }] } });
+  for (const mode of ["streaming", "json"] as const) for (const engine of ["claude", "codex", "opencode"] as const) test(`${mode}, ${engine}: Neuaufbau im selben Turn wiederholt den Hinweis nicht`, async () => {
+    await putSettings({ engine: { default: "claude", backups: [{ engine, ...(engine === "claude" ? { model: "claude-opus-5-5" } : {}) }] } });
     const s = setup({ mode });
     await recordSessionTurn(sessionKeyFor(DM), "general", AGENT_MODEL, "claude", "alt", undefined,
       undefined, undefined, undefined, undefined, undefined, { lastRequestContextTokens: 210000 });
     const old = (await getSessionsForKey(sessionKeyFor(DM)))[0];
     const sources = handoverSources(DM, old.startedAt);
+    let reads = 0;
+    sources.openThreads = async () => [handoverThread(old.startedAt, { topic: `Gartenstand ${++reads}` })];
     s.deps.buildPromptContext = opts => buildPromptContext(opts, sources);
-    replies.claude = [{ isError: true, errorKind: "capacity", text: "", sessionId: undefined }];
+    replies.claude = [{ isError: true, errorKind: "usage_limit", text: "", sessionId: undefined }];
     await s.turn(DM);
-    expect(calls.map(call => call.engine)).toEqual(["claude", "codex"]);
+    expect(calls.map(call => call.engine)).toEqual(["claude", engine]);
     expect(calls.every(call => !call.resumeSessionId && call.prompt.includes("7319"))).toBe(true);
+    expect(reads).toBe(2);
+    expect(calls[0].prompt).toContain("Thema: Gartenstand 1");
+    expect(calls[1].prompt).toContain("Thema: Gartenstand 2");
+    expect(calls[1].prompt).not.toContain("Gartenstand 1");
     expect(s.distilled).toHaveLength(1);
     expect(s.notices.filter(text => text === "Neue Session, die Übergabe aus der alten ist dabei.")).toHaveLength(1);
-    expect(s.notices.some(text => text.includes("Hier antwortet jetzt Codex"))).toBe(true);
+    expect(s.notices.some(text => text.includes("Hier antwortet jetzt"))).toBe(true);
     expect(s.notices.join(" ")).not.toContain("Der Verlauf ist übergeben.");
   });
 });

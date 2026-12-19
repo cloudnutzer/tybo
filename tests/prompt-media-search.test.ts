@@ -76,6 +76,7 @@ function sources() {
       queries.followUpKnowledge.push(query);
       return [{ id: "k-found", category: "learning", title: "Gespeicherte Recherche", content: "Passendes Wissen." }];
     },
+    openThreads: async () => [],
     recent: async () => [{ ...hit, id: "recent", content: "Jüngster Verlauf." }],
     recentIds: async () => ["recent"],
     similar: async (chat, query, limit, options) => {

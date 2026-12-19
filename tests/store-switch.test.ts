@@ -553,6 +553,21 @@ process.stdout.write(JSON.stringify({ results, goals: JSON.parse(row.value).goal
     expect(await deadlineViaSupabase("morgen")).toBe("2026-10-17T21:59:59.000Z");
   });
 
+  test("deutsche Erinnerungsdaten erweitern parseDeadline nicht; Date behält Vorrang (Issue #1070)", () => {
+    useZones("UTC", "Europe/Berlin");
+    const options = { now: DEADLINE_NOW, timeZone: "Europe/Berlin" };
+    for (const input of ["15.1.2027", "16.10."]) {
+      expect(parseDeadline(input, options)).toBeUndefined();
+    }
+    // Bun/JSC liest dies weiterhin als 2. Januar in der Prozess-Zeitzone, nicht 1. Februar.
+    expect(parseDeadline("1.2.2027", options)?.toISOString()).toBe("2027-01-02T00:00:00.000Z");
+    // „Januar“ erkennt Date bereits über den englischen Monatsanfang „Jan“.
+    expect(parseDeadline("15. Januar 2027", options)?.toISOString()).toBe("2027-01-15T00:00:00.000Z");
+    useZones("Europe/Berlin", "Europe/Berlin");
+    expect(parseDeadline("1.2.2027", options)?.toISOString()).toBe("2027-01-01T23:00:00.000Z");
+    expect(parseDeadline("15. Januar 2027", options)?.toISOString()).toBe("2027-01-14T23:00:00.000Z");
+  });
+
   test("lokale Datei, Prozess und Nutzer in Berlin: dieselben Fristen wie oben", () => {
     const stored = deadlinesViaLocalFile("Europe/Berlin", "Europe/Berlin", [DEADLINE_NOW], DEADLINE_CASES.map(([input]) => input));
     expect(stored.map(([after]) => after)).toEqual(DEADLINE_CASES.map(([, before]) => before));

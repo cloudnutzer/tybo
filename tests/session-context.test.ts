@@ -13,6 +13,7 @@ import { isolateShellEnv } from "./shell-env";
 import type { EngineRequest, EngineResult } from "../src/lib/engines/types";
 import { createChoice, getChoice, setChoicesFileForTests } from "../src/lib/choices";
 import { jobDir, readStatus, writeStatus, type JobStatus } from "../src/lib/jobs/store";
+import { handoverThread } from "./handover-fixture";
 import { resumeMacTask } from "../src/lib/task-resume";
 
 isolateShellEnv({ SESSION_MAX_CONTEXT_TOKENS: undefined });
@@ -50,12 +51,17 @@ const count = async () => countResumableSessions(await getSessionsForKey(KEY), {
 
 function harness(reply: (request: EngineRequest) => Promise<Partial<EngineResult>> = async () => ({})) {
   const calls: EngineRequest[] = [], distilled: BotSession[] = [], notices: string[] = [];
+  const threadReads: unknown[] = [];
   const sources: PromptSources = {
     topicPurposes: () => ({}), topicName: async () => undefined, searchScope: () => "chat", ownChatIds: () => [],
     agent: () => undefined, overrides: () => "", consultation: () => "", profile: async () => "", core: async () => "",
     memory: async () => "", knowledge: async () => "", followUpKnowledge: async () => [], claudeNotes: async () => "",
     agyRules: async () => "", buildFolder: () => "", recentIds: async () => [], similar: async () => [], memorySince: async () => "",
     followUp: async () => ({ messages: [], facts: [] }), now: () => new Date(), timeZone: () => "UTC",
+    openThreads: async (chatId, topicId) => {
+      threadReads.push({ chatId, topicId });
+      return [handoverThread(old.startedAt)];
+    },
     recent: async (_chat, limit) => Array.from({ length: 32 }, (_, i) => ({
       chat_id: CHAT, role: i % 2 ? "assistant" as const : "user" as const,
       content: `Gesprächsbeitrag ${i}!`, created_at: new Date(old.startedAt + (i - 3) * 1000).toISOString(),
@@ -74,7 +80,7 @@ function harness(reply: (request: EngineRequest) => Promise<Partial<EngineResult
   };
   const turn = () => runJsonTurn({ userMessage: "weiter", chatId: CHAT, agentName: "general", engine: "claude",
     sink: { progress() {}, notice: text => { notices.push(text); } }, deps });
-  return { deps, turn, calls, distilled, notices };
+  return { deps, turn, calls, distilled, notices, threadReads, sources };
 }
 
 describe("Einstellung zur Laufzeit", () => {
@@ -178,10 +184,15 @@ test("ein laufender Turn läuft zu Ende; erst der nächste wechselt, Zahlen im L
     await h.turn();
     expect(h.calls).toHaveLength(1);
     expect(h.calls[0].resumeSessionId).toBe("alt");
+    expect(h.threadReads).toHaveLength(0);
     expect((await getSessionsForKey(KEY))[0].engineSessionId).toBe("alt");
     await h.turn();
     expect(h.calls).toHaveLength(2);
     expect(h.calls[1].resumeSessionId).toBeUndefined();
+    expect(h.calls[1].prompt).toContain("## OPEN THREADS");
+    expect(h.calls[1].prompt).toContain("Nr. 42 | Status: offen | Thema: Gartenweg");
+    expect(h.calls[1].prompt).toContain("Alter: 24 Stunden");
+    expect(h.threadReads).toEqual([{ chatId: CHAT, topicId: undefined }]);
     expect((await getSessionsForKey(KEY))[0].engineSessionId).toBe("neu");
     const lines = log.mock.calls.map(args => String(args[0])).filter(line => line.startsWith("[session-context"));
     expect(lines).toHaveLength(3);
@@ -286,4 +297,28 @@ test("offene Knopffrage und laufender Job bleiben im Gespräch, alte Antwort üb
   expect(finalized).toEqual([]);
   expect(await getSessionsForKey(KEY)).toEqual(pointer);
   expect(await readStatus(dir, job.id)).toEqual(job);
+});
+
+
+test.each(["new", "idle", "session-off"])("keine Fadenabfrage bei %s", async reason => {
+  await seed({ ...(reason === "idle" ? { lastActivity: Date.now() - SESSION_IDLE_MS - 1000 } : {}) });
+  if (reason === "new") await resetSession(KEY);
+  const h = harness();
+  if (reason === "session-off") h.deps.isSessionModeEnabled = () => false;
+  await h.turn();
+  expect(h.threadReads).toHaveLength(0);
+  expect(h.calls[0].prompt).not.toContain("OPEN THREADS");
+});
+
+
+test.each(["synchron", "asynchron"])("Fadenquelle scheitert %s: Turn antwortet mit übrigem Prompt", async kind => {
+  await seed();
+  const h = harness();
+  const broken = () => { throw new Error("Synthetischer Fadenfehler"); };
+  h.sources.openThreads = kind === "synchron" ? broken : async () => broken();
+  expect(await h.turn()).toBe("fertig");
+  expect(h.calls).toHaveLength(1);
+  expect(h.calls[0].prompt).toContain("Gesprächsbeitrag 31!");
+  expect(h.calls[0].prompt).not.toContain("OPEN THREADS");
+  expect(h.calls[0].prompt).not.toContain("Synthetischer Fadenfehler");
 });

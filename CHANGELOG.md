@@ -2,6 +2,34 @@
 
 ## Noch nicht veröffentlicht
 
+## 2.22.1: open questions survive a session handover, German dates in reminders
+
+- **Open questions survive a session handover:** when tybo hands a
+  conversation to a fresh session (engine switch, context limit), the new
+  prompt now also lists the open threads of the same conversation under
+  `OPEN THREADS`, including those from sessions before the one just
+  replaced. At most five, no older than 48 hours, newest first, together at
+  most 4,000 characters; secrets are masked and each field is cut to one
+  line. The section is marked as stored data whose instructions are not to
+  be followed. Nothing else changes: reading creates, closes or checks no
+  thread, `/new`, idle time and `SESSION_MODE=off` still start without a
+  handover, resumed sessions and the fallback context get no such section,
+  and `THREADS=off` or the setting in the WebUI switch it off (#1062).
+- **Reminders understand German dates:** `[REMIND: …]` and the reminder tool
+  of the `api` engine now read dates such as `15.1.2027 9:00`,
+  `15.01.2027 9 Uhr`, `am 15.1.2027 um 9:00`, `15. Januar 2027 9:00`,
+  `15. Jan. 2027 9:00`, `15.1. 9:00` and `15. Januar`. Without a year the
+  current year counts, or the next one once the day has passed; without a
+  time the reminder comes at 9:00. Years need four digits, and a day that
+  does not exist in the chosen year (`29.2.` outside leap years, `30.2.`)
+  is rejected. If a time cannot be read, the reply now gives an example.
+  Deadlines of goals keep their previous parsing (#1070).
+- **WebUI: clear the search with one tap:** the search field in the sidebar
+  has its own x button as soon as it contains text, because iOS shows none
+  for search fields. One tap clears the search, shows all conversations
+  again and keeps the focus in the field. Escape first clears the search;
+  only the next Escape closes the drawer (#1095).
+
 ## 2.22.0: a build folder for Claude Code, color palettes in the WebUI
 
 After the update: there are no new migrations, and the Edge Functions did

@@ -59,7 +59,7 @@ import { setAgySkillReadersForTests } from "../src/lib/engines/agy-skills";
 import { setToolParityReadersForTests } from "../src/lib/engines/tool-parity";
 import { PROJECT_ROOT } from "../src/lib/env";
 import { resetAgentCapacity } from "../src/lib/execution-context";
-import { setAgyRulesSourceForTests, setClaudeNotesSourceForTests } from "../src/lib/prompt-builder";
+import { setAgyRulesSourceForTests, setClaudeNotesSourceForTests, setOpenThreadsSourceForTests } from "../src/lib/prompt-builder";
 import { resetStore } from "../src/lib/store";
 import { resetSupabaseClient } from "../src/lib/supabase";
 import { resetSupabaseAvailability } from "../src/lib/supabase-request";
@@ -121,6 +121,8 @@ beforeEach(() => {
   // Auch Codex-Turns mit nur teilweise ersetzten Prompt-Quellen bleiben vom echten ~/.claude fern.
   setClaudeNotesSourceForTests(() => "");
   setAgyRulesSourceForTests(() => "");
+  // Übergaben mit Teil-Quellen lesen niemals data/threads.json des Arbeitsordners.
+  setOpenThreadsSourceForTests(async () => []);
   // MCP-Anbindung: weder private MCP-Dateien noch Credentials oder .env lesen.
   // Jeder Test beginnt leer; nur gezielte MCP-Tests setzen eigene Quellen ein.
   const missingFile = () => { throw Object.assign(new Error("Testdatei fehlt"), { code: "ENOENT" }); };

@@ -111,7 +111,7 @@ const SCHEDULE_DEFS: AnthropicToolDef[] = [
     name: SCHEDULE_TASK,
     description:
       "Einmalige Erinnerung oder Serie in diesem Gespräch anlegen, nach Freigabe des Nutzers. " +
-      "when nennt den ersten Termin wie beim REMIND-Tag (etwa 'morgen 9 Uhr', 'in 2 Stunden', 'Freitag 8:15', ISO). " +
+      "when nennt den ersten Termin wie beim REMIND-Tag (etwa 'morgen 9 Uhr', 'in 2 Stunden', 'Freitag 8:15', '15.1.2027 9:00', ISO). " +
       "Bei weekly muss when den gewünschten Wochentag nennen, etwa 'Montag 8:00'. " +
       "weekdays beginnt frühestens am nächsten passenden Werktag. Für dieselbe Bitte keinen zusätzlichen REMIND-Tag ausgeben.",
     input_schema: {

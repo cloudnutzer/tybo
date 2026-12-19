@@ -98,6 +98,69 @@ describe("Zeitangaben", () => {
   });
 });
 
+describe("deutsche Erinnerungsdaten (Issue #1070)", () => {
+  for (const date of ["15.1.2027", "15.01.2027", "15.1.", "15.01.", "15. Januar", "15. Januar 2027", "15. Jan.", "15. Jan. 2027", "15. 1. 2027"]) {
+    test(`${date}: ohne Uhrzeit sowie mit 9:00, 9 Uhr und am/um`, () => {
+      for (const input of [date, `${date} 9:00`, `${date} 9 Uhr`, `am ${date} um 9:00`]) {
+        expect(iso(input)).toBe("2027-01-15T08:00:00.000Z");
+      }
+    });
+  }
+
+  test("ein- und zweistellige Tage und Monate bleiben in deutscher Reihenfolge", () => {
+    expect(iso("1.2.2027 9:00")).toBe("2027-02-01T08:00:00.000Z");
+    expect(iso("01.02.2027 9:00")).toBe("2027-02-01T08:00:00.000Z");
+    expect(iso("15. September 2027 9:00")).toBe("2027-09-15T07:00:00.000Z");
+    expect(iso("15. MA\u0308RZ 2027 um 9 Uhr")).toBe("2027-03-15T08:00:00.000Z");
+  });
+
+  test("heute bleibt trotz vergangener Uhrzeit sofort fällig wie ein ISO-Datum", () => {
+    for (const input of ["18.10.", "18. Oktober 9:00", "18.10. 9:00", "2026-10-18 9:00"]) {
+      expect(iso(input)).toBe("2026-10-18T07:00:00.000Z");
+    }
+    expect(iso("17.10. 9:00")).toBe("2027-10-17T07:00:00.000Z");
+    expect(iso("19.10. 9:00")).toBe("2026-10-19T07:00:00.000Z");
+  });
+
+  test("Jahreswechsel vor und nach Berliner Mitternacht", () => {
+    const before = Date.parse("2026-12-31T22:30:00Z");
+    const after = Date.parse("2026-12-31T23:30:00Z");
+    expect(iso("31.12. 9:00", before)).toBe("2026-12-31T08:00:00.000Z");
+    expect(iso("1.1. 9:00", before)).toBe("2027-01-01T08:00:00.000Z");
+    expect(iso("1.1.", after)).toBe("2027-01-01T08:00:00.000Z");
+    expect(iso("31.12. 9:00", after)).toBe("2027-12-31T08:00:00.000Z");
+  });
+
+  test("Schalttag ohne Jahr nur im gewählten Jahr, mit Jahr ausdrücklich", () => {
+    expect(iso("29.2. 9:00")).toBeUndefined();
+    expect(iso("29.2.2028 9:00")).toBe("2028-02-29T08:00:00.000Z");
+    expect(iso("29.2. 9:00", Date.parse("2027-12-31T22:30:00Z"))).toBe("2028-02-29T08:00:00.000Z");
+  });
+
+  for (const input of ["30.2.2027", "30.2.", "31.4.", "31. April 2027", "0.1.2027", "15.13.2027", "15.1.27", "15. Januar 27", "15.1", "1/15/2027", "15. January 2027", "15. constructor"]) {
+    test(`ungültiges Datum mit und ohne Uhrzeit: ${input}`, () => {
+      expect(iso(input)).toBeUndefined();
+      expect(iso(`${input} 9:00`)).toBeUndefined();
+    });
+  }
+
+  test("Punkt-Uhrzeiten brauchen weiterhin Uhr, keine bloßen Stunden nach einem Datum", () => {
+    for (const input of ["9.30", "15.10", "15.1.2027 9.30", "15.1.2027 9", "15.1.2027 25:00", "15.1.2027 9:60"]) {
+      expect(iso(input)).toBeUndefined();
+    }
+    expect(iso("9.30 Uhr")).toBe("2026-10-19T07:30:00.000Z");
+    expect(iso("15.1.2027 9.30 Uhr")).toBe("2027-01-15T08:30:00.000Z");
+  });
+
+  test("deutscher REMIND-Vorschlag wird fixiert und in der Vorschau lesbar", () => {
+    const options = { now: new Date(NOW), timeZone: ZONE };
+    expect(fixReminderTimes("[REMIND: 15.1.2027 9:00 | Pflanzen gießen]", options)).toEqual({
+      tags: "[REMIND: 2027-01-15T08:00:00.000Z | Pflanzen gießen]", failures: [],
+    });
+    expect(describeReminder("15.1.2027 9:00 | Pflanzen gießen", options)).toBe("Pflanzen gießen (15.01. 09:00)");
+  });
+});
+
 describe("Anwenden", () => {
   const saved = { ...process.env };
   let dir: string;
@@ -137,6 +200,21 @@ describe("Anwenden", () => {
   });
 
   const tasks = () => getScheduleStore().list();
+
+  for (const foreign of [false, true]) {
+    test(`deutsches Datum wird im Web-Gespräch gespeichert (${foreign ? "nach Zustimmung" : "direkt"})`, async () => {
+      const outcome = await processTurnIntents("[REMIND: 15.1.2027 9:00 | Pflanzen gießen]", foreign ? WEBFETCH : { uses: [] }, { chatId: `web:${WEB_ID}`, origin: "Web" }, gate);
+      expect(outcome).toBe(foreign ? "staged" : "applied");
+      if (foreign) {
+        expect(await tasks()).toEqual([]);
+        expect(proposals[0].text).toContain("Pflanzen gießen (15.01. 09:00)");
+        expect((await decideReview("ok", proposals[0].reviewId)).kind).toBe("applied");
+      }
+      const all = await tasks();
+      expect(all).toHaveLength(1);
+      expect(all[0]).toMatchObject({ chatId: `web:${WEB_ID}`, text: "Pflanzen gießen", dueAt: "2027-01-15T08:00:00.000Z", status: "pending" });
+    });
+  }
 
   test("derselbe REMIND: geschützt keine Erinnerung, im Fließtext genau eine im Topic", async () => {
     const tag = "[REMIND: in 2 Minuten | den Test]";
@@ -269,6 +347,17 @@ describe("Anwenden", () => {
     expect(notices).toHaveLength(1);
     expect(notices[0].text).toContain("Die Zeitangabe verstehe ich nicht");
   });
+
+  for (const foreign of [false, true]) {
+    test(`ungültiges deutsches Datum: Meldung nennt lesbare Beispiele (${foreign ? "Vorschlag" : "direkt"})`, async () => {
+      await processTurnIntents("[REMIND: 30.2.2027 9:00 | Pflanzen gießen]", foreign ? WEBFETCH : { uses: [] }, { chatId: `web:${WEB_ID}`, origin: "Web" }, gate);
+      expect(await tasks()).toEqual([]);
+      expect(proposals).toEqual([]);
+      expect(notices).toHaveLength(1);
+      expect(notices[0].text).toContain("Die Zeitangabe verstehe ich nicht.");
+      expect(notices[0].text).toContain("zum Beispiel „15.1.2027 9:00“ oder „morgen 9 Uhr“");
+    });
+  }
 
   for (const foreign of [false, true]) {
     for (const tag of ["[REMIND: irgendwann | Privattext]", "[REMIND: morgen 9 Uhr Arzt]", "[REMIND: morgen | ]", "[REMIND: | Arzt]", "[REMIND:]",
@@ -488,5 +577,6 @@ describe("Anzeige und Prompt", () => {
     expect(fullPrompt).toContain("Kein |");
     for (const rule of ["daily", "weekdays", "weekly", "every 2h"]) expect(fullPrompt).toContain(rule);
     expect(fullPrompt).toContain("in 20 Minuten");
+    expect(fullPrompt).toContain("15.1.2027 9:00");
   });
 });

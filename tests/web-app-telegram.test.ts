@@ -523,6 +523,23 @@ describe("Seitenleiste", () => {
     expect(elements["older-list"].hidden).toBe(true);
     expect(elements["older-toggle"].hidden).toBe(false);
     expect(elements["filter-empty"].hidden).toBe(true);
+    expect(elements["conversation-filter-clear"].hidden).toBe(true);
+
+    // x im Feld: erscheint mit Text, leert mit einem Klick
+    app.filter("fin");
+    expect(elements["conversation-filter-clear"].hidden).toBe(false);
+    elements["conversation-filter-clear"].dispatch("click");
+    expect(elements["conversation-filter"].value).toBe("");
+    expect(elements["conversation-filter-clear"].hidden).toBe(true);
+    expect(app.titles("topic-list")).toEqual(["Recherche", "Finanzen"]);
+
+    // Escape leert die Suche und hält das Ereignis vor der Schublade an
+    app.filter("vps");
+    let stopped = false;
+    elements["conversation-filter"].dispatch("keydown", { key: "Escape", preventDefault() {}, stopPropagation() { stopped = true; } });
+    expect(elements["conversation-filter"].value).toBe("");
+    expect(stopped).toBe(true);
+    expect(elements["web-group"].hidden).toBe(false);
     expect(app.server.calls.length).toBe(calls);
   });
 });

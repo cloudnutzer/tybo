@@ -8,8 +8,14 @@
  * - Tag und Uhrzeit: „morgen 9 Uhr", „morgen um 14:30", „Freitag 8:15",
  *   „2026-10-20 18 Uhr"; eine bloße Zahl als Stunde nur nach „um" bzw. „at"
  *   („morgen um 9", „um 9")
+ * - deutsches Datum: „15.1.2027 9:00", „15.01.2027 9 Uhr", „15.1. 9:00",
+ *   „15. Januar 9:00", „am 15.1.2027 um 9:00"; auch mit Monatskurzform
+ *   („Jan.") oder Leerzeichen nach den Punkten („15. 1. 2027")
  * - nur ein Tag („morgen", „Freitag", „in 3 Tagen"): an diesem Tag um 9 Uhr,
  *   nicht wie bei Fristen um 23:59
+ * Ohne Jahr gilt dieses Jahr, erst ein vergangener Kalendertag nimmt das
+ * nächste. 29.2. muss im so gewählten Jahr existieren. Nur vierstellige
+ * Jahre; ohne Jahr ist der letzte Punkt in „15.1." nötig.
  * Ein Zeitpunkt in der Vergangenheit gilt: die Erinnerung ist sofort fällig
  * und kommt im nächsten Durchlauf des Planers, mit Hinweis auf die
  * Verspätung. Unlesbar: nichts wird angelegt.
@@ -121,7 +127,7 @@ export interface ReminderFailure {
 export function reminderFailureText(failure: ReminderFailure): string {
   const reason = {
     format: "Die Angaben sind unvollständig oder widersprüchlich. Bitte nenne Zeitpunkt und Anlass noch einmal.",
-    time: "Die Zeitangabe verstehe ich nicht. Bitte nenne einen Tag und eine Uhrzeit.",
+    time: "Die Zeitangabe verstehe ich nicht. Bitte nenne einen Tag und eine Uhrzeit, zum Beispiel „15.1.2027 9:00“ oder „morgen 9 Uhr“.",
     rule: "Die Wiederholung verstehe ich nicht. Möglich sind täglich, werktags, wöchentlich oder ein Abstand in ganzen Stunden.",
     storage: "Die Ablage ist nicht erreichbar. Bitte versuche es später erneut.",
   }[failure.reason];

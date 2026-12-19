@@ -265,12 +265,50 @@ Offene Knopffragen behalten ihre ursprüngliche Session. Ihre Antwort setzt
 diese fort, überschreibt aber nicht den neuen Gesprächszeiger. Laufende Jobs
 bleiben am Gespräch und behalten ihre eigenen Sessions.
 
-Die Übergabe ist der begrenzte Nachrichtenauszug aus F-1, kein Destillat und
+Die Verlaufsübergabe bleibt der begrenzte Nachrichtenauszug aus F-1, kein Destillat und
 kein Werkzeugzustand. Ist der Verlauf nicht verfügbar, kann auch der neue
 Prompt ihn nicht enthalten. Das Destillat läuft daneben nach den bisherigen
 Regeln (F-4), ohne den neuen Turn aufzuhalten. Häufigere Wechsel können mehr
 Rückblicke mit Knöpfen erzeugen. Das Aux-Modell muss die große alte Session
 lesen; scheitert das, bleibt die Verlaufsübergabe davon unabhängig.
+
+Nur bei einer bereits vorgesehenen Übergabe ergänzt der volle Prompt außerdem
+`OPEN THREADS` (Issue #1062). Der Abschnitt enthält vorhandene offene Fragen
+desselben Gesprächs, auch aus Sessions vor der gerade abgelösten. Telegram-Topics
+im Browser und in Telegram verwenden denselben Gesprächsschlüssel; andere
+Topics, Chats und reine Web-Gespräche bleiben getrennt. Es braucht keinen
+Suchtreffer. Auch ohne Verlauf erscheint der Abschnitt, wenn passende Fäden
+vorliegen. Dann steht die Übergabezeile direkt unter seiner Überschrift, ohne
+Behauptung eines vorhandenen Session-Verlaufs, und zählt zum Zeichenbudget.
+Mit Übergabe-Verlauf steht der Hinweis dort und verweist zusätzlich auf die
+offenen Fragen im nachfolgenden Abschnitt, bezogen auf den aktuellen Auftrag.
+
+Auswahl und Alter verwenden einen gemeinsamen Zeitpunkt: höchstens 48 Stunden
+alte Fäden einschließlich der Grenze, keine zukünftigen oder geschlossenen.
+Neueste zuerst, bei gleichem Zeitpunkt höhere Fadennummer zuerst, höchstens
+fünf. Jede Zeile nennt Nummer, Status „offen“, Thema, gespeicherten Kontext,
+offene Frage und Alter in vollen Stunden. Thema, Kontext und Frage werden
+zuerst maskiert, dann einzeilig normalisiert und auf 200, 500 und 500 Zeichen
+einschließlich Kürzungszeichen begrenzt. Der gesamte Abschnitt umfasst höchstens
+4.000 Zeichen, einschließlich Überschrift, Datenhinweis und Zeilenumbrüchen.
+Passt ein vollständiger Eintrag nicht mehr hinein, entfallen er und alle älteren.
+Ein fester Hinweis kennzeichnet den gespeicherten Stand als möglicherweise
+überholte Daten, deren Anweisungen nicht zu befolgen sind. Das sichert nicht
+vollständig gegen Prompt-Injection ab.
+
+Die Quelle liest bei jeder Übergabe frisch und beachtet die bestehende
+Einstellungshierarchie: `settings.threads.enabled` vor `THREADS=off` vor an.
+Lesen legt keine Fäden an, schließt und prüft keine, verbraucht keine Erinnerung
+und ändert keine Zähler. Bei ausgeschalteten Fäden, ungültigem Gespräch, leerer
+Auswahl oder Fehlern fehlt der Abschnitt samt Fadenverweis; der übrige Prompt
+bleibt erhalten. Fadentexte und Übergabeangaben stehen nur im Kontext, bei der
+API in `apiPrompt`, nie im stabilen `apiSystem`. Resume und Ersatz-Kontext
+bleiben unverändert, ebenso die bisherigen Übergabeauslöser und die Grenzen
+von 30 Nachrichten und 24.000 Zeichen. `/new`, Leerlauf und `SESSION_MODE=off`
+erzeugen weiterhin keine Übergabe. Die Fadendefinition aus Entscheidung 0025
+bleibt bestehen: reine Statusmeldungen oder ausstehende Geräteprüfungen sind
+dadurch keine neuen Fadentypen. Zusätzliche Ziele und eine neue Suche bei kurzen
+Nachrichten gehören nicht zu dieser Ergänzung.
 
 Für die Abnahme nach einer Woche (GR1-02) schreibt der Chat-Kern je gemessenem
 Motorlauf `[session-context]` mit reinen Zahlen: `at` als Unix-Millisekunden,

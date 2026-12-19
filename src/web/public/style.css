@@ -345,7 +345,21 @@ body.app {
 .new-chat:disabled { opacity: 0.6; }
 
 .sidebar-search-row { display: flex; gap: 0.5rem; margin-top: 0.25rem; }
-.sidebar-search-row .sidebar-search { flex: 1; min-width: 0; min-height: 2.75rem; margin: 0; }
+.sidebar-search-row .sidebar-search { min-height: 2.75rem; margin: 0; }
+/* Feld mit eigenem x: iOS zeigt bei type=search kein Löschzeichen, Chrome ein eigenes */
+.sidebar-search-field { position: relative; flex: 1; min-width: 0; display: flex; }
+.sidebar-search-field .sidebar-search { flex: 1; min-width: 0; padding-right: 2.75rem; }
+.sidebar-search::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; display: none; }
+.sidebar-search-clear {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 2.75rem;
+  height: 100%;
+  border-radius: 0 0.6rem 0.6rem 0;
+}
+.sidebar-search-clear[hidden] { display: none; }
+.sidebar-search-clear svg { width: 1.1rem; height: 1.1rem; }
 .sidebar-new-chat {
   flex: 0 0 2.75rem;
   width: 2.75rem;

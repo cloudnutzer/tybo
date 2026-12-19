@@ -8,6 +8,10 @@
  * Prozesses. Kalendertage sind Ortstage, keine 24-Stunden-Blöcke; Dauern
  * („in 24 Stunden") sind echte Zeit.
  *
+ * parseDay liest für Erinnerungen zusätzlich deutsche Datumsangaben wie
+ * „15.1.2027", „15.1." und „15. Januar" (Issue #1070). Diese Erweiterung
+ * gilt nicht für parseWhen und parseDeadline.
+ *
  * Ausnahme ist parseDeadline (Issue #314): Fristen von Zielen lesen die
  * englischen Formen wie seit jeher in der Zeitzone des Prozesses, damit jede
  * früher gespeicherte Frist auf die Millisekunde gleich bleibt.
@@ -208,6 +212,21 @@ const WEEKDAY_WORDS: Record<string, number> = {
   samstag: 6, sa: 6, sonnabend: 6, saturday: 6, sat: 6,
 };
 
+const MONTH_WORDS: Record<string, number> = {
+  januar: 1, jan: 1,
+  februar: 2, feb: 2,
+  märz: 3, maerz: 3, mär: 3, mrz: 3,
+  april: 4, apr: 4,
+  mai: 5,
+  juni: 6, jun: 6,
+  juli: 7, jul: 7,
+  august: 8, aug: 8,
+  september: 9, sep: 9, sept: 9,
+  oktober: 10, okt: 10,
+  november: 11, nov: 11,
+  dezember: 12, dez: 12,
+};
+
 /** Einheiten nach „in N …": Kalendertage oder echte Dauer */
 const UNIT_WORDS: Record<string, { days: number } | { ms: number }> = {
   tag: { days: 1 }, tage: { days: 1 }, tagen: { days: 1 }, day: { days: 1 }, days: { days: 1 },
@@ -221,6 +240,8 @@ const CLOCK_GERMAN = /^(\d{1,2})(?:[:.](\d{2}))? uhr$/;
 const CLOCK_PLAIN = /^(\d{1,2}):(\d{2})$/;
 const CLOCK_AMPM = /^(\d{1,2})(?::(\d{2}))? ?(am|pm)$/;
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const GERMAN_DATE = /^(\d{1,2})\.\s*(\d{1,2})\.(?:\s*(\d{4}))?$/;
+const GERMAN_NAMED_DATE = /^(\d{1,2})\.\s*([a-zäöü]+)\.?(?: (\d{4}))?$/;
 const ISO_DATETIME =
   /^(\d{4})-(\d{2})-(\d{2})[t ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(z|([+-])(\d{2}):?(\d{2}))?$/;
 
@@ -264,17 +285,34 @@ function dayOf(text: string, today: Clock): CalendarDay | undefined {
   return undefined;
 }
 
+/** Deutsches Datum nur für Erinnerungen; heute bleibt auch nach der Uhrzeit dieses Jahr. */
+function germanDayOf(text: string, today: CalendarDay): CalendarDay | undefined {
+  const numeric = GERMAN_DATE.exec(text);
+  const date = numeric ?? GERMAN_NAMED_DATE.exec(text);
+  if (!date) return undefined;
+  const day = Number(date[1]);
+  const month = numeric ? Number(date[2]) : lookup(MONTH_WORDS, date[2]);
+  if (month === undefined) return undefined;
+  let year = Number(date[3] ?? today.year);
+  if (date[3] === undefined && (month < today.month || (month === today.month && day < today.day))) year++;
+  // Auch 29.2. muss im gewählten Jahr existieren; kein stiller Sprung zum nächsten Schaltjahr.
+  return isRealDate(year, month, day) ? { year, month, day } : undefined;
+}
+
 /**
  * Nur der Kalendertag einer reinen Tagesangabe („morgen", „Freitag", „in 3
- * Tagen", „2026-10-20"), in der Zeitzone wie parseWhen. Uhrzeiten, Dauern
- * und alles andere: undefined. Für Erinnerungen, die eine eigene Uhrzeit
+ * Tagen", „2026-10-20", „15.1.2027", „15. Januar"), in der Zeitzone wie parseWhen.
+ * Ohne Jahr gilt dieses Jahr, bei einem vergangenen Tag nächstes Jahr.
+ * Existiert der Tag im gewählten Jahr nicht (etwa 29.2.), bleibt er unlesbar.
+ * Uhrzeiten, Dauern und alles andere: undefined. Für Erinnerungen, die eine eigene Uhrzeit
  * setzen (Issue #322).
  */
 export function parseDay(input: string, options: WhenOptions = {}): CalendarDay | undefined {
   const text = normalized(input);
   const now = (options.now ?? new Date()).getTime();
   if (!text || !Number.isFinite(now)) return undefined;
-  return dayOf(text, clockAt(now, effectiveTimeZone(options.timeZone)));
+  const today = clockAt(now, effectiveTimeZone(options.timeZone));
+  return dayOf(text, today) ?? germanDayOf(text, today);
 }
 
 /**

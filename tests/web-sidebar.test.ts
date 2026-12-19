@@ -47,7 +47,11 @@ test("Zähler sind getrennt vom Namen beschrieben; fehlende Daten beginnen verbo
 
 test("Suche vor Stift, Agentenwahl darunter; Leerzustand behält seinen Textknopf", () => {
   const row = byClass("sidebar-search-row")!;
-  expect(findAll(node => ["input", "button"].includes(node.name), row.children).map(n => n.attribs.id)).toEqual(["conversation-filter", "new-chat"]);
+  expect(findAll(node => ["input", "button"].includes(node.name), row.children).map(n => n.attribs.id)).toEqual(["conversation-filter", "conversation-filter-clear", "new-chat"]);
+  const clear = byId("conversation-filter-clear", row.children)!;
+  expect(clear.attribs.type).toBe("button");
+  expect(clear.attribs["aria-label"]).toBe("Suche leeren");
+  expect(clear.attribs.hidden).toBe("");
   const button = byId("new-chat", row.children)!;
   expect(button.attribs["aria-label"]).toBe("Neues Gespräch");
   expect(button.attribs.title).toBe("Neues Gespräch");

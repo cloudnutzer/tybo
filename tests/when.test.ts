@@ -3,7 +3,7 @@
  * Feste Uhr, Zeitzone als Parameter; die Sollwerte stehen im Issue.
  */
 import { describe, expect, test } from "bun:test";
-import { effectiveTimeZone, parseWhen, relativeTime } from "../src/lib/when";
+import { effectiveTimeZone, parseDay, parseWhen, relativeTime } from "../src/lib/when";
 
 const BERLIN = "Europe/Berlin";
 /** Freitag, 16.10.2026, 17:00 MESZ */
@@ -235,6 +235,75 @@ describe("parseWhen: ISO-Jahre 0000 bis 0099 bleiben, wie sie sind", () => {
   });
 });
 
+describe("parseDay: deutsche Kalenderdaten nur für Erinnerungen (Issue #1070)", () => {
+  const options = { now: NOW, timeZone: BERLIN };
+
+  for (const input of ["15.1.2027", "15.01.2027", "15. 1. 2027", "15.1.", "15. 1.", "15. Januar", "15. Januar 2027", "15. Jan.", "15. Jan. 2027"]) {
+    test(input, () => {
+      expect(parseDay(input, options)).toEqual({ year: 2027, month: 1, day: 15 });
+    });
+  }
+
+  const months: [number, string[]][] = [
+    [1, ["Januar", "Jan", "Jan."]], [2, ["Februar", "Feb", "Feb."]],
+    [3, ["März", "Maerz", "Mär", "Mär.", "Mrz", "Mrz.", "MA\u0308RZ"]],
+    [4, ["April", "Apr", "Apr."]], [5, ["Mai"]], [6, ["Juni", "Jun", "Jun."]],
+    [7, ["Juli", "Jul", "Jul."]], [8, ["August", "Aug", "Aug."]],
+    [9, ["September", "Sep", "Sep.", "Sept", "Sept."]],
+    [10, ["Oktober", "Okt", "Okt."]], [11, ["November", "Nov", "Nov."]],
+    [12, ["Dezember", "Dez", "Dez."]],
+  ];
+  for (const [month, names] of months) {
+    for (const name of names) {
+      test(`Monatsname ${name} mit und ohne Jahr`, () => {
+        expect(parseDay(`15. ${name} 2027`, options)).toEqual({ year: 2027, month, day: 15 });
+        expect(parseDay(`15. ${name}`, options)).toEqual({ year: month <= 10 ? 2027 : 2026, month, day: 15 });
+      });
+    }
+  }
+
+  test("16.10. ist gültig: heute bleibt dieses Jahr, erst gestern rückt ins nächste", () => {
+    expect(parseDay("16.10.", options)).toEqual({ year: 2026, month: 10, day: 16 });
+    expect(parseDay("15.10.", options)).toEqual({ year: 2027, month: 10, day: 15 });
+    expect(parseDay("17.10.", options)).toEqual({ year: 2026, month: 10, day: 17 });
+    expect(parseDay("15.10.2026", options)).toEqual({ year: 2026, month: 10, day: 15 });
+  });
+
+  test("Jahreswechsel folgt dem Berliner Tag, auch wenn UTC noch im Vorjahr ist", () => {
+    const before = { now: new Date("2026-12-31T22:30:00Z"), timeZone: BERLIN };
+    const after = { now: new Date("2026-12-31T23:30:00Z"), timeZone: BERLIN };
+    expect(parseDay("31.12.", before)).toEqual({ year: 2026, month: 12, day: 31 });
+    expect(parseDay("1.1.", before)).toEqual({ year: 2027, month: 1, day: 1 });
+    expect(parseDay("1.1.", after)).toEqual({ year: 2027, month: 1, day: 1 });
+    expect(parseDay("31.12.", after)).toEqual({ year: 2027, month: 12, day: 31 });
+  });
+
+  test("29.2. muss im gewählten Jahr existieren, kein Sprung über mehrere Jahre", () => {
+    expect(parseDay("29.2.", options)).toBeUndefined();
+    expect(parseDay("29. Februar", options)).toBeUndefined();
+    const beforeLeap = { now: new Date("2027-12-31T22:30:00Z"), timeZone: BERLIN };
+    const onLeap = { now: new Date("2028-02-29T20:00:00Z"), timeZone: BERLIN };
+    const afterLeap = { now: new Date("2028-03-01T10:00:00Z"), timeZone: BERLIN };
+    expect(parseDay("29.2.", beforeLeap)).toEqual({ year: 2028, month: 2, day: 29 });
+    expect(parseDay("29. Februar", onLeap)).toEqual({ year: 2028, month: 2, day: 29 });
+    expect(parseDay("29.2.", afterLeap)).toBeUndefined();
+    expect(parseDay("29.2.2028", options)).toEqual({ year: 2028, month: 2, day: 29 });
+    expect(parseDay("29. Februar 2000", options)).toEqual({ year: 2000, month: 2, day: 29 });
+  });
+
+  for (const input of ["30.2.", "30.2.2027", "31.4.", "31. April 2027", "29.2.2027", "29.2.1900", "0.1.2027", "15.13.2027", "15.0.2027", "32.1.2027", "15.1.27", "15. Januar 27", "15.1.20270", "15.1", "15.10", "9.30", "1/15/2027", "15. January 2027", "15. March", "15. constructor", "15. __proto__", "15. toString", "15. hasOwnProperty", "15.1.2027 9:00"]) {
+    test(`kein Kalendertag: ${input}`, () => {
+      expect(parseDay(input, options)).toBeUndefined();
+    });
+  }
+
+  test("parseWhen erhält keine neuen Datumsformen für den Fristen-Rückfall", () => {
+    for (const input of ["16.10.", "15.1.2027", "15. Januar 2027", "15. Januar", "15. 1. 2027"]) {
+      expect(parseWhen(input, options)).toBeUndefined();
+    }
+  });
+});
+
 describe("parseWhen: ungültige Eingaben", () => {
   const invalid = [
     "",
@@ -252,7 +321,6 @@ describe("parseWhen: ungültige Eingaben", () => {
     "in Tagen",
     "in 3 Jahren",
     "Montag 9 Uhr",
-    "16.10.",
     "next week",
     "constructor",
     "__proto__",

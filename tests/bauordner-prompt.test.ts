@@ -114,6 +114,7 @@ function baseSources(over: Partial<Omit<PromptSources, "buildFolder">> = {}): Om
     followUpKnowledge: async () => [],
     claudeNotes: async () => "",
     agyRules: async () => "",
+    openThreads: async () => [],
     recent: async () => [],
     recentIds: async () => [],
     similar: async () => [],

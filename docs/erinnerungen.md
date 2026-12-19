@@ -28,7 +28,26 @@ Zeitzone (`USER_TIMEZONE` in `.env`, ohne Angabe UTC):
 | `17:30`, `9 Uhr`, `5pm` | heute zu dieser Uhrzeit, sonst morgen |
 | `in 2 Stunden`, `in 20 Minuten` | ab jetzt |
 | `morgen 9 Uhr`, `Freitag 8:15`, `2026-10-20 18 Uhr` | Tag und Uhrzeit |
+| `15.1.2027 9:00`, `15.01.2027 9 Uhr`, `am 15.1.2027 um 9:00` | deutsches Datum mit Jahr und Uhrzeit |
+| `15. Januar 2027 9:00`, `15. Jan. 2027 9:00` | deutscher Monatsname oder Kurzform |
+| `15.1. 9:00`, `15. Januar 9:00` | ohne Jahr: dieses Jahr, bei einem vergangenen Kalendertag nächstes Jahr |
+| `15.1.2027`, `15.1.`, `15. Januar` | ohne Uhrzeit: an diesem Tag um 9 Uhr |
 | `morgen`, `Freitag`, `in 3 Tagen` | an diesem Tag um 9 Uhr |
+
+Heute zählt auch dann noch als dieses Jahr, wenn die genannte Uhrzeit schon
+vorbei ist; die Erinnerung ist dann sofort fällig. Der Tag muss im gewählten
+Jahr existieren: `29.2.` wird abgelehnt, wenn dieses oder gegebenenfalls das
+nächste Jahr kein Schaltjahr ist. Dann ein passendes Jahr nennen, etwa
+`29.2.2028 9:00`. Ungültige Tage wie `30.2.` oder `31.4.` bleiben unlesbar.
+
+Jahre brauchen vier Ziffern, also `2027` statt `27`. Leerzeichen nach den
+Punkten sind erlaubt (`15. 1. 2027`); ohne Jahr ist der letzte Punkt nötig
+(`15.1.` statt `15.1`). Monatsnamen gehen von Januar bis Dezember, auch
+Kurzformen mit oder ohne Punkt: `Jan.`, `Feb.`, `Mär.`/`Mrz.`, `Apr.`,
+`Jun.`, `Jul.`, `Aug.`, `Sep.`/`Sept.`, `Okt.`, `Nov.`, `Dez.`; `Maerz`
+gilt ebenfalls. Englische Monatsnamen und US-Schreibweisen wie `1/15/2027`
+kommen nicht hinzu. Diese Datumsregeln gelten für Erinnerungen; Fristen von
+Zielen behalten ihre bisherige Auswertung.
 
 Die dritte Stelle nennt genau eine dieser vier Kurzformen:
 

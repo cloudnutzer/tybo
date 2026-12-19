@@ -87,6 +87,7 @@ test.each(["telegram", "web"] as const)("%s: Modell-Attrappe übergibt über die
     agent: () => ({ name: "General", systemPrompt: "Du hilfst.", model: "test" }),
     consultation: () => "", overrides: () => "", profile: async () => "", core: async () => "",
     memory: async () => "", knowledge: async () => "", followUpKnowledge: async () => [], claudeNotes: async () => "", agyRules: async () => "", buildFolder: () => "",
+    openThreads: async () => [],
     recent: async () => [], recentIds: async () => [], similar: async () => [],
     followUp: async () => ({ messages: [], facts: [] }), memorySince: async () => "",
     now: () => new Date("2026-11-27T12:00:00Z"), timeZone: () => "UTC",

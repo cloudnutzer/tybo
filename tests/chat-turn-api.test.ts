@@ -15,6 +15,8 @@ import { ABORT_REPLY, resolveStreamingLimits, runJsonTurn, runStreamingTurn, typ
 import { DEFAULT_CLAUDE_MODEL } from "../src/lib/default-model";
 import { resetEngineChoiceForTests, resolveEngine, setTopicEngine } from "../src/lib/engine-choice";
 import { abortEngineCalls, activeEngineCallCount, createApiEngine, type Engine, type EngineId, type EngineRequest } from "../src/lib/engines";
+import { buildPromptContext, buildResumePrompt, type PromptContext } from "../src/lib/prompt-builder";
+import { handoverSources, handoverThread } from "./handover-fixture";
 import { setSettingsPath } from "../src/lib/settings";
 import {
   getResumableSession,
@@ -425,4 +427,40 @@ test("Ersatzstufe nach api: fullPrompt, Turn-Hinweis und gescheiterte Werkzeuge 
   expect(claudeCalls[0].prompt).toContain("lesen");
   expect(claudeCalls[0].prompt).toContain("TURNHINWEIS");
   expect(fallbackCalls).toBe(0);
+});
+
+
+for (const kind of ["json", "streaming"] as const) test(`${kind}: echte Fadenübergabe erreicht API-Request, System bleibt bei geändertem Bestand bytegleich`, async () => {
+  putSettings({ engine: { default: "api" } });
+  const since = Date.now();
+  const sources = handoverSources(DM, since);
+  let topic = "Gartenweg";
+  sources.openThreads = async () => [handoverThread(since, { topic })];
+  const requests: EngineRequest[] = [];
+  const built: PromptContext[] = [];
+  const api = createApiEngine();
+  const d = deps({
+    getEngine: id => id === "api" ? { ...api, run: async request => { requests.push(request); return api.run(request); } } : claudeFake,
+    buildPromptContext: async options => { const result = await buildPromptContext(options, sources); built.push(result); return result; },
+    buildResumePrompt: options => buildResumePrompt(options, sources),
+  });
+  for (const name of ["Gartenweg", "Beetkante"]) {
+    topic = name;
+    await resetSession(KEY);
+    await recordSessionTurn(KEY, "general", "claude-test-modell", "claude", "vorher");
+    fake.respond(textReply("Antwort"));
+    expect(await turn(kind, d)).toBe("Antwort");
+    expect(requests.at(-1)!.prompt).toBe(built.at(-1)!.apiPrompt!);
+    expect(requests.at(-1)!.system).toBe(built.at(-1)!.apiSystem!);
+    expect(requests.at(-1)!.prompt).toContain(`Nr. 42 | Status: offen | Thema: ${name}`);
+    expect(requests.at(-1)!.prompt).toContain("auch aus früheren Sessions");
+    expect(requests.at(-1)!.system).not.toContain("OPEN THREADS");
+    expect(requests.at(-1)!.system).not.toContain(name);
+    expect(fake.lastBody().messages[0].content).toContain(`Thema: ${name}`);
+    expect(JSON.stringify(fake.lastBody().system)).not.toContain(name);
+  }
+  expect(requests).toHaveLength(2);
+  expect(requests[0].system).toBe(requests[1].system);
+  expect(requests[1].prompt).not.toContain("Gartenweg");
+  expect(claudeCalls).toHaveLength(0);
 });

@@ -46,7 +46,12 @@
       </button>
     </div>
     <div class="sidebar-search-row">
-      <input type="search" id="conversation-filter" class="sidebar-search" placeholder="Suchen" aria-label="Gespräche nach Titel filtern" autocomplete="off" spellcheck="false">
+      <div class="sidebar-search-field">
+        <input type="search" id="conversation-filter" class="sidebar-search" placeholder="Suchen" aria-label="Gespräche nach Titel filtern" autocomplete="off" spellcheck="false">
+        <button type="button" id="conversation-filter-clear" class="icon-button sidebar-search-clear" aria-label="Suche leeren" title="Suche leeren" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>
+        </button>
+      </div>
       <button type="button" id="new-chat" class="new-chat sidebar-new-chat" aria-label="Neues Gespräch" title="Neues Gespräch" aria-expanded="false" aria-controls="agent-picker">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>
       </button>

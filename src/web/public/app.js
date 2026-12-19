@@ -819,6 +819,31 @@ function matchesFilter(title, filter) {
 }
 
 /**
+ * Suchfeld der Seitenleiste: filtert bei jeder Eingabe neu. Das x leert mit
+ * einem Tipp (iOS zeigt bei type=search keins) und lässt den Fokus im Feld.
+ * Escape leert zuerst die Suche, erst das nächste schließt die Schublade.
+ */
+function bindConversationFilter(filter, clear, render) {
+  const clearFilter = () => {
+    filter.value = "";
+    clear.hidden = true;
+    render();
+    filter.focus();
+  };
+  filter.addEventListener("input", () => {
+    clear.hidden = filter.value === "";
+    render();
+  });
+  clear.addEventListener("click", clearFilter);
+  filter.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || filter.value === "") return;
+    event.preventDefault();
+    if (typeof event.stopPropagation === "function") event.stopPropagation();
+    clearFilter();
+  });
+}
+
+/**
  * Einzige Stelle, an der HTML in die Seite kommt: das vom Server gerenderte
  * und bereinigte message.html von Antworten und Meldungen. Ohne es der Text.
  */
@@ -8892,7 +8917,7 @@ function init() {
     closeMenu(state.menu.place === "engine");
   });
   // Filtert nur die schon geladene Liste, ohne Anfrage an den Server
-  el.filter.addEventListener("input", () => renderConversationList());
+  bindConversationFilter(el.filter, document.getElementById("conversation-filter-clear"), renderConversationList);
   el.olderToggle.addEventListener("click", () => {
     state.olderOpen = !state.olderOpen;
     renderConversationList();

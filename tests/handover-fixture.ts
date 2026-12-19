@@ -3,6 +3,7 @@ import { resolveEngine } from "../src/lib/engine-choice";
 import { runJsonTurn } from "../src/lib/chat-turn";
 import type { EngineId, EngineRequest } from "../src/lib/engines";
 import { buildPromptContext, buildResumePrompt, type PromptSources } from "../src/lib/prompt-builder";
+import type { Thread } from "../src/lib/threads/store";
 import type { Message } from "../src/lib/store/types";
 
 export function handoverSources(chatId: string, since: number): Partial<PromptSources> {
@@ -18,6 +19,7 @@ export function handoverSources(chatId: string, since: number): Partial<PromptSo
     overrides: () => "", consultation: () => "", profile: async () => "Profil", core: async () => "Kern",
     memory: async () => "Gedächtnis", knowledge: async () => "Wissen", similar: async () => [],
     followUp: async () => ({ messages: [], facts: [] }), memorySince: async () => "",
+    openThreads: async () => [],
     recent: async (_chatId, limit) => messages.slice(-limit), now: () => new Date(since + 1000), timeZone: () => "UTC",
   };
 }
@@ -45,4 +47,12 @@ export async function handoverProbe(input: { chatId: string; topicId?: number; a
     },
   });
   return calls;
+}
+
+
+/** Erfundene offene Entscheidung, älter als die abzulösende Session. */
+export function handoverThread(since: number, over: Partial<Thread> = {}): Thread {
+  return { id: "gartenweg", nr: 42, conversation: { type: "telegram", chatId: "100" },
+    topic: "Gartenweg", context: "Kies und Holz stehen zur Wahl.", question: "Welchen Belag wählen?",
+    state: "open", reminders: 1, hintPending: true, createdAt: since - 24 * 3_600_000, ...over };
 }
